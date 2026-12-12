@@ -343,7 +343,7 @@ test('an opaque or ambiguous image asks one clear question, and the correction r
  const f=fixture(t as unknown as Context);await f.link();
  f.model.events.push(OPAQUE);
  assert.equal(await f.deliver(f.photo('opaque',{caption:SCHEDULE})),200);
- assert.match(f.lastSent(),/I need one detail from you/);assert.match(f.lastSent(),/exact event title, start, end and time zone/);
+ assert.doesNotMatch(f.lastSent(),/I need one detail from you/);assert.match(f.lastSent(),/exact event title, start, end and time zone/);
  assert.equal(f.count('action'),0);
  f.model.events.push({...OPAQUE,sourceIndexes:[0],clarification:'Which of the two workshops should I add?'});
  assert.equal(await f.deliver(f.photo('ambiguous',{caption:SCHEDULE})),200);
@@ -388,14 +388,16 @@ test('empty, oversized, unsupported and mislabelled media get a truthful notice 
 
 test('a provider booking or registration is never replaced by a calendar copy or a success claim',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
- for(const [label,caption] of [['book','Book this'],['register','Register me for this'],['tickets','Can you get me tickets for this?']]){
+ for(const [label,caption] of [['book','Book this'],['register','Register me for this'],['tickets','Can you get me tickets for this?'],
+  ['mixed','Add this to my calendar and register me for it'],['polite','I want you to book this for me']]){
   const picture=f.photo(label,{caption});
   assert.equal(await f.deliver(picture),200);
   assert.match(f.lastSent(),/I can’t book or register from an image or file, so nothing was booked/);
   assert.match(f.lastSent(),/calendar copy/);assert.doesNotMatch(f.lastSent(),/^Booked|Draft’s ready|Check the event details/);
  }
- assert.equal(f.model.routes.length,3);
+ assert.equal(f.model.routes.length,5);
  for(const route of f.model.routes){
+  assert.match(route.input.message,/owner supplied an attachment for a provider booking/);
   assert.deepEqual(reviewTools(route),['clarify_request','explain_attachment_booking_limit']);
   assert.doesNotMatch(route.instructions,boundSourcedReview);
   assert.doesNotMatch(route.instructions,acceptedAttachmentReview);
@@ -409,6 +411,17 @@ test('a provider booking or registration is never replaced by a calendar copy or
  assert.equal(await f.deliver(f.replyTo(picture,'Schedule this')),200);
  assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','review_sourced_calendar_event']);
  assert.match(f.lastSent(),/Check the event details from your upload/);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
+test('direct uploads can refer to the talk without granting access to a previous photo',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ for(const [index,caption] of ['Put the talk on my personal calendar','Could you copy this to my calendar?','Please save this on my calendar'].entries()){
+  assert.equal(await f.deliver(f.photo('source'+index,{caption})),200);
+  assert.match(f.model.routes.at(-1)!.instructions,acceptedAttachmentReview);
+  assert.match(f.lastSent(),/Check the event details from your upload/);
+ }
+ assert.equal(images.adoptsRecentImage('Put the talk on my personal calendar'),false);
  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
 });
 

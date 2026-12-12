@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test,{type TestContext} from 'node:test';
 import {env} from 'cloudflare:workers';
 import {studentTelegramFixture} from './student-telegram-fixture.ts';
+import {hoopsfixChild,hoopsfixParent,hoopsfixQuote,hoopsfixXL} from './hoopsfix-watch-fixture.mjs';
 import type {StudentWatchView,StudentWatchReview,WatchScheduleReview} from '../lib/oron/student-public-watch.ts';
 import {tickHeaders} from '../../scheduler-service/index.mjs';
 import {youtubePushAtom,youtubePushAtomEntry,youtubePushChallengeRequest,youtubePushSubscribeRequest,youtubePushUploadRequest} from './youtube-websub-fixture.ts';
 const {tickStudentWatches,purgeStudentWatchTombstones}=await import('../lib/oron/student-public-watch.ts');
 const {youtubeWebSubCallback}=await import('../lib/oron/youtube-websub.ts');
 const {POST}=await import('../app/api/[...path]/route.ts');
+const originalTransport=globalThis.fetch;
 const a='student-a',b='student-b',owner='private-owner',url='https://www.gov.uk/student-finance',endpoint='/api/student-workspace/watches';
 async function setup(t:TestContext){
  const f=await studentTelegramFixture();t.after(f.close);
@@ -264,6 +266,153 @@ test('exact UK variant watches retain last in-stock prices and deliver only a ve
  available=false;await advance();assert.equal((await f.list(a))[0].pending,null);
  await quiet(f,'03:00','04:00','Europe/London');await f.signed();assert.equal(f.sends.length,before+1);
  const held=(await f.list(a))[0];assert.equal((await f.api(b,{operation:'stop',id:held.id,version:held.version})).status,409);
+});
+
+test('a reviewed retail target changes only after confirmation and crossings use the new target',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ const reviewTarget=async(actor:string,target:string)=>{
+  const [row]=await f.list(a);
+  return f.api<WatchScheduleReview>(actor,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target});
+ };
+ const confirm=(token:string)=>f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token});
+ const reads=f.readCount(),messages=f.sends.length;
+ assert.equal((await reviewTarget(a,'0')).status,400);assert.equal((await reviewTarget(a,'100000.00')).status,400);
+ const ordinary=(await f.review(b)).data;await f.save(b,ordinary.token);const [ordinaryWatch]=await f.list(b);
+ assert.equal((await f.api(b,{operation:'reviewSchedule',id:ordinaryWatch.id,version:ordinaryWatch.version,hours:6,target:'25'})).status,400);
+ assert.equal(f.readCount(),reads);
+ const first=(await reviewTarget(a,'90')).data;
+ assert.equal(first.before.targetPence,5000);assert.equal(first.after.targetPence,9000);
+ assert.equal((await f.api(b,{operation:'confirmSchedule',confirmed:true,token:first.token})).status,409);
+ assert.equal(f.readCount(),reads);assert.equal(f.sends.length,messages);
+ assert.equal((await confirm(first.token)).status,200);
+ const stale=(await reviewTarget(a,'75')).data,competing=(await reviewTarget(a,'78')).data;
+ assert.equal((await confirm(competing.token)).status,200);
+ assert.equal((await confirm(stale.token)).status,409,'a later watch revision invalidates the older target review');
+ assert.equal(f.readCount(),reads);assert.equal(f.sends.length,messages);
+ f.advance(6*3600000);f.price('85');await f.signed();
+ assert.equal(f.sends.length,messages,'moving the threshold above the saved baseline does not invent a crossing');
+ const changed=(await reviewTarget(a,'75')).data;
+ assert.equal(changed.before.targetPence,7800);assert.equal(changed.after.targetPence,7500);
+ assert.equal((await confirm(changed.token)).status,200);assert.equal(f.readCount(),reads+1);
+ f.advance(6*3600000);f.price('70');await f.signed();
+ assert.equal(f.sends.length,messages+1);assert.equal(f.sends.at(-1)!.chatId,'101');
+ assert.match(f.sends.at(-1)!.text,/from £85\.00 to £70\.00 GBP/);assert.match(f.sends.at(-1)!.text,/£75\.00/);
+ const [sent]=await f.list(a),snoozed=await f.api<StudentWatchView>(a,{operation:'snooze',id:sent.id,version:sent.version,hours:24});
+ const snoozeNext=snoozed.data.nextAt,scheduled=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:snoozed.data.id,version:snoozed.data.version,hours:snoozed.data.hours,target:'68'});
+ const snoozeEdit=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:scheduled.data.token});
+ assert.equal(snoozeEdit.data.status,'snoozed');assert.equal(snoozeEdit.data.nextAt,snoozeNext);assert.equal(snoozeEdit.data.terms?.targetPence,6800);
+ assert.equal(snoozeEdit.data.deliveryReceipt?.outcome,snoozed.data.deliveryReceipt?.outcome);assert.equal(f.readCount(),reads+2);
+});
+
+test('a target edit clears only the queued old-price alert and preserves the watch baseline',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ f.advance(6*3600000);f.price('49');await f.signed();
+ const [queued]=await f.list(a);assert.equal(queued.pending?.count,1);assert.equal(f.sends.length,0);
+ const reads=f.readCount(),queuedData=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(queued.id)!.data)),draft=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:queued.id,version:queued.version,hours:queued.hours,target:'45'});
+ assert.equal(draft.status,200);assert.equal(f.readCount(),reads);
+ const saved=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:draft.data.token});
+ assert.equal(saved.status,200);assert.equal(saved.data.pending,null);assert.equal(saved.data.alert,'Price target changed · queued alert cleared');
+ const savedData=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(queued.id)!.data));
+ assert.equal(savedData.baseline,queuedData.baseline);assert.equal(savedData.sourceHash,queuedData.sourceHash);assert.deepEqual(saved.data.deliveryReceipt,queued.deliveryReceipt);assert.equal(f.readCount(),reads);assert.equal(f.sends.length,0);
+ f.advance(6*3600000);f.price('44');await f.signed();
+ assert.equal(f.sends.length,1);assert.match(f.sends[0].text,/£45\.00/);assert.match(f.sends[0].text,/from £49\.00 to £44\.00 GBP/);
+});
+
+test('target review fences an in-flight check and preserves an accepted delivery receipt',async t=>{
+ const f=await priceReleaseFixture(t);await f.watch('12345');await f.signed();
+ let [row]=await f.list(a);const stale=(await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'40'})).data;
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ f.after(async()=>{entered.resolve();await release.promise;});f.advance(6*3600000);f.price('39');
+ const checking=f.signed();await entered.promise;
+ assert.equal((await f.api(a,{operation:'confirmSchedule',confirmed:true,token:stale.token})).status,409);
+ [row]=await f.list(a);assert.equal((await f.api(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'40'})).status,409);
+ release.resolve();await checking;f.after(async()=>{});
+ const [queued]=await f.list(a);assert.equal(queued.pending?.count,1);
+ const deliveryEntered=Promise.withResolvers<void>(),deliveryRelease=Promise.withResolvers<void>();
+ f.respond(async()=>{deliveryEntered.resolve();await deliveryRelease.promise;return Response.json({ok:true,result:{message_id:981,chat:{id:101,type:'private'}}});});
+ f.advance(2*3600000);const delivery=f.signed();await deliveryEntered.promise;
+ [row]=await f.list(a);assert.equal((await f.api(a,{operation:'reviewSchedule',id:row.id,version:row.version,hours:row.hours,target:'38'})).status,409);
+ const paused=await f.api<StudentWatchView>(a,{operation:'pause',id:row.id,version:row.version});assert.equal(paused.data.status,'paused');
+ const revise=await f.api<WatchScheduleReview>(a,{operation:'reviewSchedule',id:paused.data.id,version:paused.data.version,hours:paused.data.hours,target:'38'});
+ assert.equal(revise.status,200);const changed=await f.api<StudentWatchView>(a,{operation:'confirmSchedule',confirmed:true,token:revise.data.token});
+ assert.equal(changed.data.status,'paused');assert.equal(changed.data.deliveryReceipt?.outcome,'Uncertain');
+ deliveryRelease.resolve();await delivery;await f.signed();[row]=await f.list(a);
+ assert.equal(row.status,'paused');assert.equal(row.terms?.targetPence,3800);assert.equal(row.alert,'Sent · Telegram message 981');
+ assert.equal(row.deliveryReceipt?.outcome,row.alert);assert.equal(f.sends.length,1);
+});
+
+test('Hoopsfix exact variant rejects bad identity and rechecks one quiet-held crossing',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);await quiet(f,'11:00','12:00','Europe/London');
+ const original=globalThis.fetch,providerReads:string[]=[];
+ let pence='4000',wrongParent=false;
+ globalThis.fetch=async(target,init)=>{
+  const address=String(target);
+  if(address!==hoopsfixParent&&address!==hoopsfixChild)return original(target,init);
+  assert.equal(init?.redirect,'manual');
+  assert.equal(new Headers(init?.headers).get('cookie'),null);
+  providerReads.push(address);
+  return hoopsfixQuote(address,Date.now(),{pence,wrongParent});
+ };
+ const terms={operation:'review',source:'retail-price',url:hoopsfixXL,size:'XL',target:'35.00',region:'GB',currency:'GBP',hours:1,telegram:true};
+ for(const change of [{size:'L'},{url:hoopsfixXL+'&currency=USD'},{url:hoopsfixXL.replace('hoopsfix.store','fake.hoopsfix.store')},{currency:'USD'}])
+  assert.equal((await f.api(a,{...terms,...change})).status,400);
+ assert.deepEqual(providerReads,[]);
+ const first=await f.api<StudentWatchReview>(a,terms);
+ assert.equal(first.status,200);
+ assert.match(first.data.coverage,/Hoopsfix UK.*UK size XL.*£35.00 GBP/);
+ assert.deepEqual(first.data.terms,{merchant:'hoopsfix',size:'XL',title:'Fixture Basketball Shorts',targetPence:3500,productId:'503',variantId:'508'});
+ assert.deepEqual(providerReads,[hoopsfixParent,hoopsfixChild]);
+ assert.equal((await f.save(b,first.data.token)).status,409);
+ assert.equal((await f.save(a,first.data.token)).status,200);
+ await f.signed();const [baseline]=await f.list(a);
+ assert.equal(baseline.outcome,'Baseline saved');
+ assert.equal(f.sends.length,0);
+ f.advance();pence='3200';await f.signed();
+ const [queued]=await f.list(a);
+ assert.equal(queued.pending?.count,1);
+ assert.equal(f.sends.length,0);
+ f.advance();wrongParent=true;await f.signed();
+ const [unavailable]=await f.list(a);
+ assert.equal(unavailable.verifiedAt,queued.verifiedAt);
+ assert.equal(unavailable.pending?.count,1);
+ assert.equal(f.sends.length,0);
+ wrongParent=false;
+ f.advance(unavailable.pending!.releaseAt-Date.now());
+ await f.signed();await f.signed();
+ assert.deepEqual(f.sends.map(message=>message.chatId),['101']);
+ assert.match(f.sends[0].text,/Hoopsfix UK price watch/);
+ assert.match(f.sends[0].text,/£40.00 to £32.00 GBP · target £35.00/);
+ assert.match(f.sends[0].text,/attribute_pa_size=xl/);
+ assert.deepEqual(await f.list(b),[]);
+ assert.deepEqual(providerReads,[hoopsfixParent,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild,hoopsfixChild]);
+});
+
+test('private Telegram reviews one Hoopsfix size and gives an exact confirmation code',async t=>{
+ const f=await setup(t);f.allow([a,b]);await f.link(a,101);await f.link(b,202);
+ const original=globalThis.fetch,reads:string[]=[];
+ globalThis.fetch=async(target,init)=>{
+  const address=String(target);
+  if(address!==hoopsfixParent&&address!==hoopsfixChild)return original(target,init);
+  reads.push(address);
+  return hoopsfixQuote(address,Date.now());
+ };
+ await f.hook(f.update(101,'watch '+hoopsfixXL+' every 1 hour',51341));
+ assert.match(f.sends.at(-1)!.text,/with the size selected/);
+ assert.deepEqual(reads,[]);
+ await f.hook(f.update(101,'watch '+hoopsfixXL+' size xl at or below £35 every 1 hour and alert me here',51342));
+ const message=f.sends.at(-1)!.text,code=/confirm watch ([a-f0-9]{8})/.exec(message)?.[1];
+ assert.match(message,/Hoopsfix UK.*UK size XL.*£35.00 GBP/);
+ assert.ok(code);
+ assert.deepEqual(await f.list(a),[]);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
+ await f.hook(f.update(202,'confirm watch '+code,51343));
+ assert.deepEqual(await f.list(b),[]);
+ await f.hook(f.update(101,'confirm watch '+code,51344));
+ const [watch]=await f.list(a);
+ assert.equal(watch.terms?.variantId,'508');
+ assert.equal(watch.telegram,true);
+ assert.equal(watch.hours,1);
+ assert.deepEqual(reads,[hoopsfixParent,hoopsfixChild]);
 });
 
 test('live SwiSh exact variant matches the alternate UK collection reader',{skip:process.env.ORON_VERIFY_STUDENT_PRICE!=='1'},async()=>{
@@ -543,7 +692,8 @@ test('student YouTube push waits for verification, retains first arrival and del
  const envRecord=env as unknown as Record<string,unknown>,previousOrigin=envRecord.SITE_ORIGIN,previousKey=envRecord.YOUTUBE_DATA_API_KEY,previousFetch=globalThis.fetch;
  const subscriptions=new Map<string,ReturnType<typeof youtubePushSubscribeRequest>>();let subscribeCount=0;
  Object.assign(env,{SITE_ORIGIN:'https://student-fixture.chatgpt.site',YOUTUBE_DATA_API_KEY:undefined});
- t.after(()=>{globalThis.fetch=previousFetch;Object.assign(env,{SITE_ORIGIN:previousOrigin,YOUTUBE_DATA_API_KEY:previousKey});});
+ // setup owns fetch teardown. Restoring its temporary mock after f.close leaks it to the next test.
+ t.after(()=>{Object.assign(env,{SITE_ORIGIN:previousOrigin,YOUTUBE_DATA_API_KEY:previousKey});});
  globalThis.fetch=(async(input,init)=>{
   if(String(input)==='https://pubsubhubbub.appspot.com/'&&init?.method==='POST'){
    const subscription=youtubePushSubscribeRequest(init.body as BodyInit);subscriptions.set(subscription.topic,subscription);if(subscription.mode==='subscribe')subscribeCount++;return new Response(null,{status:202});
@@ -643,6 +793,10 @@ test('student YouTube push waits for verification, retains first arrival and del
  assert.equal(apiOnly.failureReason,'The YouTube Data API connection is unavailable.');
  const pinnedApi=JSON.parse(await unseal(JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(apiSaved.data.id)!.data)).config,contextApi)) as Record<string,unknown>;
  assert.equal(pinnedApi.youtubeMode,'data-api');assert.equal(subscribeCount,beforeApiOnly,'legacy API-only watches must never register push');
+});
+
+test('YouTube push teardown restores the original transport for subsequent providers',()=>{
+ assert.equal(globalThis.fetch,originalTransport);
 });
 
 test('official SLC article evidence matches an independent public Content API read',{skip:process.env.ORON_VERIFY_SLC_NEWS!=='1'},async()=>{
@@ -1179,6 +1333,75 @@ test('Telegram apprenticeship news watch requires the exact GOV.UK source and ex
  const code=/confirm watch ([a-f0-9]{8})/.exec(prompt)?.[1];assert.ok(code);
  const confirmation=await studentWatchChat(workspace.grant,binding,4,'confirm watch '+code);assert.match(confirmation??'',/^Watching GOV\.UK apprenticeship news every 6 hours/);
  const [saved]=await f.list(a);assert.equal(saved.source,'govuk-apprenticeships');assert.equal(saved.hours,6);assert.equal(saved.telegram,true);
+});
+
+test('an invited student explicitly creates a private Telegram watch and revoking access stops unattended reads',async t=>{
+ const f=await setup(t);f.allow([]);f.allowDelivery([]);
+ const actor='watch-invitee',peer='watch-peer',invitations='/api/student-invitations',join='/api/student-workspace/invitation';
+ async function invite(student:string){
+  const issue=await f.request(owner,invitations,'POST',{operation:'create',email:student+'@example.test'});
+  assert.equal(issue.status,200);const {code}=await issue.json() as {code:string};
+  assert.equal((await f.api(student)).status,404);
+  const pending=await f.request(student,join,'POST',{operation:'preview',code});
+  assert.equal(pending.status,200);assert.equal((await f.api(student)).status,404);
+  const accepted=await f.request(student,join,'POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+  assert.equal(accepted.status,200);
+ }
+ await invite(actor);await invite(peer);
+ assert.deepEqual(await f.list(actor),[]);assert.deepEqual(await f.list(peer),[]);
+ assert.equal((await f.api(owner)).status,404);
+ assert.equal((await f.api(actor,{operation:'review',source:'sec-filings',url:'https://www.sec.gov/edgar/browse/?CIK=320193',hours:1})).status,404);
+ await f.signed();assert.equal(f.reads.length,0);assert.equal(f.sends.length,0);
+ await f.link(actor,101);await f.link(peer,202);
+ await f.hook(f.update(101,'Watch '+url+' every 1 hour and alert me here',55201));
+ const code=/confirm watch ([a-z0-9]{8})/.exec(f.sends.at(-1)!.text)?.[1];
+ assert.ok(code);assert.deepEqual(f.reads,[]);assert.deepEqual(await f.list(actor),[]);
+ await f.hook(f.update(202,'confirm watch '+code,55202));assert.deepEqual(await f.list(peer),[]);
+ await f.hook(f.update(101,'confirm watch '+code,55203));
+ const [watch]=await f.list(actor);assert.equal(watch.status,'active');assert.equal(watch.telegram,true);
+ assert.equal(watch.nextAt,Date.now());
+ const chatReplies=f.sends.length;
+ Object.assign(env,{AUTOMATION_SECRET:'watch-legacy-automation-fixture'});
+ for(const wake of [
+  new Request('http://localhost/api/service/tick',{method:'POST',body:'{}'}),
+  new Request('http://localhost/api/automation/tick',{method:'POST',body:'{}',headers:{Authorization:'Bearer watch-legacy-automation-fixture'}}),
+ ]){
+  const response=await POST(wake);
+  assert.equal(response.status,200,await response.text());
+ }
+ assert.equal(f.reads.length,0,'legacy service and automation wakes cannot process an invitation-scoped watch');
+ assert.equal((await f.list(actor))[0].outcome,'Awaiting first check');
+ await f.signed();assert.equal((await f.list(actor))[0].outcome,'Baseline saved');
+ assert.equal(f.sends.length,chatReplies);
+ f.advance();f.page('Published after the baseline');await f.signed();await f.signed();
+ const [changed]=await f.list(actor);
+ assert.equal(changed.outcome,'Visible text changed');
+ assert.match(changed.alert,/Sent · Telegram message/);
+ assert.deepEqual(f.sends.slice(chatReplies).map(message=>message.chatId),['101']);
+ assert.match(f.sends.at(-1)!.text,/https:\/\/www\.gov\.uk\/student-finance/);
+ assert.equal((await f.api(peer,{operation:'pause',id:changed.id,version:changed.version})).status,409);
+
+ const access='/api/student-workspace-access';
+ async function accessRow(){
+  const roster=await f.request(owner,access);assert.equal(roster.status,200);
+  const {participants}=await roster.json() as {participants:{actor:string;generation:string|null;active:boolean;publicWatches:boolean}[]};
+  const participant=participants.find(student=>student.actor===actor);assert.ok(participant);
+  return participant;
+ }
+ const record=await accessRow();
+ assert.equal(record.publicWatches,true);
+ const revoke=await f.request(owner,access,'POST',{actor,active:false,generation:record.generation});
+ assert.equal(revoke.status,200);
+ f.advance();const reads=f.reads.length;
+ await f.signed();
+ assert.equal((await f.api(actor)).status,404);assert.equal(f.reads.length,reads);
+ assert.equal(f.sends.length,chatReplies+1);
+ assert.deepEqual(await f.list(peer),[]);
+ const revoked=await accessRow();
+ assert.equal(revoked.active,false);
+ assert.equal((await f.request(owner,access,'POST',{actor,active:true,generation:revoked.generation})).status,200);
+ assert.equal((await f.list(actor))[0].status,'revoked','restoring a workspace does not reactivate a watch from the previous generation');
+ f.advance();await f.signed();assert.equal(f.reads.length,reads);assert.equal(f.sends.length,chatReplies+1);
 });
 
 // Historical fix 84cae8ab

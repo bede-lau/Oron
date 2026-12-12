@@ -316,3 +316,154 @@ Sites v386 activated the documented Google callback for exact public channels wi
 ### 3 December · F04 confirmed commitments in the student agenda
 
 The private Day timeline distinguishes an explicitly stored deadline and optional follow-up while preserving the existing scheduled item ID. A reviewed Telegram agenda can include the open-commitment count as a separate opt-in, with titles and people kept in the workspace. Signed fixtures exercise overdue and selected-day counts, peer isolation, a closure during dispatch, and unreadable data. The broader compiled pass uncovered an identity regression for a legacy merchant reminder. The candidate preserves the identity and label for those single-time records. The rerun also uses the corrected Gmail assertion, which checks short provider IDs outside verified ciphertext. Hosted and production evidence will be recorded with the release.
+
+### 10 December · F01 edit an existing price target
+
+The candidate adds a reviewed target change to a saved exact-variant SwiSh watch. It keeps the same watch, product, size, previous observation and delivery receipt. A changed target clears any unsent alert held under the old condition. The user sees the old and new target before confirming.
+
+The earlier compiled build returned 400 for this operation. In the candidate, five actual scheduler wakes silently checked an already qualifying unchanged quote, observed a later rise, delivered one subsequent crossing, and suppressed a duplicate. A separate public read matched the exact variant and GBP price across SwiSh readers. The Telegram check used two signed fixture students. Real student rollout and release verification remain open.
+
+### 10 December · F01 Hoopsfix price and availability evidence
+
+The existing compiled build rejected this retailer with HTTP 400. The direct public Store API check identified Hoopsfix’s XL clothing variant using its canonical product and exact child response. It returned a fresh in-stock quote in GBP. The candidate uses that review to pin the child and polls only that exact ID afterwards. Signed regression coverage passed 76 checks with four optional cases skipped. The adapter passed seven fixture cases and one live exact-variant check. Chromium verified both merchants, including cancel and exact-size isolation. The compiled Worker passed both unattended retail cases. The Hoopsfix timer sent one alert to the authorized fixture chat after a silent baseline and kept the other chat quiet. Production rollout still requires owner or editor access to the live Site.
+
+## 10 December · F01 Hope & Anchor concert watch
+
+Students can ask Oron to watch Hope & Anchor gigs from the workspace or a linked Telegram chat. Review controls the title filter, schedule and private destination. The first complete check establishes a silent baseline. New matching listings can show a direct venue link and the published London doors time.
+
+The compiled app read the real official API, which returned 32 listings on one page, and saved a silent baseline. In a separate test with two synthetic students, four unattended scheduler wakes delivered one alert to its linked test chat. A listing cancelled during quiet hours stayed out, later checks sent no duplicate, and replying “pause watch” paused the watch. The signed suite passed 72 cases, with four pre-existing optional skips. The browser fixture covers separate student title filters and both the new feed and the existing Vortex watch. Production publication and independent student acceptance remain pending. [Hope & Anchor developer documentation](https://hopeandanchor.info/developers/)
+
+### 10 December · Combined F01 watch release
+
+The combined candidate includes target changes for a saved price watch, exact-size Hoopsfix clothing watches, and the Hope & Anchor feed. It reconciles the shared watch setup, Telegram copy and private scheduler controls. The separate review drafts remain available. A code-only merge would have brought back an obsolete shop label. TypeScript caught it and the corrected candidate retains the dedicated retailer and venue labels.
+
+On the combined backend, 80 signed and adapter cases passed, with five opt-in skips. The live Hoopsfix adapter verified an exact public clothing variant. The scheduler and Telegram relay passed 17 and eight standalone cases. Final qualification covers two independent synthetic students, a silent baseline, the new-target crossing, duplicate suppression, venue cancellation in quiet hours, and pausing by reply. Production and independent student verification remain pending.
+
+## 10 December · F05 restaurant reminder isolation
+
+The earlier compiled app returned HTTP 409 when a second student tried to save a reminder for the same restaurant plan. The replacement gives the two accounts independent reminders. Existing receipts keep their original IDs. Old approvals remain subject to the original expiry and the current account’s access. Removal markers continue to prevent the same plan from bringing back a removed reminder.
+
+The compiled two-student test verifies separate IDs and exact receipt readback for the same venue, party and slot, with zero restaurant calls during review, approval or readback. The first patched run hit the provider’s rate limit in a later fixture phase. The fixture now starts those independent outage and freshness checks in the next quota window. The full provider suite passed 18 cases with three opt-in skips. All 69 Chromium tests and 52 signed checks passed, with one optional signed skip. Five signed cases cover old approvals, unchanged receipts, removed reminders, concurrent confirmation and access restoration. The two concurrency scenarios passed in six independent runs. Production publication and independent student acceptance remain pending.
+
+## 10 December · F05 private rail journey and follow-up
+
+An enrolled student can search 2,630 Great Britain station names or codes, review a single journey and open National Rail with the exact stations and London departure time. The optional, separately approved follow-up saves one private commitment in Your day with the departure and reminder times. National Rail handles current services, fares and ticket options.
+
+A live browser opened the dated London King’s Cross to Edinburgh handoff and displayed train options. The off-grid minute test returned no match. The provider form showed five-minute choices, and the candidate now applies that limit to departures. Signed and compiled checks verified student isolation, no write before approval, one receipt across parallel retries, and different reminder IDs for students with identical journeys. A restored account rejects its old approval and a new review finds the original reminder. The compiled approval made no outside requests. The browser test checked route corrections, cancellation and receipt recovery after a lost response. Student acceptance and production publication remain pending. [National Rail journey planner](https://www.nationalrail.co.uk/journey-planner/) · [DfT NaPTAN](https://naptan.dft.gov.uk/)
+
+## 10 December · F04 include Google Calendar in Your day by choice
+
+Students can enable automatic inclusion for the primary Calendar they already connected. Your day still shows workspace reminders while waiting for Google. The preference starts off and is tied to the current connection. Changing or disconnecting that connection invalidates its prior automatic consent. Manual inclusion remains available.
+
+The compiled fixtures verified no event read before opt-in, a current signed preference, a different student’s isolated events, provider outages, an opt-out during an in-flight read and a fresh connection with its setting off. The signed Chromium fixture verified foreground date changes and reload, a separate workspace freshness timestamp, the original manual flow, and dropping late Calendar results without clearing local items. Production publication and independent student acceptance remain pending.
+
+The broader browser run caught a lost screen-reader live region for reminders in the unified timeline. The candidate restores that region. The existing disconnect test now verifies that Calendar entries and freshness disappear while the local reminder remains available. The two focused browser flows, 30 adjacent signed checks, and six compiled Calendar, Inbox and agenda cases passed.
+
+## 10 December · F05 recover a confirmed test appointment after access restore
+
+The earlier compiled app hid an upcoming confirmed booking after the student’s access changed, even though the sandbox provider still held it. With the same provider configuration and synthetic customer assignment, the student can now choose to recover the original receipt. Oron verifies that exact booking through a provider read and issues a new local review. Prior approvals remain invalid.
+
+The signed browser fixture verifies that opening the panel makes no provider request, a stale or different binding leaves the old receipt hidden, and only the original student can recover it. The compiled fixture exercises the same receipt through a read-only recovery and a fresh reschedule review, with no repeat booking or provider recheck on a successful retry. This covers the existing test sandbox. Production publication and independent student acceptance remain pending.
+
+### 10 December · Combined dining, rail, Calendar and appointment candidate
+
+The candidate includes separate follow-up reminders for students with identical dining plans, a reviewed National Rail journey and private reminder, optional Google Calendar entries in Your day, and recovery of an existing sandbox appointment after access restoration. The watch release is its base. All four parent source changes merged cleanly, with both versions of the appended decisions and progress notes preserved. Signed HTTP, browser and compiled Worker verification cover the combined application. Production publication and independent student testing remain pending.
+
+## 10 December · F08 My groups and pending invitations
+
+The study group page lists owned groups, joined groups and pending invitations for the signed-in pilot participant. Each result links to the existing board or invitation review. Leaving, declining, revocation and expiry remove the entry from the next read. Loading the list leaves membership unchanged.
+
+Both synthetic students can discover their own groups and a pending invitation without knowing the board URL. The compiled app verified that the list exposes no shared task content, a link is denied after leaving, malformed page cursors fall back safely, and both surfaces return 404 with the pilot flag off. Existing group acceptance, availability, planning and ownership flows passed alongside the directory checks. Independent student acceptance and shared-answer privacy validation remain open.
+
+## 10 December · F08 private questions about a study group
+
+A current group member can ask about the shared plan and tasks. Oron sends one bounded fact-selection request and displays the matching board details only in the requester’s view. The answer uses the same current board version and leaves the board unchanged.
+
+Signed, compiled and browser fixtures exercised the study plan’s exact time and place, task ownership, invalid provider selections, cancellation and revision changes. Two synthetic students proved that private workspace, other groups and delivery canaries stay out of the model request. The reply was discarded when the requester left or was removed while the provider was working. The compiled API also called OpenAI twice for a synthetic group. Both requests returned HTTP 200. The model selected the exact time, place and one relevant task, returned no match for an unrelated private question, and left the group record unchanged. The pilot still requires admitted accounts. Independent student acceptance remains unverified.
+
+## 10 December · F08 reviewed sharing of study-group facts
+
+A member can review selected facts from a private question, then confirm sharing them on the current group board. Readers see the same selected plan and tasks with ownership labels relative to themselves. A group change or the end of a selected meeting hides the snapshot.
+
+Signed and compiled fixtures verified that cancelling writes nothing, the review belongs to its original requester and group, and two simultaneous confirmations produce one receipt. The first signed concurrency test found a retry path that returned stale after the first request saved. Projection now uses the already loaded record and the compare-and-set handles concurrent replay. Eight independent repetitions of that signed scenario passed. The browser fixture verified peer visibility, the absence of the question in the board and retry after an error. Tests used synthetic group members. Production publication and independent student acceptance remain pending.
+
+### 10 December · Combined group release candidate
+
+This candidate combines #271, #272 and #273 on the verified #280 workflow branch. Both versions of decision and status additions are preserved. The signed fixture checks that an earlier share approval stays invalid after a revoked member rejoins. The Chromium fixture checks that access loss after a shared card was loaded clears the card and question panel even when an older answer is still pending. The compiled application checks group activity and Calendar opt-in through their normal routes. Independent student acceptance and publication remain pending.
+
+ZCode identified a meeting-time boundary mismatch. A signed regression reproduced the shared card disappearing while the meeting was underway. The corrected projection preserves the card through the selected meeting and hides it at the exact end. The regular plan actions stay closed during the meeting, and the receipt and board data stay unchanged on read.
+
+### 10 December · Combined reviewed memory and attachment candidate
+
+This candidate combines #263, #267 and #270 on the study-group branch. It retains the reviewed memory expiry check, exact Gmail connection binding in follow-ups, and the intent of booking or Calendar requests with attachments. The attachment evaluation artifacts are included with the original contribution. The sections on architecture, design and decisions were reconciled. Signed checks cover evidence expiry, follow-up recovery, Telegram attachment intent and group sharing. Local browser/build and hosted verification remain pending.
+
+
+### 3 December · F06 reviewed journal clearing
+
+The next journal slice adds an explicit entry-clear review, current count, optional export and a receipt. Ordinary pause retains entries. A confirmed clear pauses the journal and removes its own evidence for reports. Separately saved growth reminders keep their normal workspace controls. Verification uses synthetic owner and student data. Apple Watch remains deferred.
+
+## 10 December · F07 private CSV expense batches
+
+Students can review and save up to 20 selected expenses from a local CSV. The review shows each date, amount, currency and category. A failed confirmation can be retried with the same approval. Equal amounts on different rows remain distinct. When selected rows overlap a previously recorded import, the review names the affected rows and stops the whole batch.
+
+The earlier compiled app returned 404 on batch review. The new Worker fixture committed three selected expenses with mixed currencies, replayed simultaneous confirmation, refused an overlapping approval, preserved the receipt through a later edit and blocked a pending write after access was revoked. Chromium verified both single and batch setup, a cancelled review, replacement of the local file, and recovery after a lost save response. The file, filename, descriptions and unselected rows stayed on the device. The fixture uses synthetic accounts. Publication and independent student acceptance remain pending.
+
+### 10 December · Combined journal privacy and expense batch candidate
+
+This release candidate integrates #256 and #269 on #282. It preserves the existing scope-authenticated ledger encryption checks. The journal workflow reviews the exact set before clearing entries, pausing the journal and turning off weekly reports. The CSV workflow reviews a limited selection before writing the entire batch once.
+
+Synthetic tests reproduced both operations committing at their review deadline. The corrected build checks expiry during the first guarded D1 write. It leaves the journal or ledger unchanged when review expires before admission, while valid completed operations continue to return their original receipts. All 27 focused signed checks passed. Broader browser, compiled Worker and hosted verification are in progress.
+
+### 10 December · Private student web conversation
+
+The study pilot has a candidate for a signed web chat, a local agenda, and messy-note capture into a reviewed reminder. Early Chromium and compiled Worker verification passed typed deadline clarification, isolated student sessions, recovery after a lost response, and concurrent acceptance of one reviewed reminder. Production rollout and separate student acceptance are pending.
+
+Seven signed cases passed, including an otherwise usable incomplete model response that must leave history and reminders unchanged. The compiled candidate confirmed that the local workspace agenda and save receipts stay out of subsequent provider input. The UI prevents review until an ambiguous person is resolved. The full browser and backend suites are rerunning on these final fixes.
+
+### 10 December · F05 Tube fare lookup
+
+The candidate checks adult pay as you go single prices after explicit selection of both Tube stops. A signed local Oron session using synthetic enrollment reached TfL, found all three Heathrow stop options and returned the default and three alternate route prices for Walthamstow Central to Heathrow Terminals 2 & 3. Production acceptance and the licensed National Rail fare feed are separate outstanding items.
+
+The focused verification passed 15 signed checks and three Chromium flows, including the London midnight edge, provider rate limit, source outage, and expired station tokens. Compiled Worker fare and arrivals checks passed against synthetic TfL responses. The full backend and Chromium suites and final build are completing.
+
+### 10 December · F00 invitation and consent
+
+Candidate adds owner-issued invitations, review by the intended signed-in account, and explicit consent for the private core. The signed and Chromium fixture flows use only synthetic accounts. The existing optional provider and group gates stay separate. Production Site audience and two real consenting student accounts still need independent verification.
+
+Final focused evidence covers 17 signed tests, four Chromium flows, and both compiled invitation and chat cases. Re-entry uses a fresh invitation and consent after voluntary withdrawal. It preserves the student’s existing private records while rotating their access and chat generation. The owner sees the invited account email alongside its access control. Exact TypeScript, lint and production build passed; broader checks are running.
+
+### 10 December · Invited student Telegram check-ins
+
+A signed student invited into the private workspace can separately pair Telegram, choose quiet hours and configure a goal or local agenda. Synthetic Chromium, compiled Worker and the real scheduler service timer exercised the new route from invitation to one delivered study check-in and a private reply. Production and real student acceptance remain pending.
+
+Exact local verification passed 50 focused signed cases, all 74 Chromium tests, 3,813 backend tests with 19 optional skips, both compiled cases, both unattended scheduler fixtures, TypeScript, lint and build. The invited synthetic chat received one scheduled reminder and its own reply was recorded after the real service timer woke. No messages were sent through a real Telegram account.
+
+### F01 · Invited-student public watches
+
+Invited adults can review and confirm a supported public watch from their private workspace or linked Telegram chat. Invitation acceptance creates no watch or Telegram connection. Browser onboarding and signed fixtures verified empty initial watches and peer isolation, an exact Telegram review, a quiet first baseline, one cited change alert, a repeated wake without a second send, and no later reads or alerts after access revocation. Workspace restoration leaves the old watch inactive. A real service timer made five signed wakes using synthetic page and Telegram providers. Two quiet-hour changes were batched into exactly one alert to the linked invited student. The full backend suite passed 3,814 tests with 19 optional tests skipped. Chromium passed all five focused checks. The change is staged above the invited-student Telegram branch. Production publication and consenting student readback remain open.
+
+### F08 · Private group invitations for enrolled students
+
+An invited adult can use My groups while the pilot is enabled. A configured host invites the exact account, and the student can review, explicitly join or decline. Signed fixtures verify independent student visibility, task participation, no private journal data in a board, revocation, cleanup and fresh invitation after restoration. The mixed-group test sends one generic alert to each of two explicitly enrolled and opted-in test chats, then blocks a queued alert when access ends before dispatch. Seven focused Chromium checks, five compiled Worker cases, 3,816 backend tests with 19 optional skips, 39 evaluations, TypeScript, lint and build passed. Publication and a live test with consenting students remain pending.
+
+### 12 December · F03 student chat notices
+
+Invited students can open Attach a notice without sending a message. A notice, pasted text, spreadsheet or supported event link can become a reviewed calendar download. A timed event also offers a private reminder at its exact start. It keeps the source name and fingerprint in the encrypted reminder. Approval creates no Google event or Telegram send. Stopped reminders can be forgotten after confirmation.
+
+The focused signed checks passed 31 cases with two optional skips. The first local Worker run encountered a SQLite shared-memory disk error during setup. The rerun passed all three compiled cases, including an actual XLSX file, a peer denial and repeat approval returning the same private reminder. TypeScript passed after correcting the receipt type. The account tests used fixtures. Production and two real student accounts remain separate gates.
+
+The additional exact-expiry test first reproduced two hidden rows after a rejected review. With the database clock guard, the same test found zero rows. The focused lightweight suite now passes 32 cases with two optional skips. The combined release preserves v400 and uses signed HTTP, SQLite and compiled Worker tests without starting a browser.
+
+### 12 December · Student workflows and Calendar replies on v401
+
+The initial #290 head 4f869201 passed hosted CI on the v400 base. Production advanced independently to v401. Reconciled 14 conflicting files on 5fb91a58 and included Calendar correction aa083209. Early attempts during the merge encountered unresolved imports. After resolution 71 owner checks and 157 student checks passed, with six skips, and TypeScript passed. With the Calendar changes in place 128 local response and routing checks passed with two skips. Compiled and hosted verification of the combination remain release gates. No real student accounts or live Telegram messages were used.
+
+The initial combination passed 11 selected compiled checks, including synthetic delivery, two-student isolation, notice capture, travel and meal reminders. A new cross-version dining test then reproduced two saved reminders for the same student and plan. Normalizing the handoff to the signed plan now produces one identical receipt. All six dining isolation checks passed, including the deliberately mismatched ID case. The fixed head requires fresh hosted checks.
+
+### 12 December · Requalify the release on v402
+
+The fixed dining candidate passed types, the build and 11 compiled checks. Both hosted branches passed backend checks, then reported missing upload bytes in WebKit interception and a newly expected invitation panel read in Settings. The textarea contents and exact discard controls passed. Use v402’s loopback upload fixture to inspect submitted bytes and handle the invitation GET in the fixture. Repeat hosted verification before releasing the combined app. The earlier v401 candidates are superseded.
+
+### 12 December · Verify the student release against v403
+
+The [student](https://github.com/bede-lau/Oron/actions/runs/49014134111) and [budget](https://github.com/bede-lau/Oron/actions/runs/49014173278) runs on the v402 base passed all hosted gates, including WebKit and the compiled Worker. Production advanced to v403. On the integrated source, 165 Calendar, attachment and conversation checks passed with two skips, and all 29 scheduler checks passed. The combined release still requires fresh hosted checks, exact source verification and production readback. All student identities and delivery endpoints used by these tests were fixtures.

@@ -99,7 +99,12 @@ test('two private browsers choose, review, read and disconnect their own Google 
  await one.panel.getByRole('button',{name:'Keep connection'}).click();await one.panel.getByRole('button',{name:'Disconnect from this workspace'}).click();
  await one.panel.getByRole('button',{name:'Confirm disconnect'}).click();await one.panel.getByRole('button',{name:'Choose a Google account'}).waitFor();
  await sameAccount.getByRole('button',{name:'Choose a Google account'}).waitFor();
- await tabAgenda.getByText(/No Google Calendar connected/).waitFor();assert.equal(await tabDay.getByRole('region',{name:'Daily timeline'}).count(),0);
+ await tabAgenda.getByText(/No Google Calendar connected/).waitFor();
+ const timelineAfterDisconnect=tabDay.getByRole('region',{name:'Daily timeline'});
+ assert.equal(await timelineAfterDisconnect.getByText(/Seminar|Google Calendar checked/).count(),0);
+ await tabDay.getByRole('button',{name:'Tomorrow',exact:true}).click();
+ await timelineAfterDisconnect.getByText(/pack lab notes/).waitFor();
+ assert.equal(await timelineAfterDisconnect.getByText(/Seminar|Google Calendar checked/).count(),0);
  assert.equal(await sameAccount.getByText(/Seminar/).count(),0);assert.equal(await one.panel.getByText(/Seminar/).count(),0);assert.equal((await f.status('student-b')).phase,'connected');
  const firstMail=one.page.getByRole('region',{name:'Student Gmail Inbox'}),secondMail=two.page.getByRole('region',{name:'Student Gmail Inbox'});
  for(const [page,panel] of [[one.page,firstMail],[two.page,secondMail]]){

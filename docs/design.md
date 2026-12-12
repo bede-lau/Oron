@@ -88,6 +88,18 @@ Select a saved next step → review an editable title and exact time → approve
 
 Read current preferences → choose enable, pause or toggle the overview → write against the reviewed revision → render the refreshed view. An uncertain or changed revision hides the old controls and overview. The next signed read restores the appropriate controls and retained entries. A report read spanning a consent change returns no overview for that read.
 
+## Journal clear lifecycle
+
+Open a review → read the scoped count and export if desired → confirm the same review → pause the journal and clear the reviewed entries → see the receipt. The user can cancel before confirmation. A changed entry or consent requires a fresh review. A lost reply can recover the same receipt. A separately saved growth reminder remains visible in Your day.
+
+| Transition | Expected outcome | Verification |
+| --- | --- | --- |
+| Existing pause | Keep saved entries and disable reports. | Signed journal consent and browser export fixtures. |
+| Review or cancel | Read the exact entry set, display its count, and leave saved rows intact. | Signed route and browser review. |
+| Confirm | Clear only the reviewed journal and turn reports off. Return a timestamp and completion state. | Signed peer, changed entry and consent cases. Compiled Worker verifies the atomic result and independently saved reminder. |
+| Interrupted confirmation | Recover the same receipt on an exact retry. | Browser lost response and compiled concurrent confirmation. |
+| Resume | Reject an editor from the old journal and accept an entry after a fresh read. Replaying the old clear receipt leaves the new entry available. | Signed fences and compiled recovery. |
+
 ## Official venue reminder lifecycle
 
 Read current listings → select an exact event → choose a reminder time → review → confirm. The venue reader treats the published start as a calendar time that may mean doors. Moved, omitted and cancelled listings require a fresh choice before saving. After a saved response is lost, retry that review to recover its receipt. Travel planning opens TfL's official planner.
@@ -1053,6 +1065,32 @@ Replay the same instant in UTC, positive and negative offsets, and epoch millise
 
 Compare outcomes, request order, raw persisted rows, and sent message bodies across public watch and reminder paths. Include existing leases, missing or malformed settings, malformed legacy receipts, uncertain delivery and quiet hours.
 
+## Student roadmap state machines
+
+These lifecycles are visible in the way Oron accepts an instruction, records its state and recovers after an interrupted response. A transition is authorized by the record and its current revision, the exact enrollment or provider grant, or both. The transition owns the receipt. An AI interpretation may prepare a proposal. The application decides whether the approved transition is still allowed.
+
+| Roadmap | State and transitions | Storage and recovery | Representative verification |
+| --- | --- | --- | --- |
+| F00 · Workspace access | Unenrolled → enrolled → revoked or self-left → restored with new authority. | Scoped enrollment generation; every write checks the current grant and owner. An earlier review cannot act on a restored workspace. | [Workspace isolation](../site/tests/student-workspace.test.ts) · [Self-leave](../site/tests/student-workspace-self-leave.test.ts) |
+| F00 · Telegram binding and receipts | Unlinked → expiring pairing request → incoming private chat proof → reviewed binding → linked → unlink or replacement. Outbound attempts settle separately as sent, not sent or uncertain. | Signed incoming identity and binding version; exact message receipt for reply controls; stale bindings cannot authorize new writes or sends. | [Student pairing](../site/tests/student-telegram.test.ts) · [Unattended fixtures](../site/tests/public-watch-workerd.e2e.mjs) |
+| F01 · Watches | Review → active → silent baseline → verified change → optional held alert → recheck → claim → receipt. Pause, snooze, expiry and reviewed deletion govern eligibility. | Versioned watch record stores sealed config, baseline, queue and receipts. A resumed or snoozed watch establishes a new baseline. Source failure retains the last verified evidence. | [Watch lifecycle and races](../site/tests/student-public-watch.test.ts) |
+| F01 · Source leases | An eligible YouTube reference opens a pending lease, verifies the callback, renews or expires, and ingests signed notices within the active window. That is independent of the user’s watch and alert states. | Per-channel lease, capability, HMAC material and bounded inbox; references determine whether maintenance keeps the lease alive. | [Callback protocol](../site/tests/youtube-websub-protocol.test.ts) · [Compiled watch](../site/tests/public-watch-workerd.e2e.mjs) |
+| F02 · Goal and occurrence | Review → active goal → due occurrence → delivered or held by quiet hours → done, deferred, skipped or missed. Revision, pause and stop can change future eligibility. | Goal revision plus occurrence and attempt receipts. Telegram reply must name the check-in by reply binding. An unconfirmed attempt remains uncertain. | [Goal transitions](../site/tests/student-study-goals.test.ts) · [Delivery](../site/tests/student-study-delivery.test.ts) |
+| F03 · Memory and commitments | Memory review → save or correct → forget. Commitment capture clarifies missing details → exact review → unfinished → completed, dismissed or forgotten. Calendar and contact proposals have their own approvals. | Private memory and commitment records use distinct versions, short-lived reviews and retained replay markers. Forget clears the remembered content. | [Memory](../site/tests/student-memory.test.ts) · [Commitments](../site/tests/student-commitment-capture.test.ts) |
+| F04 · Agenda and connected actions | Agenda review → enabled schedule → due → empty, deferred, attempted or settled. Connected draft → authorized → executing → verified, failed or uncertain. | Reviewed private destination and source revisions govern each agenda. External action outcomes require the exact provider record; a lost response enters independent readback. | [Agenda](../site/tests/student-daily-agenda.test.ts) · [Compiled Google operations](../site/tests/student-google-workerd.e2e.mjs) |
+| F05 · Booking and handoff | Quote → review → provider attempt → confirmation, definitive failure or unknown. Merchant handoff is separate and can record a user-reported outcome. | Encrypted provider quote and configuration witness; an unknown appointment retains its slot hold until exact readback. A ride report carries the user’s report without a provider confirmation. | [Appointment](../site/tests/student-appointments.test.ts) · [Ride](../site/tests/ride-handoff.test.ts) |
+| F06 · Journal and Health import | Journal off → enabled → reports enabled or paused. A separate Health import can be reviewed, imported, cleared or disconnected. | Journal revisions authorize changes and reports; individual entries are encrypted. The Health import has its own revision and snapshot. Apple Watch verification is deferred. | [Journal consent](../site/tests/student-journal-privacy.test.ts) · [Health import](../site/tests/healthkit-import.test.ts) |
+| F07 · Ledger and bank link | Ledger item review → save, correct or forget. Separate bank consent → opening → pending, connected or unknown → reauthentication or disconnect. | Encrypted ledger holds reviewed versions and replay markers. Bank reads recheck the exact connection witness; stale or partial data remains visible as such. | [Ledger](../site/tests/spending-ledger.test.ts) · [Bank link](../site/tests/bank-sandbox-route.test.ts) |
+| F08 · Groups | Invited → joined, declined, left or removed. Members respond to plans; required agreement gates Calendar review. An assigned task can be released or completed; ownership changes require accepted transfer. | Versioned shared group record. Notices recheck membership and individual opt-in before dispatch. Private availability and connected calendars remain outside the shared record. | [Plan transitions](../site/tests/group-plan.test.ts) · [Task ownership](../site/tests/group-task-ownership.test.ts) · [Notices](../site/tests/group-notice-delivery.test.ts) |
+
+For status surfaces, distinguish pending review, work in progress, a known refusal and an uncertain outcome. Give each uncertain outcome the smallest check that can settle it. Keep the approval and provider receipt available to the product and subsequent assistant turns. Tests should exercise one genuine transition, a race against changed authority, and a retry against the same receipt. Track live provider and participant evidence in [status.md](status.md).
+
+### Hoopsfix clothing watch lifecycle
+
+Choose the public product link with size selected → review the exact garment, size, GBP item target and destination → confirm → silently save the first fresh baseline. A price change alerts only when the exact size is in stock and its fresh item price drops from above the target to at or below it. For a quiet-held alert, Oron reads the exact child again before checking delivery permissions. A stale price, mismatched product or unreadable response leaves the last verified evidence visible. An unavailable size resets crossing eligibility when stock returns.
+
+The same review and control surface covers both merchants. Saving a new target keeps the original watch and previously verified observation. Merchant and variant identity stay fixed. Changing the product or size requires a new review.
+
 ## Keep 2nd Brain citations current
 
 | Component | Contract | Verification |
@@ -1148,6 +1186,49 @@ Verify mixed requests before and after an offer through Telegram. A mixed captio
 | Sources | An empty list renders nothing. The disclosure opens by keyboard, shows the returned link destinations and hides closed links from the accessibility tree. |
 | Activity | The busy label remains a status. Enter collapses and reopens the trace. |
 | Adjacent controls | Refine retains keyboard focus styling. Refine, Shorten, Copy and the fallback prompt invoke their own handlers across light, dark and reduced-motion layouts. |
+
+| macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credential private and saves a bounded status record. It retries failed scans at the next interval. | Fixture validates the job definition; installation and recurring execution are verified on the enrolled Mac separately. |
+
+## F01 · Combine retail and venue reviews
+
+| Review | Verified change | Pending and closed states |
+| --- | --- | --- |
+| Exact UK retail variant | A fresh in-stock price crosses the saved target. | Editing the target keeps the watch and its last verified price. It clears a held alert for the previous target. |
+| Official venue and optional title filter | A new listing matches the title filter after a silent baseline. | Recheck a held listing before delivery. A cancellation or removal keeps it from sending. A reply to a delivered alert can pause that exact watch. |
+
+The compiled scheduler exercises these reviews on the same application build. The browser tests independently verify product settings and the two venue choices in signed student sessions.
+
+## Exercise expiry around reviewed acceptance
+
+Hold a signed acceptance after an eligible source read until the source expires. The update must leave the memory, version history and pending review untouched. If the source expires after the update was admitted, the transaction still records its history and consumes the exact review.
+
+## A poster and a short request
+
+For “Book this”, explain the limit and ask for the event link. A calendar copy is optional. For “Schedule this” with a clear invitation, show the details for review. A poster offering a slot still needs a choice between a Calendar copy and a provider booking. Never use the copy as proof of a reservation. When the owner includes both operations, explain the provider limitation before starting a separate Calendar flow.
+
+The router may see a bounded description of a provider request. The caption and the selected upload remain with their owner. The attachment handler checks event evidence, including corrections and ambiguity. Test the rendered follow-up as well as the persisted review and the absence of an action.
+
+### F03 · Chat notice verification matrix, 12 December
+
+| Component | Contract and extension boundary | Evidence |
+| --- | --- | --- |
+| Student admission | One grant predicate for page, API and write. Existing static allowlist remains, and invited tickets include the exact admission and generation. | Signed invitation, peer denial, revoke at database write and restore |
+| Student chat | One embedded source review reuses the standalone component. Selecting evidence and sending text are separate actions. | Signed empty conversation after capture, draft preservation in the original UI check |
+| Event review | Download remains independent. A strict saveEventReminder request accepts only a current, complete, readable, timed non-Gmail preview and explicit approval. | Signed mutation, all-day, stale token and time-zone checks |
+| Study ledger | One conditional batch with encrypted provenance, current access, expiry, capacity and identity checks. Reuse the original UID on retries. Private entries cannot be promoted to Telegram. | Concurrent retry, opt-in rejection, stop and forget, replay denial and compiled XLSX import |
+| Recovery | A lost receipt offers the same request again. Stale or expired reviews require a new source review. | Synthetic signed requests and compiled Worker with two separate granted accounts |
+
+Existing active event reviews keep their original format for static roster accounts. Invited students had no prior capture tickets. The change adds no migration. Live enrollment, provider accuracy and production latency remain separately measured.
+
+## Sourced Calendar clarification checks
+
+| Component | Contract and extension | Protected behavior | Local evidence |
+| --- | --- | --- | --- |
+| Owner chat and turn router | A pending question adds an isolated selection between review, ordinary chat and clarification | No review after expiry or a different source selection. The selector receives no file metadata or history. | Plain time, prefixed time, greeting, ambiguity and expiry fixtures |
+| Attachment extraction | The review carries up to eight answers and their questions. Old answers have a null question when unknown. | The model sees only the selected evidence and review context. A question cannot authorize a write. | Two distinct times, original title, citation, one unapproved draft and zero provider writes |
+| Source and presentation | Validate the original revision before extraction. Use the question as both summary and follow-up for existing duplicate suppression. | Revision changes require a fresh selection. Unresolved booking offers keep their separate warning. | Changed revision, changed selection and exact summary checks |
+
+The direct local checks exercise the shared chat entry point with simulated model choices. Production interpretation accuracy and response latency require separate evidence.
 
 ## Gmail research receipt metadata
 

@@ -3,12 +3,12 @@ import {HttpError} from './auth';
 import {classifyCheckinReply,SAFETY_REPLY,smallGoalStep} from './accountability';
 import {JOB_LIMITS,type GoalRunSourcePath,type GoalRunCredentialEvidence} from './jobs';
 import {studentNotificationPolicy,studentQuietUntil} from './student-notification-preferences';
-import {studentDeliveryActors,studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
+import {studentDeliveryBinding,studentDeliveryGuard,sendStudentCheckin,type StudentDeliveryBinding} from './student-telegram';
 import {billMessage,billTimes} from './student-bill-reminders';
 import {agendaKind} from './student-daily-agenda';
 import {deliverDailyAgenda} from './student-daily-agenda-delivery';
 import {studentBillKind} from './spending-ledger';
-import {studentLedgerEnabled,studentStudyEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
+import {studentLedgerEnabled,studentMessagingActors,studentStudyGrantEnabled,studentWorkspace,studentWorkspaceScope,type StudentGrant} from './student-workspace';
 import {changeStudyGoal,studyGoalView,type StudentNotification,type StudentStudyGoal} from './student-study-goals';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,workoutSessionAt} from './student-workout-routine';
 import {handleStudentNextStepReply,studentNextStepReplyIntent} from './student-goal-next-step';
@@ -19,16 +19,16 @@ const sameGoal=" WHERE id=? AND owner=? AND kind=? AND json_extract(data,'$.vers
 
 export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:GoalRunSourcePath,schedulerCredential?:GoalRunCredentialEvidence){
  const report={sent:0,failed:0,uncertain:0,deferred:0,missed:0};
- const scopes=new Map(await Promise.all(studentDeliveryActors().filter(actor=>actor!==owner).map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
+ const scopes=new Map(await Promise.all((await studentMessagingActors(owner)).map(async actor=>[await studentWorkspaceScope(owner,actor),actor] as const)));
  if(!scopes.size)return report;
- const candidates=(await db().prepare(`SELECT id,owner,kind FROM records WHERE (kind IN (?,?) OR kind=?) AND json_valid(data)=1 AND owner IN (${[...scopes].map(()=>'?').join(',')})
+ const candidates=(await db().prepare(`SELECT id,owner,kind FROM records WHERE (kind IN (?,?) OR kind=?) AND json_valid(data)=1 AND owner IN (SELECT value FROM json_each(?))
   AND json_extract(data,'$.telegram.enabled')=1 AND json_type(data,'$.telegram.readyAt') IN ('integer','real')
   AND (json_extract(data,'$.telegram.readyAt')<=? OR (
    json_extract(data,'$.telegram.quietDueAt')=json_extract(data,'$.telegram.dueAt')
    AND json_extract(data,'$.telegram.dueAt')<=?
    AND (SELECT json_extract(value,'$.version') FROM keys WHERE key='student-delivery-preferences:'||records.owner) IS NOT json_extract(data,'$.telegram.checkedPolicyVersion')))
   ORDER BY json_extract(data,'$.telegram.readyAt'),id LIMIT ?`)
-  .bind(KIND,studentBillKind,schedulerCredential&&sourcePath==='/api/scheduler/tick'?agendaKind:'',...scopes.keys(),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
+  .bind(KIND,studentBillKind,schedulerCredential&&sourcePath==='/api/scheduler/tick'?agendaKind:'',JSON.stringify([...scopes.keys()]),now,now,STUDENT_DELIVERY_LIMITS.candidates).all<{id:string;owner:string;kind:string}>()).results;
  let sends=0,calendarReadReserved=false;
  function takeCalendarRead(){
   // Keep one slow Calendar request chain from multiplying scheduler wake latency.
@@ -44,7 +44,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const access=await studentWorkspace(scopes.get(candidate.owner)!);
   const binding=access.mode==='student'&&access.grant.scope===candidate.owner?await studentDeliveryBinding(access.grant):null;
   const pins=[row.id,candidate.owner,candidate.kind,row.version,schedule.dueAt,schedule.readyAt];
-  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(candidate.kind===KIND&&!studentStudyEnabled(access.grant.actor))||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
+  if(access.mode!=='student'||!binding||binding.version!==schedule.bindingVersion||(candidate.kind===KIND&&!studentStudyGrantEnabled(access.grant))||(bill&&!studentLedgerEnabled(access.grant.actor)||(bill||candidate.kind===agendaKind)&&row.generation!==access.grant.generation)){
    await db().prepare("UPDATE records SET data=json_set(data,'$.telegram.enabled',json('false'),'$.telegram.dueAt',NULL,'$.telegram.readyAt',NULL)"+sameGoal).bind(...pins).run();
    continue;
   }
@@ -129,7 +129,7 @@ export async function tickStudentStudyGoals(owner:string,now:number,sourcePath:G
   const beforeSend=async()=>{
    const permitted=await db().prepare("SELECT 1 AS ok FROM records"+current+sendFence+guard.sql)
     .bind(...receiptPins,row.version,...guard.bindings).first();
-   if((bill&&!studentLedgerEnabled(grant.actor))||(candidate.kind===KIND&&!studentStudyEnabled(grant.actor)))return false;
+   if((bill&&!studentLedgerEnabled(grant.actor))||(candidate.kind===KIND&&!studentStudyGrantEnabled(grant)))return false;
    if(permitted){
     if((bill||isRoutine)&&studentQuietUntil(Date.now(),policy)!==null){preferenceChanged=true;return false;}
     handedOff=true;return true;
@@ -235,7 +235,7 @@ export async function studentGoalDeliveryReply(grant:StudentGrant,binding:Studen
  const support=!op&&!revision?supportiveIntent(message.text):null;
  if(!op&&!support&&!revision)return null;
  const stale=support?noCoaching:oldReply;
- if(!studentStudyEnabled(grant.actor)||forwarded(message)||forwarded(parent))return stale;
+ if(!studentStudyGrantEnabled(grant)||forwarded(message)||forwarded(parent))return stale;
  if(!Number.isSafeInteger(updateId)||message.chat?.type!=='private'||String(message.chat.id)!==binding.chatId||
   message.from?.is_bot!==false||String(message.from.id)!==binding.userId||parent.chat?.type!=='private'||
   String(parent.chat.id)!==binding.chatId||parent.from?.is_bot!==true||String(parent.from.id)!==binding.botId||

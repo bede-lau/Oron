@@ -3,7 +3,7 @@ import {verifiedAppointment} from './appointment-sandbox';
 import {HttpError} from './auth';
 import {db,get,seal,unseal,type Data,type RecordItem} from './store';
 import {studentMutationGuard,type StudentGrant} from './student-workspace';
-import {appointmentAfterCancellation,appointmentCancellationEnabled,appointmentChanged,appointmentContext,appointmentDelete,appointmentRpc,appointmentUpdate,appointmentUnavailable,currentSettings,identify,permit,slotQuote,validDay,validTime,type AppointmentContext} from './student-appointment-provider';
+import {appointmentAfterCancellation,appointmentCancellationEnabled,appointmentChanged,appointmentContext,appointmentDelete,appointmentFingerprintForGeneration,appointmentRpc,appointmentUpdate,appointmentUnavailable,currentSettings,identify,permit,slotQuote,validDay,validTime,type AppointmentContext} from './student-appointment-provider';
 
 type Quote=NonNullable<Awaited<ReturnType<typeof slotQuote>>['quote']>;
 type State='draft'|'cancelled'|'executing'|'unknown'|'failed'|'confirmed';
@@ -15,6 +15,51 @@ const aad=(g:StudentGrant,id:string,revision:string)=>g.scope+':appointment:'+id
 const invalid=()=>new HttpError(400,'Choose a supported test appointment action.');
 const clock=(v:string)=>Date.parse(v.replace(' ','T')+'Z');
 const pendingChange=(state:unknown)=>state==='draft'||state==='executing'||state==='unknown';
+const providerRevision=(row:RecordItem)=>typeof row.providerRevision==='string'&&row.providerRevision.length<=100?row.providerRevision:row.revision;
+type RecoveryCandidate=RecordItem&{sourceData:string};
+async function recoveryCandidates(c:AppointmentContext):Promise<RecoveryCandidate[]>{
+ const now=Date.now();
+ const rows=await db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.state')='confirmed' AND json_extract(data,'$.start')>? AND json_extract(data,'$.generation') IS NOT ? ORDER BY updated_at DESC LIMIT 4")
+  .bind(c.g.scope,kind,now,c.g.generation).all<{id:string;data:string;created_at:number;updated_at:number}>();
+ const candidates=(rows.results??[]).flatMap(row=>{try{return [{...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at,sourceData:row.data} as RecoveryCandidate];}catch{return [];}});
+ const eligible:RecoveryCandidate[]=[];
+ for(const row of candidates){
+  const terminalChange=(value:Data|undefined)=>value===undefined||value.state==='verified'||value.state==='failed';
+  if(row.state!=='confirmed'||row.generation===c.g.generation||!Number.isSafeInteger(row.receipt)||row.receipt<=0||!Number.isSafeInteger(row.start)||row.start<=now||!Number.isSafeInteger(row.end)||row.end<=row.start||typeof row.revision!=='string'||!row.revision||row.revision.length>100||typeof row.sealed!=='string'||!row.sealed||!row.fingerprint||pendingChange(row.reschedule?.state)||pendingChange(row.cancellation?.state)||row.cancellation?.state==='verified'||!terminalChange(row.reschedule)||!terminalChange(row.cancellation)||row.reschedule&&typeof row.reschedule.sealed!=='string')continue;
+  if(row.fingerprint!==await appointmentFingerprintForGeneration(c,row.generation))continue;
+  eligible.push(row);
+ }
+ return eligible;
+}
+async function recoverConfirmed(c:AppointmentContext){
+ const candidates=await recoveryCandidates(c);
+ if(!candidates.length)return studentAppointmentStatus(c.g);
+ await identify(c);
+ for(const row of candidates){
+  let quote:Quote;
+  try{quote=JSON.parse(await unseal(row.sealed,aad(c.g,row.id,row.revision))) as Quote;}catch{continue;}
+  const sourceRevision=providerRevision(row);
+  if(!quote||typeof quote!=='object'||typeof quote.start!=='string'||typeof quote.end!=='string'||!Number.isFinite(clock(quote.start))||!Number.isFinite(clock(quote.end))||typeof sourceRevision!=='string'||!sourceRevision||quote.price!==0||quote.merchant!==c.settings.merchant||quote.terms!==c.settings.terms||clock(quote.start)!==row.start||clock(quote.end)!==row.end)continue;
+  const exact={...quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
+  let receipt:unknown;
+  try{receipt=await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields);}catch{await permit(c);continue;}
+  await permit(c);
+  if(!receipt||typeof receipt!=='object'||Array.isArray(receipt)||!verifiedAppointment(receipt as Data,exact,sourceRevision,row.receipt))continue;
+  const revision=crypto.randomUUID(),sealed=await seal(JSON.stringify(quote),aad(c.g,row.id,revision));
+  const data:Data={...JSON.parse(row.sourceData),generation:c.g.generation,fingerprint:c.fingerprint,revision,providerRevision:sourceRevision,sealed};
+  if(row.reschedule){
+   let detail:string;
+   try{detail=await unseal(row.reschedule.sealed,aad(c.g,row.id,row.revision)+':reschedule:'+row.reschedule.version);}catch{continue;}
+   data.reschedule={...row.reschedule,sealed:await seal(detail,aad(c.g,row.id,revision)+':reschedule:'+row.reschedule.version)};
+  }
+  await permit(c);
+  const guard=studentMutationGuard(c.g),now=Date.now();
+  await db().prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND data=? AND json_extract(data,'$.start')>?"+guard.sql)
+   .bind(JSON.stringify(data),now,c.g.scope,kind,row.id,row.sourceData,now,...guard.bindings).run();
+  return studentAppointmentStatus(c.g);
+ }
+ throw new HttpError(409,'No previous appointment matched this provider and synthetic customer. The saved appointment was left unchanged.');
+}
 const noCancellation=" AND COALESCE(json_extract(data,'$.cancellation.state'),'') NOT IN ('draft','executing','unknown')";
 const noReschedule=" AND COALESCE(json_extract(data,'$.reschedule.state'),'') NOT IN ('draft','executing','unknown')";
 async function view(c:AppointmentContext,row:RecordItem):Promise<StudentAppointmentReview>{
@@ -39,7 +84,8 @@ export async function studentAppointmentStatus(g:StudentGrant){
  const rows=await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind=? AND json_extract(data,'$.generation') IS ? AND json_extract(data,'$.fingerprint')=? ORDER BY updated_at DESC LIMIT 40")
   .bind(g.scope,kind,g.generation,c.fingerprint).all<{id:string;data:string}>();
  const reviews=await Promise.all(rows.results.map(r=>view(c,{...JSON.parse(r.data),id:r.id})));
- await permit(c);return {configured:true,reviews,...(appointmentCancellationEnabled(c)?{cancellationEnabled:true as const}:{})};
+ const recoveryAvailable=(await recoveryCandidates(c)).length>0;
+ await permit(c);return {configured:true,reviews,...(appointmentCancellationEnabled(c)?{cancellationEnabled:true as const}:{}),...(recoveryAvailable?{recoveryAvailable:true as const}:{})};
 }
 const historical=(row:RecordItem|null,quotedStart:number)=>!!row&&(row.cancellation?.state==='verified'||row.state==='confirmed'&&row.start!==quotedStart);
 async function draft(c:AppointmentContext,date:string,time:string){
@@ -52,7 +98,7 @@ async function draft(c:AppointmentContext,date:string,time:string){
  if(historical(prior,start))throw appointmentChanged();
  if(prior&&['executing','unknown','confirmed'].includes(prior.state))return response(c,id);
  const revision=crypto.randomUUID(),expires=Math.min(Date.now()+600000,clock(quote.start)),sealed=await seal(JSON.stringify(quote),aad(g,id,revision));
- const data={generation:g.generation,fingerprint:c.fingerprint,revision,state:'draft',expires,sealed,staff:c.settings.providerId,start:clock(quote.start),end:clock(quote.end)};
+ const data={generation:g.generation,fingerprint:c.fingerprint,revision,providerRevision:revision,state:'draft',expires,sealed,staff:c.settings.providerId,start:clock(quote.start),end:clock(quote.end)};
  await permit(c);const guard=studentMutationGuard(g),now=Date.now();
  if(expires<=now)throw appointmentChanged();
  const write=prior
@@ -94,7 +140,7 @@ async function confirm(c:AppointmentContext,row:RecordItem,review:StudentAppoint
   return declineDraft(c,row);
  }
  const exact={...q,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
- const body={start:q.start,end:q.end,serviceId:exact.serviceId,providerId:exact.providerId,customerId:c.customerId,status:'Booked',notes:'Oron appointment '+row.revision};
+ const sourceRevision=providerRevision(row),body={start:q.start,end:q.end,serviceId:exact.serviceId,providerId:exact.providerId,customerId:c.customerId,status:'Booked',notes:'Oron appointment '+sourceRevision};
  let dispatched=false;
  try{
   const created=await appointmentRpc(c,'appointments',body,async()=>{
@@ -102,26 +148,26 @@ async function confirm(c:AppointmentContext,row:RecordItem,review:StudentAppoint
    if(Date.now()>=review.expires||!currentSettings(c))throw appointmentChanged();
    dispatched=true;
   });
-  if(!verifiedAppointment(created,exact,row.revision))throw appointmentUnavailable();
+  if(!verifiedAppointment(created,exact,sourceRevision))throw appointmentUnavailable();
   const receipt=await appointmentRpc(c,'appointments/'+created.id+'?fields='+fields);
-  if(!verifiedAppointment(receipt,exact,row.revision,created.id))throw appointmentUnavailable();
+  if(!verifiedAppointment(receipt,exact,sourceRevision,created.id))throw appointmentUnavailable();
   await settle(c,row,'confirmed',created.id);
  }catch{await settle(c,row,dispatched?'unknown':'failed');}
  return response(c,row.id);
 }
 async function check(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview){
  if(!['unknown','executing'].includes(row.state))return response(c,row.id);
- const exact={...review.quote,serviceId:c.settings.serviceId,providerId:c.settings.providerId,customerId:c.customerId};
+ const exact={...review.quote,serviceId:c.settings.serviceId,providerId:c.settings.providerId,customerId:c.customerId},sourceRevision=providerRevision(row);
  try{
   await identify(c);
   // Upstream ignores customer/date filters when its keyword search is used.
   const params=new URLSearchParams({date:exact.start.slice(0,10),providerId:String(exact.providerId),customerId:String(exact.customerId),serviceId:String(exact.serviceId),length:'51',fields});
   const rows=await appointmentRpc(c,'appointments?'+params);
   if(Array.isArray(rows)&&rows.length<=50&&rows.every(r=>r&&r.customerId===exact.customerId&&r.providerId===exact.providerId&&r.serviceId===exact.serviceId&&typeof r.start==='string'&&r.start.slice(0,10)===exact.start.slice(0,10))){
-   const found=rows.filter(r=>r.notes==='Oron appointment '+row.revision);
-   if(found.length===1&&verifiedAppointment(found[0],exact,row.revision)){
+   const found=rows.filter(r=>r.notes==='Oron appointment '+sourceRevision);
+   if(found.length===1&&verifiedAppointment(found[0],exact,sourceRevision)){
     const id=found[0].id;
-    if(verifiedAppointment(await appointmentRpc(c,'appointments/'+id+'?fields='+fields),exact,row.revision,id))await settle(c,row,'confirmed',id);
+    if(verifiedAppointment(await appointmentRpc(c,'appointments/'+id+'?fields='+fields),exact,sourceRevision,id))await settle(c,row,'confirmed',id);
    }
   }
  }catch{ /* An inconclusive read leaves the existing claim in place. */ }
@@ -130,7 +176,7 @@ async function check(c:AppointmentContext,row:RecordItem,review:StudentAppointme
 async function rescheduleReview(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview,date:string,time:string){
  if(row.state!=='confirmed'||!Number.isSafeInteger(row.receipt)||clock(review.quote.start)<=Date.now()||['executing','unknown'].includes(row.reschedule?.state)||pendingChange(row.cancellation?.state))throw appointmentChanged();
  await identify(c);const old={...review.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
- if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,row.revision,row.receipt))throw appointmentChanged();
+ if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,providerRevision(row),row.receipt))throw appointmentChanged();
  const quote=(await slotQuote(c,date,time)).quote;if(!quote||clock(quote.start)<clock(review.quote.end)&&clock(quote.end)>clock(review.quote.start))throw appointmentChanged();
  if(['merchant','terms','customer','staff','service','price'].some(k=>quote[k as keyof Quote]!==review.quote[k as keyof Quote]))throw appointmentChanged();
  const version=crypto.randomUUID(),expires=Math.min(Date.now()+600000,clock(quote.start),clock(review.quote.start));
@@ -147,7 +193,7 @@ async function settleReschedule(c:AppointmentContext,row:RecordItem,r:Reschedule
 async function checkReschedule(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview){
  const r=review.reschedule!;if(!['executing','unknown'].includes(r.state))return response(c,row.id);
  try{await identify(c);const exact={...r.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
-  if(verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,row.revision,row.receipt))await settleReschedule(c,row,r,'verified');
+  if(verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,providerRevision(row),row.receipt))await settleReschedule(c,row,r,'verified');
  }catch{/* The original request may still complete: retain both interval claims. */}
  return response(c,row.id);
 }
@@ -155,7 +201,7 @@ async function approveReschedule(c:AppointmentContext,row:RecordItem,review:Stud
  const r=review.reschedule!;if(r.state!=='draft')return response(c,row.id);
  if(Date.now()>=r.expires||pendingChange(row.cancellation?.state))throw appointmentChanged();
  await identify(c);const old={...r.previous,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
- if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,row.revision,row.receipt))throw appointmentChanged();
+ if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),old,providerRevision(row),row.receipt))throw appointmentChanged();
  const current=(await slotQuote(c,r.quote.start.slice(0,10),r.quote.start.slice(11,16))).quote;
  if(JSON.stringify(current)!==JSON.stringify(r.quote))throw appointmentChanged();
  await permit(c);const guard=studentMutationGuard(c.g),now=Date.now();
@@ -163,10 +209,10 @@ async function approveReschedule(c:AppointmentContext,row:RecordItem,review:Stud
   .bind(now,c.g.scope,kind,row.id,row.revision,row.receipt,r.version,now,kind,row.id,c.settings.providerId,clock(r.quote.end),clock(r.quote.start),clock(r.quote.end),clock(r.quote.start),...guard.bindings).run();
  if(!claim.meta.changes){const latest=await response(c,row.id);if(latest.reschedule?.version===r.version&&latest.reschedule.state!=='draft')return latest;throw appointmentChanged();}
  const exact={...r.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
- const body={start:r.quote.start,end:r.quote.end,serviceId:exact.serviceId,providerId:exact.providerId,customerId:c.customerId,status:'Booked',notes:'Oron appointment '+row.revision};let dispatched=false;
+ const sourceRevision=providerRevision(row),body={start:r.quote.start,end:r.quote.end,serviceId:exact.serviceId,providerId:exact.providerId,customerId:c.customerId,status:'Booked',notes:'Oron appointment '+sourceRevision};let dispatched=false;
  try{const updated=await appointmentUpdate(c,row.receipt,body,async()=>{await permit(c);if(Date.now()>=r.expires||!currentSettings(c))throw appointmentChanged();dispatched=true;});
-  if(!verifiedAppointment(updated,exact,row.revision,row.receipt))throw appointmentUnavailable();
-  if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,row.revision,row.receipt))throw appointmentUnavailable();
+  if(!verifiedAppointment(updated,exact,sourceRevision,row.receipt))throw appointmentUnavailable();
+  if(!verifiedAppointment(await appointmentRpc(c,'appointments/'+row.receipt+'?fields='+fields),exact,sourceRevision,row.receipt))throw appointmentUnavailable();
   await settleReschedule(c,row,r,'verified');
  }catch{await settleReschedule(c,row,r,dispatched?'unknown':'failed');}
  return response(c,row.id);
@@ -176,7 +222,7 @@ const confirmedBooking=" WHERE owner=? AND kind=? AND id=? AND json_extract(data
 const bookingPins=(c:AppointmentContext,row:RecordItem)=>[c.g.scope,kind,row.id,c.g.generation,row.revision,row.receipt,row.sealed,row.start,row.end];
 function exactBooking(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview,provider:unknown){
  const q={...review.quote,customerId:c.customerId,providerId:c.settings.providerId,serviceId:c.settings.serviceId};
- return provider!==null&&typeof provider==='object'&&!Array.isArray(provider)&&verifiedAppointment(provider as Data,q,row.revision,row.receipt);
+ return provider!==null&&typeof provider==='object'&&!Array.isArray(provider)&&verifiedAppointment(provider as Data,q,providerRevision(row),row.receipt);
 }
 async function reviewCancellation(c:AppointmentContext,row:RecordItem,review:StudentAppointmentReview){
  if(!appointmentCancellationEnabled(c)||row.state!=='confirmed'||!Number.isSafeInteger(row.receipt)||row.start<=Date.now()||pendingChange(row.reschedule?.state)||['executing','unknown'].includes(row.cancellation?.state))throw appointmentChanged();
@@ -240,6 +286,10 @@ export async function studentAppointmentAction(g:StudentGrant,input:Data){
  const c=await appointmentContext(g);if(!c)throw appointmentChanged();
  if(!input||typeof input!=='object'||Array.isArray(input))throw invalid();
  const op=input.operation;
+ if(op==='recover-confirmed'){
+  if(Object.keys(input).length!==1)throw invalid();
+  return recoverConfirmed(c);
+ }
  if(['review-cancellation','approve-cancellation','check-cancellation','discard-cancellation-review'].includes(op)){
   const isReview=op==='review-cancellation',allowed=['operation','id','revision',...(isReview?[]:['cancellationVersion'])];
   if(Object.keys(input).some(k=>!allowed.includes(k))||typeof input.id!=='string'||!/^[a-f0-9]{64}$/.test(input.id)||typeof input.revision!=='string'||input.revision.length>100||(!isReview&&(typeof input.cancellationVersion!=='string'||input.cancellationVersion.length>100)))throw invalid();

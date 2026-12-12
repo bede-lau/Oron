@@ -7,7 +7,7 @@ import {studyGoalView} from './student-study-goals';
 import {commitmentItem} from './student-commitment-lifecycle';
 import {nextStudentGoalOccurrence} from './student-workout-routine';
 import {studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
-import {studentGoogleEnabled,studentGrantCurrent,studentMutationGuard,studentTelegramEnabled,type StudentGrant} from './student-workspace';
+import {studentGoogleEnabled,studentGrantCurrent,studentMutationGuard,studentTelegramGrantEnabled,type StudentGrant} from './student-workspace';
 
 export const agendaKind='student-daily-agenda';
 type AgendaConfig={day:'today'|'tomorrow';time:string;timeZone:string;calendarVersion?:string;includeCommitments?:true};
@@ -23,7 +23,7 @@ const reviewKey=(g:StudentGrant)=>agendaId(g.scope)+':review';
 const context=(g:StudentGrant,kind:string)=>JSON.stringify([agendaKind,g.scope,g.generation,kind]);
 const stale=()=>new HttpError(409,'The agenda, private chat or review changed. Review your schedule again.');
 function exact(input:Data,fields:string[]){if(!input||Object.keys(input).some(k=>!fields.includes(k)))throw new HttpError(400,'Choose the displayed agenda settings.');}
-async function allowed(g:StudentGrant){if(!studentTelegramEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student daily agenda unavailable.');}
+async function allowed(g:StudentGrant){if(!studentTelegramGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student daily agenda unavailable.');}
 export async function agendaState(g:StudentGrant){
  const row=await db().prepare('SELECT data FROM records WHERE owner=? AND kind=? AND id=?').bind(g.scope,agendaKind,agendaId(g.scope)).first<{data:string}>();
  const raw=row?.data??null,record:Data|null=raw?JSON.parse(raw):null;
