@@ -1148,3 +1148,7 @@ Verify mixed requests before and after an offer through Telegram. A mixed captio
 | Sources | An empty list renders nothing. The disclosure opens by keyboard, shows the returned link destinations and hides closed links from the accessibility tree. |
 | Activity | The busy label remains a status. Enter collapses and reopens the trace. |
 | Adjacent controls | Refine retains keyboard focus styling. Refine, Shorten, Copy and the fallback prompt invoke their own handlers across light, dark and reduced-motion layouts. |
+
+## Gmail research receipt metadata
+
+Exercise the public receipt lookup with a matching Gmail read and a fresh, verified trace. For each participant, independently change the conversation, add another source, stale or expire the source revision, introduce unrelated context or set the unscoped flag. Each change must remove every returned pointer. A clean control must retain the original link order.

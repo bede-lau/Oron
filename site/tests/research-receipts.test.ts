@@ -113,3 +113,24 @@ test('rejects old, incomplete, and mixed-dependency receipts before exposing a p
   const unsatisfied=fixture(t);save(unsatisfied.insert,receipt({outcome:{completion:{checks:[]}}}));
   assert.deepEqual(await lookup(unsatisfied.database),[]);
 });
+
+test('each receipt participant independently excludes unrelated context and stale Gmail evidence', async t => {
+  const {database, insert, sqlite} = fixture(t);
+  const invalid = [
+    {sourceIds: ['gmail', 'other']},
+    {sourceRevisions: [{id: gmail.id, revision: 8}]},
+    {sourceRevisions: [{id: gmail.id, revision: 7, expiresAt: now}]},
+    {conversationId: 'different-chat'},
+    {unscopedContext: true},
+    ...['memoryIds', 'wikiIds', 'attachmentIds', 'contextSourceIds'].map(key => ({[key]: ['other']})),
+  ];
+  for (const participant of ['message', 'outcome', 'capture'] as const) {
+    for (const patch of [{}, ...invalid]) {
+      sqlite.exec('DELETE FROM records');
+      save(insert, receipt({[participant]: patch}));
+      const links = await lookup(database);
+      const expected = Object.keys(patch).length ? [] : [config, architecture];
+      assert.deepEqual(links.map(link => link.url), expected, JSON.stringify({participant, patch}));
+    }
+  }
+});

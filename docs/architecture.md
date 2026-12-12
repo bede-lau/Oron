@@ -900,3 +900,7 @@ Initial attachment routing and open offers share provider-intent checks. Calenda
 ## Chat citations and activity
 
 Chat and the Agents workspace use `ExactSources` and `ExactThinking` for citations and activity. The private `beautiful-chat` module supplies answer actions, prompt cards, context selection and the composer frame. These four controls keep their existing callback contracts.
+
+## Gmail research receipt metadata
+
+The research receipt reader uses one closed list of metadata fields for each of the assistant message, task outcome and task capture. It derives the D1 aliases and corresponding row keys from those lists. The scope decoder handles all three participants. No email text, message body or user-supplied SQL identifier enters the projection.

@@ -25,44 +25,41 @@ export type ResearchReceiptLookup = {
   now?: number;
 };
 
+// One fixed metadata allowlist. No request data or document body can add a column.
+const sources = ['SourceIds', 'SourceRevisions'] as const;
+const context = ['MemoryIds', 'WikiIds', 'AttachmentIds', 'ContextSourceIds'] as const;
+const fields = {
+  message: ['ConversationId', 'TaskCaptureId', ...sources, 'GmailMessageIds', 'ResearchResourceUrls', 'Completion', ...context],
+  outcome: ['ConversationId', 'TaskCaptureId', 'Result', ...sources, 'Completion', 'ObservableMessageId', 'Trace', ...context],
+  capture: ['ConversationId', ...sources, ...context],
+} as const;
+type Participant = keyof typeof fields;
 type Row = {
+  [P in Participant as `${P}${typeof fields[P][number]}`]: string | null;
+} & Record<`${Participant}UnscopedContext`, number | null> & {
   messageId: string;
   messageCreatedAt: number;
-  messageConversationId: string | null;
-  messageTaskCaptureId: string | null;
-  messageSourceIds: string | null;
-  messageSourceRevisions: string | null;
-  messageGmailMessageIds: string | null;
-  messageResearchResourceUrls: string | null;
-  messageCompletion: string | null;
-  messageMemoryIds: string | null;
-  messageWikiIds: string | null;
-  messageAttachmentIds: string | null;
-  messageContextSourceIds: string | null;
-  messageUnscopedContext: number | null;
   outcomeId: string;
-  outcomeConversationId: string | null;
-  outcomeTaskCaptureId: string | null;
-  outcomeResult: string | null;
-  outcomeSourceIds: string | null;
-  outcomeSourceRevisions: string | null;
-  outcomeCompletion: string | null;
-  outcomeObservableMessageId: string | null;
-  outcomeTrace: string | null;
-  outcomeMemoryIds: string | null;
-  outcomeWikiIds: string | null;
-  outcomeAttachmentIds: string | null;
-  outcomeContextSourceIds: string | null;
-  outcomeUnscopedContext: number | null;
-  captureConversationId: string | null;
-  captureSourceIds: string | null;
-  captureSourceRevisions: string | null;
-  captureMemoryIds: string | null;
-  captureWikiIds: string | null;
-  captureAttachmentIds: string | null;
-  captureContextSourceIds: string | null;
-  captureUnscopedContext: number | null;
 };
+
+function columns(part: Participant) {
+  const table = { message: 'm', outcome: 'o', capture: 'capture' }[part];
+  return [...fields[part], 'UnscopedContext'].map(field => {
+    const key = field === 'ObservableMessageId' ? 'observableResult.messageId'
+      : field === 'Trace' ? 'exploration.trace' : field[0].toLowerCase() + field.slice(1);
+    return `json_extract(${table}.data,'$.${key}') AS ${part}${field}`;
+  }).join(',\n    ');
+}
+
+function provenance(row: Row, part: Participant) {
+  return {
+    conversationId: row[`${part}ConversationId`],
+    sourceIds: json(row[`${part}SourceIds`]), sourceRevisions: json(row[`${part}SourceRevisions`]),
+    memoryIds: json(row[`${part}MemoryIds`]), wikiIds: json(row[`${part}WikiIds`]),
+    attachmentIds: json(row[`${part}AttachmentIds`]), contextSourceIds: json(row[`${part}ContextSourceIds`]),
+    unscopedContext: row[`${part}UnscopedContext`],
+  };
+}
 
 type Data = Record<string, unknown>;
 
@@ -145,53 +142,12 @@ function receiptUrls(message: Data, outcome: Data): string[] {
   return [...verified];
 }
 
-/**
- * Finds only fresh-read URL pointers. It intentionally projects no message or
- * email content, and it returns no old factual evidence for synthesis.
- */
-export async function lookupResearchReceiptLinks(input: ResearchReceiptLookup): Promise<TrustedLinkSeed[]> {
-  const now = input.now ?? Date.now();
-  const messageIds = [...input.gmailMessageIds];
-  if (!sameSet(messageIds, messageIds) || !messageIds.length) return [];
-  const source = input.currentSources.find(candidate => candidate.id === input.gmailSourceId);
-  if (!source || !sourceIsCurrent(source, now)) return [];
-
-  const rows = (await input.database.prepare(`SELECT
+const receiptQuery = `SELECT
     m.id AS messageId,m.created_at AS messageCreatedAt,
-    json_extract(m.data,'$.conversationId') AS messageConversationId,
-    json_extract(m.data,'$.taskCaptureId') AS messageTaskCaptureId,
-    json_extract(m.data,'$.sourceIds') AS messageSourceIds,
-    json_extract(m.data,'$.sourceRevisions') AS messageSourceRevisions,
-    json_extract(m.data,'$.gmailMessageIds') AS messageGmailMessageIds,
-    json_extract(m.data,'$.researchResourceUrls') AS messageResearchResourceUrls,
-    json_extract(m.data,'$.completion') AS messageCompletion,
-    json_extract(m.data,'$.memoryIds') AS messageMemoryIds,
-    json_extract(m.data,'$.wikiIds') AS messageWikiIds,
-    json_extract(m.data,'$.attachmentIds') AS messageAttachmentIds,
-    json_extract(m.data,'$.contextSourceIds') AS messageContextSourceIds,
-    json_extract(m.data,'$.unscopedContext') AS messageUnscopedContext,
+    ${columns('message')},
     o.id AS outcomeId,
-    json_extract(o.data,'$.conversationId') AS outcomeConversationId,
-    json_extract(o.data,'$.taskCaptureId') AS outcomeTaskCaptureId,
-    json_extract(o.data,'$.result') AS outcomeResult,
-    json_extract(o.data,'$.sourceIds') AS outcomeSourceIds,
-    json_extract(o.data,'$.sourceRevisions') AS outcomeSourceRevisions,
-    json_extract(o.data,'$.completion') AS outcomeCompletion,
-    json_extract(o.data,'$.observableResult.messageId') AS outcomeObservableMessageId,
-    json_extract(o.data,'$.exploration.trace') AS outcomeTrace,
-    json_extract(o.data,'$.memoryIds') AS outcomeMemoryIds,
-    json_extract(o.data,'$.wikiIds') AS outcomeWikiIds,
-    json_extract(o.data,'$.attachmentIds') AS outcomeAttachmentIds,
-    json_extract(o.data,'$.contextSourceIds') AS outcomeContextSourceIds,
-    json_extract(o.data,'$.unscopedContext') AS outcomeUnscopedContext,
-    json_extract(capture.data,'$.conversationId') AS captureConversationId,
-    json_extract(capture.data,'$.sourceIds') AS captureSourceIds,
-    json_extract(capture.data,'$.sourceRevisions') AS captureSourceRevisions,
-    json_extract(capture.data,'$.memoryIds') AS captureMemoryIds,
-    json_extract(capture.data,'$.wikiIds') AS captureWikiIds,
-    json_extract(capture.data,'$.attachmentIds') AS captureAttachmentIds,
-    json_extract(capture.data,'$.contextSourceIds') AS captureContextSourceIds,
-    json_extract(capture.data,'$.unscopedContext') AS captureUnscopedContext
+    ${columns('outcome')},
+    ${columns('capture')}
     FROM (SELECT id,owner,data,created_at FROM records
       WHERE owner=? AND kind='message' AND json_extract(data,'$.role')='assistant'
         AND created_at>=?
@@ -217,29 +173,36 @@ export async function lookupResearchReceiptLinks(input: ResearchReceiptLookup): 
     JOIN records o ON o.owner=m.owner AND o.kind='task-outcome'
       AND json_extract(o.data,'$.taskCaptureId')=capture.id
       AND json_extract(o.data,'$.observableResult.messageId')=m.id
-    ORDER BY m.created_at DESC,m.id DESC`).bind(input.owner, now - 24 * 60 * 60 * 1000,
+    ORDER BY m.created_at DESC,m.id DESC`;
+
+/**
+ * Finds only fresh-read URL pointers. It intentionally projects no message or
+ * email content, and it returns no old factual evidence for synthesis.
+ */
+export async function lookupResearchReceiptLinks(input: ResearchReceiptLookup): Promise<TrustedLinkSeed[]> {
+  const now = input.now ?? Date.now();
+  const messageIds = [...input.gmailMessageIds];
+  if (!sameSet(messageIds, messageIds) || !messageIds.length) return [];
+  const source = input.currentSources.find(candidate => candidate.id === input.gmailSourceId);
+  if (!source || !sourceIsCurrent(source, now)) return [];
+
+  const rows = (await input.database.prepare(receiptQuery).bind(input.owner, now - 24 * 60 * 60 * 1000,
       input.gmailSourceId, JSON.stringify(messageIds), JSON.stringify(messageIds), JSON.stringify(messageIds)).all<Row>()).results ?? [];
 
   for (const row of rows) {
     const message: Data = {
-      id: row.messageId, conversationId: row.messageConversationId, taskCaptureId: row.messageTaskCaptureId,
-      sourceIds: json(row.messageSourceIds), sourceRevisions: json(row.messageSourceRevisions),
+      id: row.messageId, taskCaptureId: row.messageTaskCaptureId,
+      ...provenance(row, 'message'),
       gmailMessageIds: json(row.messageGmailMessageIds), researchResourceUrls: json(row.messageResearchResourceUrls),
-      completion: json(row.messageCompletion), memoryIds: json(row.messageMemoryIds), wikiIds: json(row.messageWikiIds),
-      attachmentIds: json(row.messageAttachmentIds), contextSourceIds: json(row.messageContextSourceIds), unscopedContext: row.messageUnscopedContext,
+      completion: json(row.messageCompletion),
     };
     const outcome: Data = {
-      id: row.outcomeId, conversationId: row.outcomeConversationId, taskCaptureId: row.outcomeTaskCaptureId,
-      result: row.outcomeResult, sourceIds: json(row.outcomeSourceIds), sourceRevisions: json(row.outcomeSourceRevisions),
+      id: row.outcomeId, taskCaptureId: row.outcomeTaskCaptureId,
+      result: row.outcomeResult, ...provenance(row, 'outcome'),
       completion: json(row.outcomeCompletion), observableResult: {messageId: row.outcomeObservableMessageId},
-      exploration: {trace: json(row.outcomeTrace)}, memoryIds: json(row.outcomeMemoryIds), wikiIds: json(row.outcomeWikiIds),
-      attachmentIds: json(row.outcomeAttachmentIds), contextSourceIds: json(row.outcomeContextSourceIds), unscopedContext: row.outcomeUnscopedContext,
+      exploration: {trace: json(row.outcomeTrace)},
     };
-    const capture = {
-      conversationId: row.captureConversationId, sourceIds: json(row.captureSourceIds), sourceRevisions: json(row.captureSourceRevisions),
-      memoryIds: json(row.captureMemoryIds), wikiIds: json(row.captureWikiIds), attachmentIds: json(row.captureAttachmentIds),
-      contextSourceIds: json(row.captureContextSourceIds), unscopedContext: row.captureUnscopedContext,
-    };
+    const capture = provenance(row, 'capture');
     const gmailIds = strings(message.gmailMessageIds);
     if (!gmailIds || !sameSet(gmailIds, messageIds) || message.conversationId !== outcome.conversationId ||
       message.conversationId !== capture.conversationId || message.taskCaptureId !== outcome.taskCaptureId ||

@@ -1126,3 +1126,7 @@ The owner may join two actions with an ampersand or name another destination suc
 ## Retire the replaced chat shelf and pulse indicator
 
 Commit `33ddb4dfd` switched both chat render sites to the shared activity and citation cards. The previous implementations remained only behind unused imports and internal exports. Remove those definitions and their exclusive style branches. Preserve shared focus, reduced-motion and reply-section selectors in their original cascade positions. The Site is a private package with no published component entry point.
+
+## Gmail research receipt metadata
+
+Keep the three provenance checks independent. Sharing the typed field lists and decoder prevents a dependency from being projected for one participant and omitted for another. Build the D1 query once from fixed metadata. Preserve alias order, bindings, freshness checks and the eight-message limit.
