@@ -1259,6 +1259,20 @@ Migration 0014 groups JSON receipts by bucket, status, update time and key. The 
 
 Test absent, malformed, equal, earlier and later deadlines for each proof participant through the real SQLite receipt lookup. Use numeric milliseconds, decimal strings and ISO text. For identical dated sessions vary the offer flag and confirm that a time selection produces a review only on the timetable path. Recheck the distinction using synthetic posters and live extraction.
 
+## Independent relay and Site packages
+
+| Package | Local verification |
+| --- | --- |
+| Telegram relay | Build in isolation. In the compiled worker, reject the wrong method, route, query, secret, media type, malformed update and oversized body before forwarding. Forward valid fixture requests once to an intercepted service. Never expose the upstream body or follow a redirect. |
+| Private Site | Apply all migrations to a local D1 instance. Verify owner-scoped reads, deletion and recovery. |
+| Both | Start the local preview and confirm the connector bridge rejects requests without its preview capability. Cross-origin sign-in attempts must fail. |
+
+## Source expiry and cleanup verification
+
+Exercise the same timestamp in JavaScript, SQLite and the actual D1 source guard. Include direct sources, stored references and wiki ancestry, dates on either side of a cutoff, UTC midnight, invalid hour 24, and sub-millisecond digits with signed offsets. A stale or invalid value permits zero dependent writes. Retain compiled Calendar continuation, signed privacy reads and legacy receipt recovery tests to exercise fully nested statements.
+
+For both student cleanup functions, upgrade a populated database. Compare surviving keys across multiple scopes, tied update times, missing and malformed fields and up to three cleanup batches. Confirm the scheduler still expires memory reviews at equality and retires at most 100 eligible watch tombstones per call. Inspect both plans and D1 rows read with unrelated messages present.
+
 ## Web approval and the next commitment reply
 
 In `site/tests/calendar-evidence-preflight.test.ts`, the `web commitment readback` cases start with a linked Gmail commitment, prepare one Calendar draft and use the authenticated web action routes with simulated providers. Confirmation, separate execution and read-only reconciliation must return a verified action and make the next status reply include the original evidence and exact event receipt. Approval alone and a lost response leave the commitment active. A forced storage failure preserves the successful action, the scheduled pass repairs the linkage and a repeated confirmation writes no second event.
@@ -1283,3 +1297,19 @@ Draft, review, save and acknowledgement are scoped to the admission, channel and
 A native disclosure starts closed and resets on a different saved target. The comparison labels the saved month, category, currency and amount, so a pending edit cannot change the reported limit. It disappears during review and when there is no matching target. The earliest overage wins in the order recorded expenses, estimates, set-aside. A zero remainder means full allocation, even if only the set-aside consumes the target. Otherwise distinguish no matching expenses from a plan below target.
 
 Check exact equality, scope filters, mixed currency scales and category privacy using Node. Verify the disclosure against the mounted component with a single read, draft edits, category changes and a missing target in hosted WebKit.
+
+## Ranked history and result size checks
+
+| Boundary | Required behavior | Verification |
+| --- | --- | --- |
+| From ranking to neighbor lookup | Preserve ranking, recheck each parent, pair by original slot even across missing neighbors or split reads. | Tied timestamps in 25 conversations, both directions, partial source admission, deletion and a scope change immediately before lookup. |
+| Bounded projections | Handle a D1 result-size failure by halving independent sets of keys. Keep their order and stop on a single failed key or any other error. | Conversation read counts, forced splits, unrelated storage failure, memory evidence, conflicts and legacy source hydration. |
+| Recall through chat | Return the same private history context, model requests and stored projection for equivalent fixtures. | Signed local Worker comparisons, simulated inference and actual local D1 queries. |
+
+### 12 December · Shell style ownership
+
+Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.
+
+## Verify short commitment follow-ups
+
+The signed web fixture in calendar-evidence-preflight.test.ts covers status by name, position and local commitment, a status refresh followed by a review, a conflicting title or number, negation, expired and interrupted context, another chat, removed confirmation and changed commitment. A valid review must return the original action ID. A refresh keeps the original expiry. A separate signed approval can complete the action and a later status refresh must show the result without offering a second approval. The selector sees availability flags, without the private selection record.

@@ -2948,8 +2948,7 @@ On Wed, someone wrote:
  assert.equal(f.actionCount(),0);
 });
 
-for(const mode of ['confirm','execute','reconcile','repair'] as const)
-test('web commitment readback updates the next chat reply without replaying the action: '+mode,async t=>{
+async function signedWebCommitment(t:import('node:test').TestContext){
  const f=fixture(t),globals=globalThis as unknown as Data;
  const prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
@@ -2963,7 +2962,7 @@ test('web commitment readback updates the next chat reply without replaying the 
  const {POST}=await import('../app/api/[...path]/route.ts');
  const {conversationStore}=await import('../lib/oron/conversations.ts');
  const {db}=await import('../lib/oron/store.ts');
- const conversationId='fixture-web-commitment';
+ let conversationId='fixture-web-commitment';
  await conversationStore(db()).create('owner',conversationId);
  const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
  const task='Send the rehearsal slides',title='Rehearsal handoff';
@@ -3002,6 +3001,77 @@ test('web commitment readback updates the next chat reply without replaying the 
  const saved=()=>JSON.parse(String(f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get()?.data));
  assert.equal(saved().commitment.completionPlan.state,'tracking');
  const [action]=await ownerActions().list('owner');
+ const switchChat=async(id:string)=>{conversationId=id;await conversationStore(db()).create('owner',id);};
+ return {f,post,chat,switchChat,status,action,source,saved,deferred,task};
+}
+
+for(const mode of ['named','numbered','local status','expired','interrupted','changed','conflict','removed','refresh','another chat','fixed expiry','number conflict','negated','completed'] as const)
+test('selected commitment follow-up in web chat: '+mode,async t=>{
+ const {f,post,chat,switchChat,status,action,deferred,task,saved}=await signedWebCommitment(t);
+ const choose=(message:string,operation:string,position:number|null=null)=>chat(message,'read_owner_commitments',{operation,position,title:null});
+ if(mode==='local status'){
+  await chat('What’s the status of my commitment “'+task+'”?','track_commitment_outcome',
+   {operation:'status',commitmentTitle:task,planTitle:null});
+ }else{
+  await switchChat('readback-chat');
+  if(mode==='numbered'){
+   await choose('What commitments are still open?','list');
+   await choose('Show me the first one','status',1);
+  }else assert.match((await status()).reply.summary,/waiting for your approval/);
+ }
+ if(mode==='expired')t.mock.timers.tick(16*60_000);
+ if(mode==='interrupted')await chat('hey','reply_directly',{reply:'hey'});
+ if(mode==='changed')f.sqlite.exec("UPDATE records SET updated_at=updated_at+1 WHERE kind='followup'");
+ if(mode==='removed')f.sqlite.prepare("DELETE FROM records WHERE id=?").run(saved().commitment.confirmationMessageId);
+ if(mode==='another chat')await switchChat('unrelated-chat');
+ const wire=globalThis.fetch;
+ let selectionAvailable:unknown;
+ globalThis.fetch=async(input,init)=>{
+  if(new URL(String(input)).hostname==='api.openai.com'){
+   const payload=JSON.parse(String(init?.body));
+   const selector=payload.tools?.find((tool:Data)=>tool.name==='read_owner_commitments');
+   if(selector){
+    const context=JSON.parse(payload.input).commitmentInventory;
+    selectionAvailable=context.selectionAvailable;
+    assert.deepEqual(Object.keys(context).sort(),['hasMore','pageAvailable','selectionAvailable']);
+    assert.ok(selector.parameters.properties.operation.enum.includes('selected_review'));
+    assert.doesNotMatch(payload.input,/fixture-web-commitment|18a3210567890abc|action-[a-f0-9]{64}/);
+   }
+  }
+  return wire(input,init);
+ };
+ if(mode==='completed'){
+  const path='actions/'+action.id+'/';
+  const inspected=await post(path+'inspect',{revision:action.revision});
+  await post(path+'confirm',{revision:inspected.revision});
+  const refreshed=await choose('Is it still open?','selected_status');
+  assert.match(refreshed.reply.summary,/verified/i);
+  assert.equal(refreshed.actionIds.length,0);
+  assert.equal(f.inserted.length,1);
+ }
+ if(mode==='refresh'||mode==='fixed expiry'){
+  if(mode==='fixed expiry')t.mock.timers.tick(14*60_000);
+  const refreshed=await choose('Is it still open?','selected_status');
+  assert.match(refreshed.reply.summary,/waiting for your approval/);
+  assert.equal(refreshed.actionIds.length,0);
+  if(mode==='fixed expiry')t.mock.timers.tick(2*60_000);
+ }
+ const message=mode==='conflict'?'Open the approval for “Some other task”':mode==='negated'?'Don’t open it':
+  mode==='number conflict'?'Open the draft for item 2':'Open its draft';
+ const result=await choose(message,'selected_review');
+ const allowed=['named','numbered','local status','refresh'].includes(mode);
+ if(allowed)assert.equal(selectionAvailable,true);
+ if(['expired','interrupted','another chat','fixed expiry'].includes(mode))assert.equal(selectionAvailable,false);
+ assert.deepEqual(result.actionIds,allowed?[action.id]:[]);
+ if(!allowed)assert.doesNotMatch(result.reply.summary,/Rehearsal|linked review/i);
+ assert.equal((await ownerActions().get('owner',action.id)).status,mode==='completed'?'succeeded':'draft');
+ while(deferred.length)await Promise.allSettled(deferred.splice(0));
+ assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,mode==='completed'?1:0);assert.equal(f.telegram.length,0);
+});
+
+for(const mode of ['confirm','execute','reconcile','repair'] as const)
+test('web commitment readback updates the next chat reply without replaying the action: '+mode,async t=>{
+ const {f,post,status,action,source,saved,deferred}=await signedWebCommitment(t);
  const path='actions/'+action.id+'/';
  const inspected=await post(path+'inspect',{revision:action.revision});
  assert.equal(f.inserted.length,0);

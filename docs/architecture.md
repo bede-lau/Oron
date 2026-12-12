@@ -965,6 +965,16 @@ A Gmail poll operates under the owner lease and current mailbox generation. The 
 
 Gmail receipt reuse requires a current source and current revision references on the message, capture and outcome. All four deadlines use the shared source expiry predicate. A timetable alone supports choosing between scheduled sessions. An explicit offer still requires a separate Calendar-only decision.
 
+## Independent relay and Site packages
+
+The Telegram relay is a separately packaged, stateless webhook worker. Its entry calls `relayTelegram` directly. The private Site owns account sessions, request-scoped connectors and D1 access through `lib/oron/store.ts`. Each package keeps its own preview plugin and Drizzle schema entry. The relay has no database binding.
+
+## Source deadlines and scheduled student retention
+
+Source reads and guarded writes accept numeric milliseconds or valid calendar instants. An absent deadline stays unrestricted. A date or clock without a zone uses UTC. Explicit offsets may include or omit their colon. Only exact midnight may use hour 24. Inside a write, evaluate the source and inherited references at the existing admission cutoff with no separate permission read. The SQL predicate keeps parsing in single-row common table expressions so that nested proofs fit D1's expression limit.
+
+Memory review expiry and watch tombstone expiry use separate partial indexes on update time. They cover only the retained record kind for the respective cleanup. Existing expiry predicates and the 100-row watch cap remain authoritative. No new provider route or permission is introduced.
+
 ## Immediate web commitment settlement
 
 The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.
@@ -978,3 +988,17 @@ Private day planning uses the study grant. The calendar importer, growth reminde
 ### 12 December · Budget guidance
 
 The presentation module reads the existing StudentBudgetComparison only. The existing ledger comparison owns month, normalized category, expense basis and currency filtering. No entry labels, transaction IDs or balances reach the explanation function. Add future explanations at this boundary without extending provider adapters, ledger persistence or scheduler actions.
+
+## Ranked recall with positional neighbor reads
+
+The conversation store rechecks ranked parent conversations in groups of eight. Only live parents and explicit user or assistant roles produce neighbor requests. Each request carries its original group position, conversation ID, message time and ID, and expected counterpart. An indexed scalar seek selects the nearest message in the required direction for that owner and conversation. Its role, private status, attachment history and source scope are checked in the same read. Missing positions stay empty.
+
+The shared splitRead helper handles the database result size error for independent, read-only message, source and memory projections. Query construction, evidence admission, authority and freshness stay with each caller. No query results are cached between requests.
+
+### 12 December · Shell style ownership
+
+ExactSidebar owns the rail and account controls. ExactThinking renders agent activity. The app shell positions the notification stack and each Alert owns its actions. New variants can use those components and their scoped styles. Shared navigation, button and SVG rules also serve other surfaces.
+
+## Owner commitment selection across turns
+
+The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.

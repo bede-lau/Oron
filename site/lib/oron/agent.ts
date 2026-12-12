@@ -251,6 +251,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   ?.findLast(turn=>turn.role==='assistant'&&turn.ownerCommitmentInventory):undefined;
  const inventoryView=inventoryMarker&&!earlyFenced.has(inventoryMarker.id)
   ?(await import('./commitment-inventory')).currentCommitmentInventory(inventoryMarker.ownerCommitmentInventory):null;
+ const selection=inventoryAllowed&&previousAssistant?.ownerCommitmentSelection&&previousAssistant.id===earlyThread?.messages.at(-1)?.id
+  ?(await import('./commitment-inventory')).currentCommitmentSelection(previousAssistant.ownerCommitmentSelection):null;
  const commitmentOutcomeApi=commitmentTurn&&modelFirst&&/\bcommitment\b/i.test(message)?await import('./commitment-outcome'):null;
  const privateCommitmentWatch=commitmentOutcomeApi?.asksToObserveCommitment(message)===true;
  const decisionWatchModule=commitmentTurn&&modelFirst&&options.turn
@@ -1168,7 +1170,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  });
  const routeInput={message:redactCredentials(message),priorTurns:priorTurns as Data[],timeZone:routingZone,webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,selectedSources:sourceIds!==undefined,attachments:attachments.map(item=>({name:item.name,mimeType:item.mimeType})),activeCalendarEvent,activeCalendarDraft:initialVenueAnchor?{actionId:initialVenueAnchor.actionId,revision:initialVenueAnchor.state?.revision??null,originalHumanRequest:initialVenueAnchor.request,pendingLocationLookup:initialVenueAnchor.state}:null,allowInvitationBooking:!!invitationTurn,invitationBooking,
   allowWorkflowProgress:commitmentTurn,allowWorkflowPlanning,allowCommitmentCapture:commitmentTurn,allowLumaSignup:lumaSignupRequest,
-  commitmentInventory:inventoryAllowed?{pageAvailable:!!inventoryView?.slots.length,hasMore:!!inventoryView?.next}:undefined};
+  commitmentInventory:inventoryAllowed?{pageAvailable:!!inventoryView?.slots.length,hasMore:!!inventoryView?.next,selectionAvailable:!!selection}:undefined};
  // A pending public-location consent is an information boundary. Independent
  // searches are parsed from this human turn alone, before the router or any
  // private-context retrieval can see the pending event or venue state.
@@ -1600,8 +1602,9 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  const answerOwnerCommitment=async(request:NonNullable<ReturnType<typeof import('./commitment-inventory').commitmentInventoryRequest>>)=>{
   const {commitmentInventoryForTurn}=await import('./commitment-inventory');
-  const previous=(request.operation==='more'||'position' in request)&&inventoryView?inventoryMarker:undefined;
-  const result=await commitmentInventoryForTurn(owner,request,previous?inventoryView:null,conversation.id);
+  const fromSelection=request.operation==='selected_review'||request.operation==='selected_status';
+  const previous=fromSelection?previousAssistant:(request.operation==='more'||'position' in request)&&inventoryView?inventoryMarker:undefined;
+  const result=await commitmentInventoryForTurn(owner,request,inventoryView,conversation.id,selection);
   const eventAnchor=eventChain?.turnId??initialVenueAnchor?.turnId;
   if(eventAnchor)pausedEventMarker={v:1,eventTurnId:eventAnchor};
   const details:Data={commitmentInventoryReply:true,commitmentSourcePair:options.telegramCommitmentPair};
@@ -1609,6 +1612,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const contextMessageRefs=[...(provenance?.contextMessageRefs??[])];
   if(previous&&provenance)contextMessageRefs.push({id:previous.id,conversationId:conversation.id});
   if('view' in result&&result.view)details.ownerCommitmentInventory=result.view;
+  if('selection' in result&&result.selection)details.ownerCommitmentSelection=result.selection;
   if('guard' in result)details.commitmentProofGuard=result.guard;
   if('actions' in result)details.actionGuards=result.actions;
   const review='review' in result?result.review:undefined;
@@ -1621,6 +1625,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const {commitmentInventoryRequest}=await import('./commitment-inventory');
   const request=commitmentInventoryRequest(message,dispatch.arguments);
   if(request)return answerOwnerCommitment(request);
+  if(dispatch.arguments.operation==='selected_review'||dispatch.arguments.operation==='selected_status')
+   return saveCalendarRoutingNotice('Which commitment do you mean?', 'commitment_selection_unclear');
   const named=dispatch.arguments.operation==='named_status'||dispatch.arguments.operation==='named_review';
   return saveCalendarRoutingNotice(named?'Which commitment did you mean? Send me its exact title':'Which numbered commitment should I check?', 'commitment_selection_unclear');
  }
@@ -1654,6 +1660,8 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return await saveDeterministicAnswer({reply:outcome.reply,
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
    details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:'plan' in outcome?outcome.plan:undefined,commitmentProofGuard:outcome.proofGuard,
+    ...(inventoryAllowed&&'confirmationId' in outcome&&outcome.confirmationId&&outcome.snapshot
+     ?{ownerCommitmentSelection:{id:outcome.snapshot.id,confirmationId:outcome.confirmationId,updatedAt:outcome.snapshot.updatedAt,expiresAt:Date.now()+15*60_000}}:{}),
     commitmentSourcePair:outcome.proofGuard||'plan' in outcome?options.telegramCommitmentPair:undefined,
     workflowProgressGuard:run&&{id:run.id,updatedAt:run.updatedAt,status:run.status,privacyRevision:run.privacyRevision,conversationId:run.conversationId},
     actionGuards:'actions' in outcome?outcome.actions:undefined},

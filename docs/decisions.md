@@ -1323,6 +1323,16 @@ An injected fixed timestamp remains useful for deterministic tests. Production p
 
 The receipt parser treated unreadable dates as missing. Numeric-text epoch deadlines consequently allowed expired references. Use the same expiry rule as other source reads. A live synthetic timetable also produced both a valid clarification and an incorrect booking flag. Clarify what qualifies as an offer in the extraction request. Retain the deterministic requirement for explicit Calendar intent when the evidence is classified as a provider offer.
 
+## Independent relay and Site packages
+
+Keep the relay independent from the main Site. Remove the unused relay sign-in, connector wrapper, connector context and D1 helper, plus the unused private Site Drizzle factory. The five helpers have no callers in either shipped package. The Site still obtains D1 through its runtime binding. Its authentication, connector context, migrations and schemas stay in place. Future channel adapters must use their own composition roots and preserve the relay’s single ingress route.
+
+## 2026-12-12. Check the complete source clock at admission
+
+SQLite normalized impossible times after 24:00. JavaScript and SQLite also disagreed on basic offsets. Validate the whole wall time, truncate valid fractions to milliseconds and apply the signed offset explicitly. Preserve JavaScript's two-digit offsets through 23:59 with minutes below 60. Keep the existing statement clock. The first inline expression exceeded D1's nesting budget in compiled Calendar follow-ups. Isolate parsing with one-row query boundaries to prevent repeated expansion.
+
+Use one partial index per student retention queue. A broad index would add entries for every message and a combined queue would scan one kind's backlog to clean the other. The new indexes add maintenance only for entries in each queue, plus checks of their kind predicates on writes. Keep cleanup and authorization decisions at their existing call sites.
+
 ## Settle a verified direct action before the web response
 
 The web action routes resumed linked workflows in the background, but a direct commitment stayed open until the scheduler ran. A background callback could still race the next chat turn. Await the bounded, action-specific settlement on the web path once the provider receipt is durable. Reuse the existing direct outcome contract and the sparse commitment recovery predicate. Keep the independent observation and workflow paths intact. A failed local settlement must preserve the successful receipt for scheduled repair.
@@ -1344,3 +1354,15 @@ Keep local rail planning restricted to the existing rail participant list. Let a
 [Actual](https://github.com/actualbudget/actual) distinguishes the [tracking budget](https://actualbudget.org/docs/getting-started/tracking-budget/) from actual expenses. [Firefly III](https://github.com/firefly-iii/firefly-iii) supports budgets and category reports. [MoneyHelper’s student guide](https://www.moneyhelper.org.uk/en/family-and-care/student-and-graduate-money/budgeting-for-college-or-university) recommends checking regular and one-off expenses. Oron uses the existing manual comparison and gives one optional, plain-language explanation. This avoids extra financial data collection and keeps the result reproducible.
 
 Keep the calculation and explanation separate. Use the saved target, month, currency and selected category. Distinguish a recorded overage from one caused by estimates or a set-aside. Hide the explanation while a review is pending. Changing the draft cannot silently change the saved comparison. No model receives transaction labels or amounts. No additional account access, automation, financial action or storage.
+
+## Batch exact chronological neighbors after parent validation
+
+A read per hit repeated database trips within each ranked group. A join at initial selection would lose the later parent recheck. Instead, bind up to eight requested positions and use the existing directional tuple order for each one. Apply scope after selecting that one row, since filtering first can expose farther context. A common read-only split handles oversize independent projections without changing their SQL policies. Each successful subread has its own snapshot. Existing history revision checks still govern final use and persistence.
+
+### 12 December · Shell style ownership
+
+Remove the earlier rail, banner and typing indicator styles after checking the current class producers and compiled client. Keeping generic classes such as `.account` and `.banner` would style unrelated future elements. Retain shared navigation rules and prune only the retired members of selector lists. The remaining `.chat-context button` preserves the specificity contributed by `.banner button` in the transition list.
+
+## Resume the commitment just shown
+
+After a status reply, asking to open its draft previously required repeating a title or list number. Extend the read-only owner inventory tool with two references to the most recent selection. Reusing the last list position would confuse a named result with an earlier numbered entry. Instead, the assistant message stores the exact confirmation and commitment IDs, record revision and a fixed expiry. The selector receives a boolean. A review still resolves through the existing approval contract.
