@@ -1297,3 +1297,11 @@ Draft, review, save and acknowledgement are scoped to the admission, channel and
 A native disclosure starts closed and resets on a different saved target. The comparison labels the saved month, category, currency and amount, so a pending edit cannot change the reported limit. It disappears during review and when there is no matching target. The earliest overage wins in the order recorded expenses, estimates, set-aside. A zero remainder means full allocation, even if only the set-aside consumes the target. Otherwise distinguish no matching expenses from a plan below target.
 
 Check exact equality, scope filters, mixed currency scales and category privacy using Node. Verify the disclosure against the mounted component with a single read, draft edits, category changes and a missing target in hosted WebKit.
+
+## Ranked history and result size checks
+
+| Boundary | Required behavior | Verification |
+| --- | --- | --- |
+| From ranking to neighbor lookup | Preserve ranking, recheck each parent, pair by original slot even across missing neighbors or split reads. | Tied timestamps in 25 conversations, both directions, partial source admission, deletion and a scope change immediately before lookup. |
+| Bounded projections | Handle a D1 result-size failure by halving independent sets of keys. Keep their order and stop on a single failed key or any other error. | Conversation read counts, forced splits, unrelated storage failure, memory evidence, conflicts and legacy source hydration. |
+| Recall through chat | Return the same private history context, model requests and stored projection for equivalent fixtures. | Signed local Worker comparisons, simulated inference and actual local D1 queries. |

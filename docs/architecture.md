@@ -988,3 +988,9 @@ Private day planning uses the study grant. The calendar importer, growth reminde
 ### 12 December · Budget guidance
 
 The presentation module reads the existing StudentBudgetComparison only. The existing ledger comparison owns month, normalized category, expense basis and currency filtering. No entry labels, transaction IDs or balances reach the explanation function. Add future explanations at this boundary without extending provider adapters, ledger persistence or scheduler actions.
+
+## Ranked recall with positional neighbor reads
+
+The conversation store rechecks ranked parent conversations in groups of eight. Only live parents and explicit user or assistant roles produce neighbor requests. Each request carries its original group position, conversation ID, message time and ID, and expected counterpart. An indexed scalar seek selects the nearest message in the required direction for that owner and conversation. Its role, private status, attachment history and source scope are checked in the same read. Missing positions stay empty.
+
+The shared splitRead helper handles the database result size error for independent, read-only message, source and memory projections. Query construction, evidence admission, authority and freshness stay with each caller. No query results are cached between requests.
