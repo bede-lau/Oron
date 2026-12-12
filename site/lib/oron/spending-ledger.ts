@@ -1,7 +1,7 @@
 import {HttpError} from './auth';
 import {ledgerCurrencies,ledgerCurrencyTotals,parseLedgerMinor,studentCsvBatchLimit,validLedgerDate} from './spending-ledger-summary';
 import {db,keyGet,seal,unseal} from './store';
-import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentLedgerGrantEnabled,studentLedgerReviewContext,studentMutationGuard,type StudentGrant} from './student-workspace';
 
 const currencies=ledgerCurrencies;
 export type LedgerCurrency=keyof typeof currencies;
@@ -31,12 +31,12 @@ const binding=(owner:string,section:string)=>'private-manual-ledger/v1/'+owner+'
 const currentOwner=async(owner:string)=>{if(await keyGet('owner')!==owner)throw new HttpError(403,'The private ledger belongs to another account.');};
 async function currentLedger(owner:string,student?:StudentGrant){
   if(!student)return currentOwner(owner);
-  if(student.scope!==owner||!studentLedgerEnabled(student.actor)||!await studentGrantCurrent(student)){
+  if(student.scope!==owner||!studentLedgerGrantEnabled(student)||!await studentGrantCurrent(student)){
     throw new HttpError(404,'Your student spending ledger is unavailable.');
   }
 }
 function approvalScope(owner:string,student?:StudentGrant){
-  return binding(owner,student?'review/'+(student.generation??'initial'):'review');
+  return student?studentLedgerReviewContext(student,binding(owner,'review/'+(student.generation??'initial'))):binding(owner,'review');
 }
 const maxEntries=500;
 const reviewMs=15*60_000;
@@ -143,8 +143,8 @@ export async function recordSubscriptionExpense(grant:StudentGrant,input:{
     const encrypted=await seal(JSON.stringify(value),binding(scope,'entries'));
     await currentLedger(scope,grant);
     if(Math.max(now,Date.now())>=input.expires)throw conflict();
-    const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1'+access.sql+input.guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value IS ?')
-     .bind(key(scope),encrypted,at,...access.bindings,...input.guard.bindings,raw).run();
+    const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE ?>round(unixepoch(\'subsec\')*1000)'+access.sql+input.guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value IS ?')
+     .bind(key(scope),encrypted,at,input.expires,...access.bindings,...input.guard.bindings,raw).run();
     if(result.meta.changes){
       await currentLedger(scope,grant);
       return publicEntry(entry);
@@ -295,9 +295,9 @@ export async function confirmSpending(owner:string,body:unknown,now=Date.now(),s
     const encrypted=await seal(JSON.stringify(value),binding(owner,'entries'));
     await currentLedger(owner,student);
     const access=student?studentMutationGuard(student):{sql:" AND (SELECT value FROM keys WHERE key='owner')=?",bindings:[owner]};
-    const update=db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1"+access.sql+
+    const update=db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE ?>round(unixepoch('subsec')*1000)"+access.sql+
       ' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE keys.value=?')
-      .bind(key(owner),encrypted,now,...access.bindings,raw);
+      .bind(key(owner),encrypted,now,approval.expires,...access.bindings,raw);
     // Fence the linked reminder in the same transaction as its exact source revision.
     let result;
     if(student&&approval.operation!=='add'){

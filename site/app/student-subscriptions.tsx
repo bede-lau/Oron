@@ -199,6 +199,7 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
    if(!mounted.current||sequence.current!==requestSequence)return;
    if(result.phase!=='saved')throw new Error('The saved reminder response was incomplete. Retry the same confirmation to check its schedule.');
    setSavedRenewal(result.reminder);setRenewal(null);
+   window.dispatchEvent(new Event('oron-student-goal-changed'));
   }catch(failure){
    if(!mounted.current||sequence.current!==requestSequence)return;
    if(failure instanceof SubscriptionError&&failure.status===409){setRenewal(null);await refresh();setNotice('The forecast changed before this reminder was saved. Current details are refreshed. Review a reminder again.');}
@@ -273,7 +274,7 @@ export default function StudentSubscriptions({month,onEntrySaved}:{month:string;
      <h6>Review private renewal reminder</h6>
      <p>Expected listed bill · {renewal.review.source.name} · {amount(renewal.review.source.amountMinor,renewal.review.source.currency)} · {renewal.review.source.occurrenceDate}</p>
      <p>Reminder · {renewal.review.reminder.title} · <time dateTime={renewal.review.reminder.date}>{renewal.review.reminder.date}</time> at {renewal.review.reminder.time} · {renewal.review.reminder.timeZone}</p>
-     <p>This saves a private snapshot in your student workspace.</p>
+     <p>This saves a private reminder under Study goals. Changing the forecast later won’t change this reminder.</p>
      {renewalError&&<p role="alert">{renewalError}</p>}
      <button type="button" disabled={renewalBusy} onClick={()=>void confirmRenewal()}>{renewal.uncertain?'Retry same confirmation':'Save private reminder'}</button>
      <button type="button" disabled={renewalBusy} onClick={()=>{setRenewal(null);setRenewalError('');}}>Back</button>

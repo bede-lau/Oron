@@ -943,6 +943,12 @@ The chat handler offers a scoped model choice for a short answer to the immediat
 
 The existing private review stores a parallel array of questions beside the owner's corrections. Extraction uses corresponding entries to distinguish a start time from an end time. Questions are untrusted context. Original evidence is rechecked and the original 15-minute deadline stays fixed. A changed saved document requires a new review. No migration, new provider, new storage or change to pricing is required.
 
+### F07 · Private money tools for invited students, 12 December
+
+The student workspace computes ledger availability from the signed grant. The existing panel stays closed until the student opens it. The shared ledger route delegates to the manual ledger, monthly target, subscription and bill modules. Each verifies the same current grant. Stable data uses the student's encrypted scope. Pending approvals additionally bind to the accepted invitation and grant generation. The SQL write checks the database clock, version and student authority together.
+
+Subscription renewals create workspace-only reminders. Generic Telegram bill alerts require an explicit destination, current pairing, a reviewed expense and a live source revision. The scheduler checks admission before claiming and before sending. No new bank connector, money movement, external subscription cancellation, investment model or provider setting is involved.
+
 ## Gmail research receipt metadata
 
 The research receipt reader uses one closed list of metadata fields for each of the assistant message, task outcome and task capture. It derives the D1 aliases and corresponding row keys from those lists. The scope decoder handles all three participants. No email text, message body or user-supplied SQL identifier enters the projection.
