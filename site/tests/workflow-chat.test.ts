@@ -2262,7 +2262,7 @@ function selectPromise(body:Data) {
   planTitle:message.includes('the plan “Second Expo”')?'Second Expo':null});
 }
 
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition'] as const)
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named extra','link named prefix'] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
@@ -2323,6 +2323,8 @@ test('owner web plan selection: '+mode,async t=>{
   if(mode==='link missing')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);
   if(mode==='link changed')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
   const message=mode==='link named'?linkPromise.replace('that plan','the plan “Second Expo”'):
+   mode==='link named extra'?linkPromise.replace('that plan is verified.','the plan “Second Expo” is verified and Maya replies.'):
+   mode==='link named prefix'?linkPromise.replace('that plan','Maya replies and the plan “Second Expo”'):
    mode==='link conflicting'?linkPromise.replace('that plan','that plan “Second Expo”'):
    mode==='link extra condition'?linkPromise.slice(0,-1)+' and Maya replies.':
    mode==='link negated'?'Do not '+linkPromise:linkPromise;
@@ -2401,7 +2403,8 @@ test('owner web plan selection: '+mode,async t=>{
  assert.deepEqual(f.rows('action'),snapshots,'reading a plan must not change any action');
 });
 
-for(const fault of ['none','calendar','email','both','delayed local status','linked plan','removed selection'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+for(const fault of ['none','calendar','email','both','delayed local status','linked plan','removed selection','late link','late missing proof','late altered proof'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+ const lateLink=fault.startsWith('late ');
  const linked=fault==='linked plan'||fault==='removed selection';
  const delayed=fault==='delayed local status';
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
@@ -2419,7 +2422,7 @@ for(const fault of ['none','calendar','email','both','delayed local status','lin
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body):null;
-  if(linked&&url.hostname==='api.openai.com'){
+  if((linked||lateLink)&&url.hostname==='api.openai.com'){
    const selected=selectPromise(body);
    if(selected)return selected;
   }
@@ -2467,7 +2470,7 @@ for(const fault of ['none','calendar','email','both','delayed local status','lin
   return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
  }
  const launch=await chat(planRequest,'','','current');
- if(linked){
+ if(linked||lateLink){
   await store.create('owner','promises');
   await chat(capturePromise,'','','promises');
   await chat('confirm commitment','','','promises');
@@ -2530,6 +2533,24 @@ for(const fault of ['none','calendar','email','both','delayed local status','lin
     'https://calendar.google.com/event?eid='+calendar[0].id,
     'https://mail.google.com/mail/u/0/#all/sent-expo',
    ]);
+  }
+ }
+ if(lateLink){
+  const commitment=()=>f.rows('followup')[0];
+  assert.equal(commitment().status,'active');
+  if(fault==='late missing proof')f.sqlite.prepare("DELETE FROM records WHERE kind='action' AND id=?").run(launch.actionIds[0]);
+  if(fault==='late altered proof')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.receipt.externalId','changed') WHERE kind='action' AND id=?").run(launch.actionIds[0]);
+  const reply=await chat(linkPromise,'','');
+  if(fault==='late link'){
+   assert.equal(commitment().status,'completed',reply.reply.summary);
+   assert.match(reply.reply.summary,/^Done.*verified/);
+   assert.equal(commitment().commitment.completionPlan.state,'verified');
+   assert.deepEqual(reply.reply.sources.map((s:Data)=>s.url),['https://calendar.google.com/event?eid='+calendar[0].id,
+    'https://mail.google.com/mail/u/0/#all/sent-expo']);
+  }else{
+   assert.equal(commitment().status,'active');
+   assert.equal(commitment().commitment.completionPlan,undefined);
+   assert.doesNotMatch(reply.reply.summary,/^Done/);
   }
  }
  assert.deepEqual([calendar.length,mail.length,calGets,mailGets,counters.planner,counters.writes],[1,1,1,1,1,0]);

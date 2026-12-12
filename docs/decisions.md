@@ -1414,3 +1414,7 @@ WebKit's intercepted multipart requests could produce empty files. The calendar 
 ## Respect the selected plan when linking a promise
 
 Local discovery could silently attach an unrelated plan after the owner viewed one from another chat. Resolve an immediate reference against the selected run and ask for a name if that evidence has expired or changed. Keep an explicit new title authoritative. Linking grants no execution rights, renews no review window and cannot discard an additional finish condition.
+
+## Close a newly linked promise when its result is already verified
+
+An owner can link a commitment after approving and completing the action. Waiting for another scheduler pass leaves the next reply out of date. Add an optional verified binding to the internal transaction proof. Save the acknowledgement and completed commitment together only if the exact receipt and all existing authority checks still hold. A verified send or task creation is insufficient when the owner wants a reply or task completion. Those conditions stay with the existing observers. No tool schema, provider, model or execution policy changes.

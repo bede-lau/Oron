@@ -349,9 +349,14 @@ export function conversationStore(database: D1Database) {
     // Supplied wiki revisions and checked actions (exact revision + status) are atomic preconditions of this write.
     const wikiRevisions=JSON.stringify(details.wikiRevisions||[]),actionGuards=JSON.stringify(details.actionGuards||[]);
     const commitment=details.commitmentSnapshot as CommitmentSnapshot|undefined;
-    const completionPlan=details.commitmentCompletionPlan as CompletionBinding|undefined;
+    const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[];verifiedBinding?:CompletionBinding}|undefined;
+    const verified=commitmentProof?.verifiedBinding;
+    if(verified&&(!commitmentProof?.sql.trim()||details.commitmentCompletionPlan
+      ||verified.target!==undefined&&(verified.observation||verified.stopTracking)))return null;
+    const completionPlan=verified??(details.commitmentCompletionPlan as CompletionBinding|undefined);
     if(completionPlan&&(!commitment||!turn||!['active','snoozed'].includes(commitment.status)))return null;
-    const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[]}|undefined;
+    const progressGuard=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number;conversationId?:string}|undefined;
+    if(verified&&verified.target===undefined&&(progressGuard?.status!=='succeeded'||progressGuard.id!==verified.runId))return null;
     // Keep the nested action proof in its own statement under D1's expression limit.
     // The claim lives and is consumed within the same transactional batch as the reply.
     const proofClaimId=commitmentProof?.sql.trim()?`commitment-proof-${assistantId}`:null;
@@ -367,7 +372,6 @@ export function conversationStore(database: D1Database) {
     const telegramPair=workflowStop?.telegram??capture?.telegram??(details.workflowProgressPair??details.commitmentSourcePair) as CommitmentCapture['telegram'];
     if((workflowStop||telegramPair)&&!turn)return null;
     const pairGuard=telegramPair?` AND EXISTS (SELECT 1 FROM keys WHERE key=? AND json_extract(value,'$.telegramChatId')=? AND json_extract(value,'$.telegramUserId')=?)`:'';
-    const progressGuard=details.workflowProgressGuard as {id:string;updatedAt:number;status:string;privacyRevision:number;conversationId?:string}|undefined;
     const run=workflowStop?.run??progressGuard;
     const runConversation=run?.conversationId??id;
     if(runConversation!==id&&!turn)return null;
@@ -463,7 +467,7 @@ export function conversationStore(database: D1Database) {
         WHERE owner=? AND kind='${TURN_KIND}' AND id=? AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.fence')=?
         AND COALESCE(json_extract(data,'$.leaseUntil'),0)>? AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message' AND m.id=?)`).bind(assistantId,userId,now,...receiptProof,now,owner,turn.id,id,turn.fence,now,owner,assistantId)]:[]),
       ...(capture?[commitCapturedFollowup(database,owner,id,capture,assistantId,now)]:[]),
-      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now,id)]:[]),
+      ...(completionPlan&&commitment?[attachCompletionPlan(database,owner,commitment,completionPlan,assistantId,now,id,!!verified)]:[]),
       ...(lumaChange?[signupChangeStatement(database,owner,lumaChange,assistantId,now)]:[]),
       ...(workflowStop?stopWorkflowStatements(database,owner,id,workflowStop,assistantId,now):[]),
       // Same transaction: our claim never outlives this batch (no stuck claim). After a committed pair,

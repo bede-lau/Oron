@@ -1355,3 +1355,7 @@ The student WebKit checks use the runtime's pinned Playwright. Verify bytes by e
 ## Verify a commitment across three chats
 
 Use the isolated web cases in workflow-chat.test.ts. Capture the promise in one chat, start a plan in another, then look it up from a conversation with a different pending plan. Link “that plan” and open its approval. An expired, changed or missing selection must leave the commitment untouched. Simulate lost Calendar and Gmail confirmations, reconcile each once and check that both verified results are required for completion. Removing the selecting status before settlement leaves the promise open.
+
+## Check a commitment linked after execution
+
+Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.

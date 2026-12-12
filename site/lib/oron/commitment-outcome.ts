@@ -70,7 +70,12 @@ function explicitFinishCondition(message: string, target: 'plan' | DirectActionT
   if (!command || !condition || !/\bcommitment\b/i.test(directive.slice(0, condition.index))
     || (command[1].toLowerCase() === 'mark' && !/\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
     || /\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive)) return null;
-  return message.slice(condition.index, condition.index + condition[0].length);
+  const end = condition.index + condition[0].length;
+  // The model names one plan. Never silently drop an additional condition
+  // before or after it. Quoted plan names are already masked in the directive.
+  if (target === 'plan' && (/\b(?:and|or|plus|also|until|before|provided|assuming)\b/i.test(condition[0])
+    || !/^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(message.slice(end)))) return null;
+  return message.slice(condition.index, end);
 }
 
 function stopObservationCondition(message: string) {
@@ -128,6 +133,25 @@ async function receiptProofs(owner: string, run: WorkflowRun) {
       externalId: receipt.externalId, url: receipt.url, title };
   }));
   return proof.every(item => item !== null) ? proof : null;
+}
+
+// Both the immediate link and the scheduler must recheck the same receipts in
+// their write transaction. A stale check cannot acknowledge a changed result.
+function verifiedPlanGuard(owner:string, run:WorkflowRun, proof:NonNullable<Awaited<ReturnType<typeof receiptProofs>>>) {
+  return {
+    sql:`
+      AND EXISTS (SELECT 1 FROM records wf WHERE wf.owner=? AND wf.kind='workflow-run' AND wf.id=? AND wf.updated_at=?
+        AND json_extract(wf.data,'$.status')='succeeded' AND json_extract(wf.data,'$.planHash')=?
+        AND json_extract(wf.data,'$.privacyRevision')=${currentPrivacyRevisionSql('wf.owner')})
+      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records a
+        WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(r.value,'$.id')
+        AND json_extract(a.data,'$.revision')=json_extract(r.value,'$.revision') AND json_extract(a.data,'$.status')='succeeded'
+        AND json_extract(a.data,'$.workflowRunId')=? AND json_extract(a.data,'$.receipt.verified')=1
+        AND json_extract(a.data,'$.receipt.provider')=json_extract(r.value,'$.provider')
+        AND json_extract(a.data,'$.receipt.externalId')=json_extract(r.value,'$.externalId')
+        AND json_extract(a.data,'$.receipt.url')=json_extract(r.value,'$.url')))`,
+    bindings:[owner,run.id,run.updatedAt,run.planHash,JSON.stringify(proof),owner,run.id],
+  };
 }
 
 /** Supplies the original private proof to the chat append guards and UI. */
@@ -233,8 +257,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const planTitle = planCondition ? namedTitle(planCondition,'plan',args.planTitle) : null;
   const quotedPlan = !!planTitle && !!planCondition && literalTitles(planCondition,'plan').length === 1;
   const refersToCurrentPlan = args.planTitle === null && !!planCondition
-    && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition)
-    && /^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(message.slice(message.lastIndexOf(planCondition) + planCondition.length));
+    && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition);
   const eligibleCrossChat=allowCrossChat&&durable&&(
     args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
     ||!!planCondition&&(quotedPlan||refersToCurrentPlan)&&literalTitles(message,'commitment').length===1
@@ -288,6 +311,9 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     }
     const result = await bindDirectCompletion(owner,conversationId,String(item.title),target,name.trim(),captureIds,{commitmentConversationId,telegram});
     if (result.error !== undefined) return { reply:reply(result.error) };
+    if (result.verified) return { reply:reply(contract.verified,result.sources), snapshot,
+      proofGuard:{...result.proofGuard,verifiedBinding:result.plan},
+      provenance:{contextMessageRefs:result.contextMessageRefs} };
     return { reply:reply(contract.link), snapshot, plan:result.plan, proofGuard:result.proofGuard,
       provenance:{contextMessageRefs:result.contextMessageRefs} };
   }
@@ -317,6 +343,13 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
     ...(scoped?{planScope:{conversationId:run.conversationId,messageIds:[anchorId,originId]}}:{}) };
   const provenance = await runProvenance(owner, run, planEvidenceRefs(commitmentConversationId,plan));
   if (!provenance) return { reply: reply('I can’t verify that plan for this commitment') };
+  if (run.status === 'succeeded') {
+    const proof = await receiptProofs(owner,run);
+    if (!proof) return { reply:reply('I couldn’t verify every step. The commitment is still open') };
+    return { reply:reply('Done. I verified the linked plan',proof.map(({title,url})=>({title,url}))),
+      snapshot, run, provenance, selection:selected,
+      proofGuard:{...verifiedPlanGuard(owner,run,proof),verifiedBinding:plan} };
+  }
   return { reply: reply('I’ll mark it done once I’ve verified the whole plan'), snapshot, run, plan, provenance, selection:selected };
 }
 
@@ -362,19 +395,11 @@ export async function settleCommitmentOutcomes(owner: string, now = Date.now(), 
     const connectionSql = connection ? " AND EXISTS (SELECT 1 FROM keys WHERE key=? AND COALESCE(json_extract(value,'$.googleAccessToken'),'')<>'' AND json_extract(value,?)=?)" : '';
     const lineageSql = `${messageGuard.sql} ${forget.sql} ${sources.sql}`;
     const lineageBindings = [...messageGuard.bindings, ...forget.bindings, ...sources.bindings];
+    const verified = verifiedPlanGuard(owner,run,proof);
     const settled = await db().prepare(
       "UPDATE records SET data=json_set(data,'$.status','completed','$.completedAt',?,'$.commitment.completionPlan.state','verified'),updated_at=MAX(updated_at+1,?)" + where + `
       AND json_extract(data,'$.title')=?
-      AND EXISTS (SELECT 1 FROM records wf WHERE wf.owner=records.owner AND wf.kind='workflow-run' AND wf.id=? AND wf.updated_at=?
-        AND json_extract(wf.data,'$.status')='succeeded' AND json_extract(wf.data,'$.planHash')=?
-        AND json_extract(wf.data,'$.privacyRevision')=${currentPrivacyRevisionSql('wf.owner')})
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records a
-        WHERE a.owner=records.owner AND a.kind='action' AND a.id=json_extract(r.value,'$.id')
-        AND json_extract(a.data,'$.revision')=json_extract(r.value,'$.revision') AND json_extract(a.data,'$.status')='succeeded'
-        AND json_extract(a.data,'$.workflowRunId')=? AND json_extract(a.data,'$.receipt.verified')=1
-        AND json_extract(a.data,'$.receipt.provider')=json_extract(r.value,'$.provider')
-        AND json_extract(a.data,'$.receipt.externalId')=json_extract(r.value,'$.externalId')
-        AND json_extract(a.data,'$.receipt.url')=json_extract(r.value,'$.url')))
+      ${verified.sql}
       AND NOT EXISTS (SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (SELECT 1 FROM records s
         WHERE s.owner=records.owner AND s.kind='source' AND s.id=json_extract(r.value,'$.id')
         AND ${sourceRevisionSql('s','r.value',"json_extract(r.value,'$.revision')")}
@@ -386,8 +411,7 @@ export async function settleCommitmentOutcomes(owner: string, now = Date.now(), 
         WHERE m.owner=records.owner AND m.kind=json_extract(r.value,'$.kind') AND m.id=json_extract(r.value,'$.id')
         AND m.data=json_extract(r.value,'$.raw') AND ${evidenceAnchorScopeSql('m')}))
       ${lineageSql}${connectionSql}`).bind(
-      now, ...binding, plan.commitmentTitle, run.id, run.updatedAt, run.planHash,
-      JSON.stringify(proof), run.id, JSON.stringify(run.lineage.sourceRevisions), now+1, now,
+      now, ...binding, plan.commitmentTitle, ...verified.bindings, JSON.stringify(run.lineage.sourceRevisions), now+1, now,
       JSON.stringify([...provenance.memoryRevisions.map(ref=>({...ref,kind:'memory'})), ...provenance.wikiRevisions.map(ref=>({...ref,kind:'wiki-page'}))]),
       JSON.stringify(provenance.autoMemoryGuards), ...lineageBindings,
       ...(connection ? ['settings:'+owner, '$.'+connection.field, connection.value] : [])
