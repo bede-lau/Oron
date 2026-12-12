@@ -1146,6 +1146,26 @@ Compare the signed owner's initial response with the hydrated transcript in WebK
 | Provider read and ticket | Preserve gate order, exact provider paths, scoped ticket payloads, and the last authority/expiry check. | Native three-mode fixtures, signed browser routes and the compiled Tube and cycle Workerd cases. |
 | Arrival rendering | Keep the same sorted six predictions and mode-specific line, destination, platform and timestamp evidence. | Check that old and new fixtures see the same ordered results and exact public source. |
 
+## Check native and Base UI slot compatibility
+
+Run `node --test tests/ui-slot-contract.browser.mjs` from `site` with Playwright WebKit installed and the v401 application revision available in Git. The test compares both revisions through the same server render, hydration and interaction sequence, once with defaults and once with caller overrides.
+
+| Component | Extension and protected behavior | Verification |
+| --- | --- | --- |
+| Message and Attachment | A new native leaf supplies its tag and defaults. Root layout and attachment state stay local. | Exact rendered markup, event and ref traces for seven div and span leaves |
+| Avatar and Field | The typed primitive receives merged props. Loading behavior, label logic and named exports stay local. | Mounted image, fallback, field and label observed in both cases |
+| Collapsible and Radio Group | Shared props carry styles and slot overrides. Disclosure state and selection stay with Base UI. | The content alias keeps its identity, the panel collapses and the second option is selected |
+| Alert Dialog | Backdrop, viewport, title and description supply their own defaults. The portal and popup own modal behavior. | Both viewport modes, portal slots, title and description render and hydrate without recovery |
+
+## Recall and component verification
+
+| Path | Required observation |
+| --- | --- |
+| Single and multi-term history | One case fold per candidate body, literal substring matches and stable ordering through the existing 200-row bound. |
+| Selected sources | Nonempty string references must all be selected. Invalid records do not interrupt valid results. The closest ineligible counterpart leaves an empty adjacent result. |
+| Exclude private calculations | Both message roles, including old nonboolean flags, follow JavaScript truthiness before ranking. |
+| Student image and notice fixtures | Headless WebKit sends multipart bytes to an ephemeral loopback handler. Off-origin requests fail. Each test closes the server and browser. |
+
 | macOS scheduling | A one-shot LaunchAgent runs at login and every five minutes. It keeps its local credential private and saves a bounded status record. It retries failed scans at the next interval. | Fixture validates the job definition; installation and recurring execution are verified on the enrolled Mac separately. |
 
 ## F01 · Combine retail and venue reviews

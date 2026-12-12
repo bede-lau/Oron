@@ -460,6 +460,10 @@ The initial #290 head 4f869201 passed hosted CI on the v400 base. Production adv
 
 The initial combination passed 11 selected compiled checks, including synthetic delivery, two-student isolation, notice capture, travel and meal reminders. A new cross-version dining test then reproduced two saved reminders for the same student and plan. Normalizing the handoff to the signed plan now produces one identical receipt. All six dining isolation checks passed, including the deliberately mismatched ID case. The fixed head requires fresh hosted checks.
 
+### 12 December · Requalify the release on v402
+
+The fixed dining candidate passed types, the build and 11 compiled checks. Both hosted branches passed backend checks, then reported missing upload bytes in WebKit interception and a newly expected invitation panel read in Settings. The textarea contents and exact discard controls passed. Use v402’s loopback upload fixture to inspect submitted bytes and handle the invitation GET in the fixture. Repeat hosted verification before releasing the combined app. The earlier v401 candidates are superseded.
+
 ### 12 December · F07 invited student money tools
 
 Students who have accepted an invitation can open the private manual ledger, review expenses and income, set monthly targets and track subscription forecasts. Renewal reminders stay in the workspace. A linked Telegram chat can receive a generic bill reminder only after explicit approval. No bank connection or transaction is involved.

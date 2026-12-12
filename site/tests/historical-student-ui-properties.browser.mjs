@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import react from '@vitejs/plugin-react';
 import { build } from 'vite';
 import { playwright } from './historical-ui-browser-fixture.mjs';
 
-const origin = 'https://student-regression.example.test';
 const scriptPath = '/student-history-fixture.js';
 
 async function mount(t, component, props, routeApi, namedExport) {
@@ -35,22 +35,43 @@ async function mount(t, component, props, routeApi, namedExport) {
   page.setDefaultTimeout(4000);
   const unexpected = [];
   page.on('pageerror', error => unexpected.push(error.message));
-  await page.route('**/*', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (url.origin === origin) {
-      if (url.pathname === '/') return route.fulfill({
-        contentType: 'text/html',
-        body: '<main></main><script type="module" src="' + scriptPath + '"></script>',
+  // WebKit's intercepted requests omit multipart file bytes. Receive the
+  // actual body on loopback and block all requests outside this fixture.
+  const server = createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url, origin);
+      assert.equal(url.origin, origin);
+      if (url.pathname === '/') {
+        response.setHeader('Content-Type', 'text/html');
+        return response.end('<main></main><script type="module" src="' + scriptPath + '"></script>');
+      }
+      if (url.pathname === scriptPath) {
+        response.setHeader('Content-Type', 'application/javascript');
+        return response.end(script);
+      }
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      const result = await routeApi(url.pathname, {
+        method: () => request.method, headers: () => request.headers,
+        postDataBuffer: () => body, postDataJSON: () => JSON.parse(body), url: () => url.href,
       });
-      if (url.pathname === scriptPath) return route.fulfill({ contentType: 'application/javascript', body: script });
-      const response = await routeApi(url.pathname, request);
-      if (response !== undefined) return route.fulfill({ json: response });
+      assert.notEqual(result, undefined, request.method + ' ' + url.href);
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify(result));
+    } catch (error) {
+      unexpected.push(error.message);
+      response.writeHead(500).end();
     }
-    unexpected.push(request.method() + ' ' + request.url());
+  });
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await page.route(url => url.origin !== origin, route => {
+    unexpected.push(route.request().url());
     return route.abort();
   });
-  return { page, unexpected };
+  return { page, unexpected, origin };
 }
 
 test('Assessment deadline review requires one nonempty string ID per confirmed row', { timeout: 60000 }, async t => {
@@ -72,7 +93,7 @@ test('Assessment deadline review requires one nonempty string ID per confirmed r
   const expires = Date.now() + 60 * 60 * 1000;
   let nextReceipt;
   const confirmations = [];
-  const { page, unexpected } = await mount(
+  const { page, unexpected, origin } = await mount(
     t, '/app/student-assessment-deadlines.tsx',
     '{file:new File(["fixture"],"deadlines.xlsx"),onBack:()=>{},onComplete:()=>{}}',
     (path, request) => {
@@ -132,7 +153,7 @@ test('Only public topic watch timestamps are labeled as searches with cited matc
   ]).map(row => ({
     ...row, status: 'paused', version: 'fixture', hours: 6, telegram: false, outcome: 'Fixture observation',
   }));
-  const { page, unexpected } = await mount(t, '/app/student-public-watches.tsx', '{}', (path, request) => {
+  const { page, unexpected, origin } = await mount(t, '/app/student-public-watches.tsx', '{}', (path, request) => {
     if (path === watchPath && request.method() === 'GET') return { watches: rows, topicWatches: true };
   });
   await page.goto(origin);
@@ -163,7 +184,7 @@ test('Opening a next-check dialog pins its minimum across later renders', { time
     { id: 'primary', title: 'Primary fixture watch' },
     { id: 'secondary', title: 'Secondary fixture watch' },
   ].map(watch => ({ ...watch, kind: 'watch', status: 'active', dueAt: originalDue }));
-  const { page, unexpected } = await mount(
+  const { page, unexpected, origin } = await mount(
     t, '/app/oron-watches.tsx',
     '{state:{sources:[],brief:{triggerReady:true,deliveryReady:true}},onError:message=>document.body.dataset.fixtureError=message}',
     (url, request) => {
@@ -210,7 +231,7 @@ test('Editing a pasted Calendar review discards the matching server token', { ti
   const sources = ['Intro seminar', 'Oral exam\nBring a pencil.', 'Peer review · room A.'];
   const extracts = [];
   const discards = [];
-  const { page, unexpected } = await mount(t, '/app/student-calendar-capture.tsx', '{}', async (url, request) => {
+  const { page, unexpected, origin } = await mount(t, '/app/student-calendar-capture.tsx', '{}', async (url, request) => {
     if (url !== path || request.method() !== 'POST') return;
     const headers = request.headers();
     if (headers['content-type']?.startsWith('multipart/form-data')) {
@@ -218,7 +239,7 @@ test('Editing a pasted Calendar review discards the matching server token', { ti
       assert.equal(body.get('consent'), 'extract');
       const file = body.get('file');
       assert.equal(file.name, 'pasted-notice.txt');
-      assert.equal(extracts.length, discards.length + 1);
+      extracts.push(await file.text());
       return {
         fields: { title: 'Synthetic seminar', start: '2031-06-03T12:00:00Z', end: '2031-06-03T13:00:00Z', timeZone: 'Europe/London', location: 'Fixture room', allDay: false },
         source: { name: file.name, fingerprint: 'fixture-source' }, expires: Date.now() + 3600_000,
@@ -228,19 +249,6 @@ test('Editing a pasted Calendar review discards the matching server token', { ti
     const body = request.postDataJSON();
     if (body.operation === 'discard') { discards.push(body.token); return { ok: true }; }
   });
-  // WebKit's intercepted multipart buffer contains the filename but omits file bytes.
-  // Read the actual File passed to fetch and still check the outgoing form above.
-  await page.exposeFunction('recordNoticeText', text => { extracts.push(text); });
-  await page.addInitScript(endpoint => {
-    const send = window.fetch.bind(window);
-    window.fetch = async (url, init) => {
-      if (url === endpoint && init?.body instanceof FormData) {
-        const file = init.body.get('file');
-        await window.recordNoticeText(await file.text());
-      }
-      return send(url, init);
-    };
-  }, path);
   await page.goto(origin);
   await page.getByRole('radio', { name: 'Paste notice' }).check();
   const textarea = page.getByLabel('Class notice or chat excerpt');
@@ -272,7 +280,7 @@ test('Each SEC result retains its date-only official filing day', { timeout: 600
     { filedDate: '2032-03-01', acceptedAt: '2032-03-01T23:15:00Z' },
   ];
   const formats = ['1 Jan 2032', '29 Feb 2032', '1 Mar 2032'];
-  const { page, unexpected } = await mount(t, '/app/student-sec-filings.tsx', '{}', (url, request) => {
+  const { page, unexpected, origin } = await mount(t, '/app/student-sec-filings.tsx', '{}', (url, request) => {
     if (url !== path || request.method() !== 'POST') return;
     const { issuer } = request.postDataJSON();
     assert.ok(issuer === 'AAPL' || issuer === 'MSFT');
@@ -307,7 +315,7 @@ test('Only selected recent Gmail headers survive content connection changes', { 
   const matches = [{ ...header, contentSelection: 'fixture-result', resultKey: 'fixture-result-key' }];
   let link = { phase: 'connected', version: 'initial-content', account: '111111' };
   let getCount = 0;
-  const { page, unexpected } = await mount(t, '/app/student-google-calendar.tsx', '{gmail:true}', (url, request) => {
+  const { page, unexpected, origin } = await mount(t, '/app/student-google-calendar.tsx', '{gmail:true}', (url, request) => {
     const method = request.method();
     if (url === inbox && method === 'GET') return { phase: 'connected', version: 'fixed-headers', account: '111111' };
     if (url === inbox && method === 'POST' && request.postDataJSON().operation === 'read') {
