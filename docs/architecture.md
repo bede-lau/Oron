@@ -1029,6 +1029,18 @@ The appointment workflow runs the existing signed student tests on a clean Ubunt
 
 A direct owner turn can refer to the immediately preceding plan status or review. The router sees an availability flag and a private placeholder. The server resolves the run, source conversation, original message pair, plan hash and revision from the saved reply. Every read checks current privacy, lineage, account and action state. A review also checks the displayed action, revision and kind. A receipt check cannot replace an approval. The original 15-minute deadline survives status refreshes. After expiry, a status request may freshly resolve a single plan in the current conversation. The preceding run ID can only veto a mismatch. An expired reference cannot reopen an approval or search a different conversation.
 
+### F02 · Ask about unfinished work
+
+The existing signed web chat endpoint routes an explicit open-work question to a local projection before any conversation or model write. Read at most the current 100 goals in the caller's scope. Use the existing commitment lifecycle to distinguish an active private promise from a dismissed or completed one. Keep source evidence, account bindings, notifications and follow-up metadata out of the response. The current grant is rechecked after decryption.
+
+A temporary result carries the query filter and only the task, person, original deadline with zone, overdue flag and exact ID and version. Dates compare the deadline instant in the request zone, even if the reminder was scheduled separately. The chat view renders five rows at a time. Selecting one asks Your day for a fresh read. Only a matching unfinished ID and version can receive focus. Changes still use the existing review and approval transaction. No new storage or external calls.
+
+### F03 · Turn a selected notice into a private commitment
+
+The existing calendar capture route owns file validation, the consented extraction or local workbook selection, and the active source revision. The optional commitment draft only appears for students with both permissions and a readable upload, paste or selected event row. Neither account connections nor source bytes enter the draft. The title can suggest a task and a literal person. The event start suggests a due time only for a resolved timed event. An all-day date carries no assumed clock or time zone.
+
+The notice adapter receives the existing revision and preview functions through a small interface. It uses the standard commitment validator and study schedule review. Only the server resolves source identity, fingerprint and optional sheet and row. A separate sealed approval binds these, the chosen fields, grant and short expiry. The event ID cannot be claimed twice. The deadline writer atomically checks capacity, identity, source revision and time before saving an encrypted private goal and its receipt. A matching replay returns that ID. Editing or completing the task preserves its original evidence in Your day. Chat lookup only projects the existing task fields. Forgetting uses the existing reviewed removal path.
+
 ### 12 December · Answer retries and root styles
 
 The learning store owns discovery and atomic lease claims after a reply. Its shared storage predicate lets D1 limit discovery to a sparse subset of the owner's outbox. Only the existing eligibility and lease checks decide whether a record can be processed. The summary still counts all failed entries, including terminal failures. The schema extension is additive, and older Workers can ignore it.

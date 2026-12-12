@@ -45,11 +45,30 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   if(voiceFocus.current){voiceFocus.current=false;composerInput.current?.focus();const end=composerInput.current?.value.length??0;composerInput.current?.setSelectionRange(end,end);}
   if(commitmentFocus.current){commitmentFocus.current=false;commitmentFieldsRoot.current?.querySelector('input')?.focus();}
  },[text,fields,pasteOpen]);
- const read=useCallback((signal?:AbortSignal)=>{
+ const focusCommitment=useRef<{id:string;version:string}|null>(null);
+ useLayoutEffect(()=>{
+  const target=focusCommitment.current;
+  if(!target)return;
+  focusCommitment.current=null;
+  const match=brief?.commitments?.find(item=>item.status==='Unfinished'&&item.id===target.id&&item.version===target.version);
+  const row=match&&document.getElementById('student-commitment-'+match.id+':'+match.version);
+  (row||document.getElementById('student-day-heading'))?.focus();
+ },[brief]);
+ const read=useCallback((signal?:AbortSignal,open?:{id:string;version:string})=>{
   const selected=++readVersion.current;
   return request<StudentDayResult>(endpoint+'?'+new URLSearchParams({day,zone}),{signal})
-   .then(value=>{if(!signal?.aborted&&selected===readVersion.current){setBrief(current=>{const sameSnapshot=current?.selection===day+'|'+zone&&current.date===value.date&&current.timeZone===value.timeZone;return {...value,...(sameSnapshot&&current.googleCalendar?{googleCalendar:current.googleCalendar}:{}),selection:day+'|'+zone,receivedAt:Date.now()};});setError('');}})
-   .catch(reason=>{if(!signal?.aborted&&selected===readVersion.current){setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
+   .then(value=>{if(!signal?.aborted&&selected===readVersion.current){
+    if(open){
+     focusCommitment.current=open;
+     if(!value.commitments?.some(item=>item.status==='Unfinished'&&item.id===open.id&&item.version===open.version)){
+      setFeedback('That commitment changed. Check the current list before choosing it.');
+      window.dispatchEvent(new Event('oron-day-commitment-changed'));
+     }else setFeedback('');
+    }
+    setBrief(current=>{const sameSnapshot=current?.selection===day+'|'+zone&&current.date===value.date&&current.timeZone===value.timeZone;return {...value,...(sameSnapshot&&current.googleCalendar?{googleCalendar:current.googleCalendar}:{}),selection:day+'|'+zone,receivedAt:Date.now()};});setError('');}})
+   .catch(reason=>{if(!signal?.aborted&&selected===readVersion.current){
+     if(open){window.dispatchEvent(new Event('oron-day-commitment-changed'));document.getElementById('student-day-heading')?.focus();}
+     setBrief(null);setError(reason instanceof Error?reason.message:'Could not read your day.');}});
  },[day,zone]);
  const resetCalendar=useCallback(()=>{
   briefGeneration.current++;
@@ -64,8 +83,15 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   let controller=new AbortController();
   const refresh=()=>{controller.abort();controller=new AbortController();void read(controller.signal);};
   void read(controller.signal);
+  const open=(event:Event)=>{
+   const target=(event as CustomEvent).detail;
+   if(typeof target?.id!=='string'||typeof target.version!=='string')return;
+   controller.abort();controller=new AbortController();
+   void read(controller.signal,{id:target.id,version:target.version});
+  };
+  window.addEventListener('oron-open-commitment',open);
   window.addEventListener('oron-student-goal-changed',refresh);
-  return ()=>{controller.abort();window.removeEventListener('oron-student-goal-changed',refresh);};
+  return ()=>{controller.abort();window.removeEventListener('oron-open-commitment',open);window.removeEventListener('oron-student-goal-changed',refresh);};
  },[read]);
  async function post<T=StudentDayResult>(body:object){return request<T>(endpoint,{method:'POST',body:JSON.stringify(body)});}
  const composerHasDraft=!!(text.trim()||pasteOpen||pastedText.trim()||fields||stage==='pending'||stage==='review'||target);
@@ -96,6 +122,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
    setReminderCandidate(result.reminderCommitment&&result.version?{...result.reminderCommitment,version:result.version,captureText:originalRequest}:undefined);
    setFeedback(result.message);setText('');
    if(result.stage){setVersion(result.version);setStage(result.stage);}
+   if(result.stage==='saved')window.dispatchEvent(new Event('oron-day-commitment-changed'));
    if(result.stage==='saved'||result.stage==='cancelled'){setVersion(undefined);setTarget(undefined);setVoiceSource(false);await read();}
   }catch(e){setError(e instanceof Error?e.message:'Could not update your reminder.');}
   finally{setBusy(false);}
@@ -134,6 +161,7 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   catch(e){setError(e instanceof Error?e.message:'Could not dismiss your reminder.');}finally{setBusy(false);}
  }
  async function changedCommitment(id:string,notice:string){
+  window.dispatchEvent(new Event('oron-day-commitment-changed'));
   if(target?.id===id||stage==='saved'){setStage(undefined);setTarget(undefined);setVersion(undefined);setFields(undefined);setCaptureText('');setText('');}
   await read();setFeedback(notice);
   document.getElementById('student-day-heading')?.focus();
