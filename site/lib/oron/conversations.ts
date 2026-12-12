@@ -581,6 +581,9 @@ export function conversationStore(database: D1Database) {
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
     if (!terms.length) return { matches: [] };
     const strict = options.selectedSourceIds !== undefined;
+    // Match JavaScript falsiness for persisted JSON, including legacy flags.
+    // Arrays and objects extract as nonempty JSON text, even when empty.
+    const publicCalculation = "COALESCE(json_extract(m.data,'$.privateCalculation'),0) IN (0,'')";
     const strictSearchClause = `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT ${earlierAttachmentExists}) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(${storedMessageAttachment('m.data')},0)=0 AND CASE json_type(m.data,'$.attachmentIds')
         WHEN 'array' THEN json_array_length(m.data,'$.attachmentIds')=0
         WHEN 'text' THEN CASE WHEN json_valid(json_extract(m.data,'$.attachmentIds')) THEN json(json_extract(m.data,'$.attachmentIds'))='[]' ELSE 0 END
@@ -594,8 +597,8 @@ export function conversationStore(database: D1Database) {
       : `EXISTS (SELECT 1 FROM (SELECT ${body} AS folded LIMIT 1) WHERE ${terms.map(() => 'instr(folded,?)>0').join(' OR ')})`;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
-      ${options.excludePrivateCalculations ? "AND COALESCE(json_extract(m.data,'$.privateCalculation'),0)<>1" : ""}
       AND ${match}
+      ${options.excludePrivateCalculations ? `AND ${publicCalculation}` : ""}
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
       ${options.onlyConversationId ? "AND m.data ->> '$.conversationId'=? AND m.id NOT IN (SELECT value FROM json_each(?))" : ""}
@@ -621,11 +624,7 @@ export function conversationStore(database: D1Database) {
       const role = before ? "user" : "assistant";
       // The LIMIT belongs to the unfiltered neighbor lookup. Scope cannot skip
       // over the actual neighbor. Check role and private flag first, as before.
-      const privateCalculation = options.excludePrivateCalculations ? `OR CASE json_type(m.data,'$.privateCalculation')
-        WHEN 'true' THEN 1 WHEN 'array' THEN 1 WHEN 'object' THEN 1
-        WHEN 'text' THEN json_extract(m.data,'$.privateCalculation')<>''
-        WHEN 'integer' THEN json_extract(m.data,'$.privateCalculation')<>0
-        WHEN 'real' THEN json_extract(m.data,'$.privateCalculation')<>0 ELSE 0 END` : '';
+      const privateCalculation = options.excludePrivateCalculations ? `OR NOT (${publicCalculation})` : '';
       const statement = strict
         ? `WITH nearest AS (SELECT m.id,m.owner,m.created_at,m.updated_at,m.data ${nearest})
           ${projection} FROM nearest m WHERE CASE

@@ -601,3 +601,29 @@ test('selected-source search skips malformed provenance without losing valid mat
     }
   }
 });
+
+test('search applies the same private flag rule to anchors and their immediate neighbors', async t => {
+  const { sqlite, chats } = fixture(t);
+  const chat = await chats.create('owner', 'legacy-flags');
+  await chats.ensureLegacy('owner');
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  const flags = [undefined, null, false, 0, '', true, 'false', '0', -1, 1.5, [], {}];
+  const valid = { conversationId: chat.id, sourceIds: ['selected'], unscopedContext: false };
+  const expected = [];
+  for (const [i, privateCalculation] of flags.entries()) {
+    for (const [j, role] of ['user', 'assistant'].entries()) {
+      const at = 2 * i + j + 1;
+      const id = role + i;
+      insert.run(id, 'owner', JSON.stringify({ ...valid, role, privateCalculation, content: 'Orchard marker' }), at, at);
+      if (!privateCalculation) expected.unshift(id);
+    }
+  }
+  for (const selectedSourceIds of [undefined, ['selected']]) {
+    const options = { selectedSourceIds, adjacent: true, limit: 50 };
+    const all = await chats.search('owner', 'orchard', options);
+    assert.equal(all.matches.length, 2 * flags.length);
+    const { matches } = await chats.search('owner', 'orchard marker', { ...options, excludePrivateCalculations: true });
+    assert.deepEqual(matches.map(hit => hit.message.id), expected);
+    assert.deepEqual(matches.map(hit => hit.adjacent?.message.id), expected.map((_, i) => expected[i ^ 1]));
+  }
+});

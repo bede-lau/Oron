@@ -1118,3 +1118,12 @@ Run `node --test tests/ui-slot-contract.browser.mjs` from `site` with Playwright
 | Avatar and Field | The typed primitive receives merged props. Loading behavior, label logic and named exports stay local. | Mounted image, fallback, field and label observed in both cases |
 | Collapsible and Radio Group | Shared props carry styles and slot overrides. Disclosure state and selection stay with Base UI. | The content alias keeps its identity, the panel collapses and the second option is selected |
 | Alert Dialog | Backdrop, viewport, title and description supply their own defaults. The portal and popup own modal behavior. | Both viewport modes, portal slots, title and description render and hydrate without recovery |
+
+## Recall and component verification
+
+| Path | Required observation |
+| --- | --- |
+| Single and multi-term history | One case fold per candidate body, literal substring matches and stable ordering through the existing 200-row bound. |
+| Selected sources | Nonempty string references must all be selected. Invalid records do not interrupt valid results. The closest ineligible counterpart leaves an empty adjacent result. |
+| Exclude private calculations | Both message roles, including old nonboolean flags, follow JavaScript truthiness before ranking. |
+| Student image and notice fixtures | Headless WebKit sends multipart bytes to an ephemeral loopback handler. Off-origin requests fail. Each test closes the server and browser. |

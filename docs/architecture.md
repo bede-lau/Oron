@@ -884,3 +884,7 @@ Tube arrivals, bus departures and cycle hire compose a shared search panel and a
 ## Preserve component ownership when sharing slot defaults
 
 The ordered defaults merge in `site/components/ui/render-slot.ts` owns only class composition and prop forwarding. Seven Message and Attachment slots pass their native tag and defaults to `renderSlot`. Eleven Avatar, Field, Collapsible, Radio Group and Alert Dialog wrappers pass the merged props to their existing typed Base UI elements. Each named component owns its tag, default classes, children and public props. A new static wrapper supplies its own defaults without adding a variant to the helper. Stateful roots, portal placement, validation, disclosure state and focus handling stay with the existing components and primitives.
+
+## History recall within selected sources
+
+The conversation store owns lexical candidate selection. A single projected body per message serves every term in a multi-term query. Selection and immediate-neighbor reads share the source membership and private-calculation checks. A missing source list, a non-string member or unreadable attachment IDs cannot establish selected-source provenance. Unrestricted owner search remains available.

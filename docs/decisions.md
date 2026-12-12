@@ -1106,3 +1106,9 @@ The three TfL features use the same search, list and disclosure structure. Reuse
 ## Share ordered slot defaults while retaining named components
 
 The same class merge and prop forwarding appeared in 18 more wrappers. Use a pure helper for those two operations. A generic component factory would also own component identity and prop inference, complicating refs and polymorphic Base UI rendering. Keeping each named wrapper preserves those contracts and permits new slots through local defaults. Explicit caller attributes still win, including data-slot. The helper has no lifecycle, data access or migration. The v401 differential fixture checks both native and Base UI families under headless WebKit.
+
+## Project search text once and validate legacy records before ranking
+
+Project SQLite text in a one-row subquery to avoid repeated JSON decoding for multi-term queries. This keeps current rows authoritative after deletion, import and row ID changes. A persistent posting index would require write and restore coordination. Bytewise matching could return false positives for UTF-16 text.
+
+A null array member can escape a SQL exclusion through three-valued logic. Require text source IDs and validate attachment ID shape before accepting a selected-source match. Share the same private calculation test for both roles, even for nonboolean legacy values. Test file uploads over loopback because intercepted WebKit multipart messages can omit the file bytes.
