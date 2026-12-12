@@ -1326,3 +1326,7 @@ The receipt parser treated unreadable dates as missing. Numeric-text epoch deadl
 ## Settle a verified direct action before the web response
 
 The web action routes resumed linked workflows in the background, but a direct commitment stayed open until the scheduler ran. A background callback could still race the next chat turn. Await the bounded, action-specific settlement on the web path once the provider receipt is durable. Reuse the existing direct outcome contract and the sparse commitment recovery predicate. Keep the independent observation and workflow paths intact. A failed local settlement must preserve the successful receipt for scheduled repair.
+
+## Resume the commitment just shown
+
+After a status reply, asking to open its draft previously required repeating a title or list number. Extend the read-only owner inventory tool with two references to the most recent selection. Reusing the last list position would confuse a named result with an earlier numbered entry. Instead, the assistant message stores the exact confirmation and commitment IDs, record revision and a fixed expiry. The selector receives a boolean. A review still resolves through the existing approval contract.

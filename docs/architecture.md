@@ -968,3 +968,7 @@ Gmail receipt reuse requires a current source and current revision references on
 ## Immediate web commitment settlement
 
 The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.
+
+## Owner commitment selection across turns
+
+The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.

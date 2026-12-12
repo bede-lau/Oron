@@ -242,7 +242,7 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const found=local.length||!eligibleCrossChat?local:await confirmedCommitments(owner,null,title);
   if (!found.length) return { reply: reply('I couldn’t find that saved commitment in this chat'), ownerStatusTitle:args.operation==='status'?title:undefined };
   if (found.length !== 1) return { reply: reply('I found more than one commitment with that title') };
-  if (args.operation === 'status') return readSavedCommitmentOutcome(owner,conversationId,found[0]);
+  if (args.operation === 'status') return {...await readSavedCommitmentOutcome(owner,conversationId,found[0]),confirmationId:found[0].confirmationId};
   const { item, confirmationId } = found[0];
   const commitmentConversationId=String(item.commitment.conversationId);
   const crossChat=commitmentConversationId!==conversationId;

@@ -12,9 +12,11 @@ const pageSize = 6;
 const draftTime = 15 * 60_000;
 const defaultDeadline = '9999-12-31';
 type Slot = {id:string; confirmationId:string};
+type Selection = Slot & {updatedAt:number; expiresAt:number};
 type Cursor = {deadline:string; createdAt:number; id:string};
 type View = {slots:Slot[]; next:Cursor|null; expiresAt:number};
 type Request = {operation:'list'|'more'} | {operation:'status'|'review'; position:number}
+  | {operation:'selected_status'|'selected_review'}
   | {operation:'named_status'|'named_review'; title:string; currentChatOnly?:boolean};
 type Guard = {sql:string; bindings:(number|string)[]};
 type Row = {id:string; data:string; created_at:number; updated_at:number; conversation_id:string; confirmation_id:string; deadline:string};
@@ -39,6 +41,12 @@ function literalCommitmentTitle(message:string, value:unknown) {
 
 export function commitmentInventoryRequest(message:string, args:Record<string,unknown>):Request|null {
   const {operation,position}=args;
+  if(operation==='selected_status'||operation==='selected_review'){
+    // A model-selected reference cannot override a literal target or a negation.
+    if(position!==null||args.title!==null||/["“”‘\d]|\b(?:first|second|third|fourth|fifth|sixth|other|instead|never|not|don['’]t|unless|if)\b/i.test(message)
+      ||stripQuotedData(message)!==message)return null;
+    return {operation};
+  }
   if(operation==='named_status'||operation==='named_review'){
     const title=literalCommitmentTitle(message,args.title);
     if(!title||position!==null)return null;
@@ -57,6 +65,14 @@ export function commitmentInventoryRequest(message:string, args:Record<string,un
     ...Array.from(text.matchAll(/\b(?:number|item|commitment)\s+(one|two|three|four|five|six)\b/g),match=>cardinalPositions[match[1]]),
   ]);
   return matches.size===1&&matches.has(position)?{operation,position}:null;
+}
+
+export function currentCommitmentSelection(value:unknown, now=Date.now()):Selection|null {
+  if(!value||typeof value!=='object')return null;
+  const selected=value as Selection;
+  return [selected.id,selected.confirmationId].every(id=>typeof id==='string'&&id.length>0&&id.length<=200)
+    &&Number.isSafeInteger(selected.updatedAt)&&Number.isSafeInteger(selected.expiresAt)
+    &&selected.expiresAt>now&&selected.expiresAt<=now+draftTime?selected:null;
 }
 
 export function currentCommitmentInventory(value:unknown, now=Date.now()):View|null {
@@ -109,6 +125,7 @@ function originRunGuard(owner:string,run:{id:string;conversationId:string;status
 
 async function readEntry(owner:string,row:Row,operation:'status'|'review',expiresAt:number) {
   const match=readRow(row);
+  const selection={id:row.id,confirmationId:row.confirmation_id,updatedAt:row.updated_at,expiresAt};
   const refs=[match.confirmationId,match.item.commitment.reviewMessageId]
     .filter((id):id is string=>typeof id==='string').map(id=>({kind:'message',id}));
   const readGuard=forgottenContextGuard(owner,refs);
@@ -119,7 +136,7 @@ async function readEntry(owner:string,row:Row,operation:'status'|'review',expire
     const pending=await resolveCommitmentReview(owner,match.item,match.confirmationId,expiresAt);
     if (!pending) return {reply:response('That commitment has no review waiting for approval')};
     const {action}=pending;
-    return {reply:response('Here’s the linked review'),review:pending.ref,guard:pending.guard,provenance:pending.provenance,
+    return {reply:response('Here’s the linked review'),selection,review:pending.ref,guard:pending.guard,provenance:pending.provenance,
       actions:[{id:action.id,revision:action.revision,status:action.status}]};
   }
   const result=await readSavedCommitmentOutcome(owner,row.conversation_id,match);
@@ -130,15 +147,26 @@ async function readEntry(owner:string,row:Row,operation:'status'|'review',expire
   if (reminder) extra.push(`Reminder ${dateStr(reminder.date)} at ${reminder.time}`);
   const provenance=result.provenance;
   return {
-    reply:{...result.reply,summary:titleOf(match.item.title)+'\n'+result.reply.summary+(extra.length?'\n'+extra.join('\n'):'')},
+    selection,reply:{...result.reply,summary:titleOf(match.item.title)+'\n'+result.reply.summary+(extra.length?'\n'+extra.join('\n'):'')},
     guard:joinGuards([commitmentSnapshotGuard(owner,row.conversation_id,result.snapshot),result.proofGuard,originRunGuard(owner,'run' in result?result.run:undefined)]),
     actions:'actions' in result?result.actions:undefined,
     provenance,
   };
 }
 
-export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null, conversationId?:string) {
+const confirmedSlot=(owner:string,slot:Slot)=>db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
+  ${confirmed()} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
+
+export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null, conversationId?:string, selected?:Selection|null) {
   const now=Date.now(), view=currentCommitmentInventory(previous,now);
+  if(request.operation==='selected_status'||request.operation==='selected_review'){
+    const choice=currentCommitmentSelection(selected,now);
+    if(!choice)return {reply:response('Which commitment do you mean?')};
+    const row=await confirmedSlot(owner,choice);
+    const review=request.operation==='selected_review';
+    if(!row||review&&row.updated_at!==choice.updatedAt)return {reply:response('That commitment changed. Can you pick it again?')};
+    return readEntry(owner,row,review?'review':'status',choice.expiresAt);
+  }
   if (request.operation==='named_status'||request.operation==='named_review') {
     if(request.currentChatOnly&&!conversationId)return {reply:response('I couldn’t find that commitment in this chat')};
     const origin=request.currentChatOnly?conversationId??null:null;
@@ -153,8 +181,7 @@ export async function commitmentInventoryForTurn(owner:string, request:Request, 
   if (request.operation==='status'||request.operation==='review') {
     const slot=view?.slots?.[request.position-1];
     if(!view||!slot)return {reply:response('Ask me what commitments are open first')};
-    const row=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
-      ${confirmed()} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
+    const row=await confirmedSlot(owner,slot);
     if(!row)return {reply:response('I can’t find that saved commitment. Ask for a fresh list')};
     return readEntry(owner,row,request.operation,view.expiresAt);
   }
