@@ -1067,6 +1067,12 @@ The adapter reuses primary Calendar reads and the recent Gmail metadata reader. 
 
 The outcome reader can return a verified binding within its private evidence guard. A direct effect requires an approved payload, exact target and verified provider receipt. A completed plan requires every action and its matching receipt, with the same transactional check used by scheduled settlement. The conversation transaction admits that proof and saves the reply, instruction and completion together. Pending results keep their existing recovery paths. A reply or Google Task completion always requires independent observation.
 
+## Student web chat · verified contact result
+
+The signed chat handler routes explicit contact questions before conversational inference. Search the current student's separately authorized Google Contacts using the smallest field mask. The existing adapter warms the index without a name, then checks at most ten contacts. Only one exact match below the cap may pass its sealed selection to the existing confirmation reader. Match generation, current connection, saved name and proposed emails before returning a temporary result. No proof, resource name, OAuth identity, contact notes or additional permissions reach chat. An unavailable source stays unavailable. The chat grant check runs again after the lookup.
+
+Use local signals for immediate invalidation in the current browser. An open task view clears when other tabs signal a change. A Google result clears on page hide, connection change signals, the next submission or one minute, whichever comes first. Local-only day briefs expire in five minutes. A change on another device cannot recall an already displayed answer immediately. No background provider reads are scheduled.
+
 ### Scheduler rotation
 
 The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.
