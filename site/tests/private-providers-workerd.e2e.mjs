@@ -88,6 +88,69 @@ async function openWorker(t,handle,allowCancellation=false){
  return {api,db,update,hook,link,tick,unexpected};
 }
 
+test('compiled invited Your day keeps the timetable, unfinished work and journal steps private across restore',{timeout:35_000},async t=>{
+ const f=await openWorker(t,async()=>undefined);
+ const actor='day-student',peer='day-peer',root='/api/student-workspace/',day=root+'day',access='/api/student-workspace-access';
+ const view=who=>f.api(who,day+'?day=tomorrow&zone=UTC');
+ const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
+ await f.api(actor,day,undefined,404);
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,root+'invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ for(const provider of ['google-calendar','gmail','contacts'])await f.api(actor,root+provider,undefined,404);
+ const icsDate=tomorrow.replaceAll('-','');
+ const ics=['BEGIN:VCALENDAR','VERSION:2.0','METHOD:PUBLISH','BEGIN:VEVENT','UID:class-01','DTSTAMP:20260101T090000Z','SEQUENCE:0',
+  'SUMMARY:Private seminar','DTSTART:'+icsDate+'T093000Z','DTEND:'+icsDate+'T103000Z','END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const imports=root+'calendar-import';
+ const preview=await f.api(actor,imports,{operation:'review',file:'campus.ics',timeZone:'UTC',ics});
+ const confirm={operation:'confirm',token:preview.token,selected:[0]};
+ await f.api(peer,imports,confirm,409);
+ assert.equal((await view(actor)).items.length,0);
+ assert.equal((await f.api(actor,imports,confirm)).count,1);
+ const capture=await f.api(actor,day,{text:'I promised Maya I would return her notes tomorrow at 4pm',timeZone:'UTC'});
+ assert.equal(capture.stage,'pending');
+ const fields={task:'Return the seminar notes',person:'Maya',personState:'named',date:tomorrow,time:'16:00',timeZone:'UTC',followUp:null};
+ const reviewed=await f.api(actor,day,{operation:'review-commitment',fields,version:capture.version});
+ assert.equal(reviewed.stage,'review');
+ const approve={text:'confirm reminder',version:reviewed.version};
+ await f.api(peer,day,approve,409);
+ assert.equal((await view(actor)).commitments.length,0);
+ for(let i=0;i<2;i++)assert.equal((await f.api(actor,day,approve)).stage,'saved');
+ const brief=await view(actor);
+ assert.deepEqual(brief.items.map(item=>item.title),['Private seminar','Return the seminar notes']);
+ assert.equal(brief.commitments.length,1);
+ const item=brief.commitments[0];
+ assert.equal(item.status,'Unfinished');assert.equal(item.fields.person,'Maya');
+ assert.deepEqual((await view(peer)).items,[]);
+ const finish=()=>f.api(actor,day,{operation:'review-commitment-change',id:item.id,version:item.version,action:'complete'});
+ const apply=review=>({...review,operation:'confirm-commitment-change'});
+ const old=await finish();
+ await f.api(peer,day,apply(old),409);
+ const changeAccess=async active=>{
+  const student=(await f.api(owner,access)).participants.find(x=>x.actor===actor);
+  await f.api(owner,access,{actor,active,generation:student.generation});
+ };
+ await changeAccess(false);
+ await f.api(actor,day,undefined,404);
+ await changeAccess(true);
+ await f.api(actor,day,apply(old),409);
+ const current=await finish();
+ for(let i=0;i<2;i++)assert.equal((await f.api(actor,day,apply(current))).saved,true);
+ const done=await view(actor);
+ assert.equal(done.commitments[0].status,'Completed');assert.deepEqual(done.items.map(item=>item.title),['Private seminar']);
+ const journal=root+'journal',growth=journal+'/growth-reminder';
+ await f.api(actor,journal+'/preferences',{enabled:true,overview:false});
+ const note=await f.api(actor,journal,{date:new Date().toISOString().slice(0,10),mood:3,note:'Personal reflection',growthGoal:'More outdoor breaks',nextStep:'Take a short walk'},201);
+ const step=await f.api(actor,growth,{operation:'review',id:note.id,revision:note.revision,title:'Take a short walk',date:tomorrow,time:'12:00',timeZone:'UTC'});
+ await f.api(peer,growth,{operation:'confirm',token:step.token},409);
+ await f.api(actor,growth,{operation:'confirm',token:step.token});
+ const own=await view(actor);
+ assert.equal(own.reminders.filter(r=>r.title==='Take a short walk'&&r.workspaceOnly&&!r.telegram).length,1);
+ assert.doesNotMatch(JSON.stringify(own),/Personal reflection/);
+ assert.doesNotMatch(JSON.stringify(await view(peer)),/Private seminar|Maya|seminar notes|Personal reflection|Take a short walk/);
+});
+
 test('compiled owner invitation requires exact student consent and keeps Telegram unlinked until opted in',{timeout:35_000},async t=>{
  const fixture=await openWorker(t,async()=>undefined);
  const actor='invited-pilot-student',peer='uninvited-pilot-student';

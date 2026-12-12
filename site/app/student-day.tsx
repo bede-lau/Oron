@@ -144,7 +144,10 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   <h2 id="student-day-heading" tabIndex={-1} className="text-lg font-semibold">Your day</h2>
   <div className="flex gap-2">{(['today','tomorrow'] as const).map(d=><Button key={d} type="button" variant={day===d?'default':'outline'} aria-pressed={day===d} onClick={()=>{selectionRef.current=d+'|'+zone;setDay(d);}}>{d==='today'?'Today':'Tomorrow'}</Button>)}</div>
   <label>Brief time zone<input value={zone} onChange={e=>{selectionRef.current=day+'|'+e.target.value;setZone(e.target.value||'');}} maxLength={90}/></label>
-  {brief&&!brief.googleCalendar&&!googleCalendar&&<div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>}
+  {brief&&!brief.googleCalendar&&!googleCalendar&&<div className="space-y-2">
+   <p className="text-sm">Workspace brief loaded <time dateTime={new Date(brief.receivedAt).toISOString()}>{new Date(brief.receivedAt).toLocaleTimeString(undefined,{timeZone:zone,timeStyle:'short'})}</time></p>
+   <div aria-live="polite" className="whitespace-pre-line">{brief.message}</div>
+  </div>}
   {brief&&(brief.googleCalendar||googleCalendar)&&<section aria-label="Daily timeline" className="space-y-2">
    <h3 className="font-medium">Daily timeline</h3>
    <p>{day==='today'?'Today':'Tomorrow'} · {brief.date} · {zone}</p>

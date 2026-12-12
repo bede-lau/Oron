@@ -74,6 +74,33 @@ async function setup(t,{groupPilot=false,deadlineHtml,liveDeadline=false}={}){
  return {api,day,action,review,confirm,capture,change,apply,outbound,db};
 }
 
+test('compiled invited students must opt in to read a public deadline and review their own selection',{timeout:30_000},async t=>{
+ const date=dateIn(52),when=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'));
+ const f=await setup(t,{deadlineHtml:'<main><p>The application deadline is 16:00 GMT on '+when+'.</p></main>'});
+ const student='invited-deadline',peer='other-deadline',read={operation:'read-public-deadlines',url:deadlinePage,consent:true};
+ await f.action(student,read,404);
+ for(const actor of [student,peer]){
+  const invitation=await f.api('fixture-owner','/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  await f.api(actor,'/api/student-workspace/invitation',{operation:'accept',code:invitation.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ await f.action(student,{...read,consent:false},400);
+ assert.deepEqual(f.outbound,[]);
+ const source=await f.action(student,read);
+ const fields={task:'File my application',person:'',personState:'none',date,time:'16:00',timeZone:'UTC',followUp:null};
+ const review={operation:'review-public-deadline',token:source.token,selection:0,fields};
+ await f.action(peer,review,409);
+ const approval=await f.action(student,review);
+ const confirm={operation:'confirm-public-deadline',token:approval.token,approved:true};
+ await f.action(peer,confirm,409);
+ assert.deepEqual((await f.day(student)).commitments,[]);
+ await f.action(student,confirm);await f.action(student,confirm);
+ const saved=(await f.day(student)).commitments;
+ assert.equal(saved.length,1);
+ assert.equal(saved[0].source.quote,source.candidates[0].quote);
+ assert.deepEqual((await f.day(peer)).commitments,[]);
+ assert.deepEqual(f.outbound,['https://discoveruni.gov.uk/robots.txt',deadlinePage]);
+});
+
 test('compiled public deadline uses selected evidence for one private commitment with a separately approved follow-up',{timeout:30_000},async t=>{
  const date=dateIn(52),when=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(date+'T12:00:00Z'));
  const quote='The application deadline is 16:00 GMT on '+when+'.';

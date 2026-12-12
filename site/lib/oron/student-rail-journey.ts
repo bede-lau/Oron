@@ -2,7 +2,7 @@ import railStationIndex from './rail-stations-gb.json' with {type:'json'};
 import {HttpError} from './auth';
 import {exactReminderTime} from './commitment-conversation';
 import {confirmStudyGoal,reviewStudyGoal,studyGoalView,type StudentStudyGoal} from './student-study-goals';
-import {studentGrantCurrent,studentRailJourneyEnabled,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentRailJourneyGrantEnabled,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {get,runtime,seal,unseal,type Data} from './store';
 
 const zone='Europe/London',day=86_400_000,previewMs=10*60_000,goalKind='student-study-goal',removedKind=goalKind+'-removed';
@@ -15,11 +15,11 @@ type Journey={kind:'journey';generation:string|null;from:Station;to:Station;date
 type FollowUp={kind:'follow-up';generation:string|null;id:string;title:string;journey:Journey;date:string;time:string;nextDueAt:number;expires:number;studyToken:string};
 type ReminderReceipt={id:string;title:string;nextDueAt:number};
 type FollowUpResult={kind:'follow-up-saved'|'follow-up-conflict';reminder:ReminderReceipt};
-const aad=(g:StudentGrant,purpose:string)=>JSON.stringify(['student-rail-journey-v1',g.scope,g.generation,purpose]);
+const aad=(g:StudentGrant,purpose:string)=>JSON.stringify(['student-rail-journey-v1',g.scope,g.generation,purpose,...(g.invitation?[g.invitation]:[])]);
 const safeText=(value:string)=>!/[\p{Cc}\p{Cf}]/u.test(value);
 const stationWords=(value:string)=>value.normalize('NFKD').replace(/\p{M}/gu,'').toLocaleLowerCase('en-GB').replace(/['’]/gu,'').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/^london /,'');
 function exact(input:Data,keys:string[]){if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length!==keys.length||Object.keys(input).some(key=>!keys.includes(key)))throw new HttpError(400,'Choose one supported rail journey action.');}
-async function access(g:StudentGrant){if(!studentRailJourneyEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();}
+async function access(g:StudentGrant){if(!studentRailJourneyGrantEnabled(g)||!await studentGrantCurrent(g))throw unavailable();}
 function dateValid(value:unknown):value is string{
  if(typeof value!=='string'||!/^\d{4}-\d\d-\d\d$/.test(value))return false;
  const stamp=Date.parse(value+'T00:00:00Z');return Number.isFinite(stamp)&&new Date(stamp).toISOString().slice(0,10)===value;
@@ -94,7 +94,7 @@ async function reviewFollowUp(g:StudentGrant,input:Data,now:number){
  const saved=await existing(g,prior);
  if(saved)return saved;
  if(await get(g.scope,removedKind,journey.id))throw changed();
- if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Private study reminders are unavailable.');
+ if(!studentStudyGrantEnabled(g))throw new HttpError(404,'Private study reminders are unavailable.');
  const proposal=await reviewStudyGoal(g,{title,nextStep:title,timeZone:zone,tone:'gentle',schedule:{type:'once',date:input.date,time:input.time}},now,undefined,
   {person:null,deadline:{date:journey.date,time:journey.time,timeZone:zone},followUp:{date:input.date,time:input.time,timeZone:zone}},{id:journey.id},true);
  const claim={...prior,studyToken:proposal.token},expires=Math.min(journey.expires,due,now+previewMs);

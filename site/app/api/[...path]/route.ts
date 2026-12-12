@@ -99,11 +99,14 @@ async function journalRoute(request:Request,scope:string,tail:string[],grant?:St
  }
  throw new HttpError(404,'Journal operation not found.');
 }
+type WorkspaceChecks = typeof import('@/lib/oron/student-workspace');
+type CheckInput<K> = K extends `${string}GrantEnabled` ? StudentGrant : string;
 type StudentFeature = {
- [K in keyof typeof import('@/lib/oron/student-workspace')]: K extends `student${string}Enabled`
-  ? typeof import('@/lib/oron/student-workspace')[K] extends (actor: string) => boolean ? K : never
+ [K in keyof WorkspaceChecks]: K extends `student${string}Enabled`
+  ? WorkspaceChecks[K] extends (value: CheckInput<K>) => boolean ? K : never
   : never
-}[keyof typeof import('@/lib/oron/student-workspace')] | 'studentWatchGrantEnabled' | 'studentStudyGrantEnabled' | 'studentTelegramGrantEnabled';
+}[keyof WorkspaceChecks];
+const usesGrant = (key: StudentFeature): key is Extract<StudentFeature, `${string}GrantEnabled`> => key.endsWith('GrantEnabled');
 type StudentJsonOperation = (grant: StudentGrant, input: Awaited<ReturnType<typeof jsonBody>>, signal: AbortSignal) => Promise<unknown>;
 type StudentPostRoute = {
  feature: StudentFeature;
@@ -115,7 +118,7 @@ type StudentPostRoute = {
 };
 const studentPostRoutes: ReadonlyMap<string, StudentPostRoute> = new Map([
  ['student-workspace/rail-journey', {
-  feature: 'studentRailJourneyEnabled',
+  feature: 'studentRailJourneyGrantEnabled',
   unavailable: 'Student rail planning is unavailable.',
   wrongMethod: 'Use the rail journey controls.',
   recheckOnError: true,
@@ -183,7 +186,7 @@ const studentPostRoutes: ReadonlyMap<string, StudentPostRoute> = new Map([
   load: async () => (await import('@/lib/oron/student-web-social-read')).studentWebSocialRead,
  }],
  ['student-workspace/journal/growth-reminder', {
-  feature: 'studentStudyEnabled',
+  feature: 'studentStudyGrantEnabled',
   unavailable: 'Student reminders are unavailable.',
   wrongMethod: 'Choose a private reminder action.',
   load: async () => (await import('@/lib/oron/student-growth-reminder')).studentGrowthReminder,
@@ -194,7 +197,7 @@ async function authorizeStudentRoute(request: Request, feature: StudentFeature, 
  const workspace = await import('@/lib/oron/student-workspace');
  const access = await workspace.studentWorkspace(actor);
  const allowed = (key: StudentFeature) =>
-  key === 'studentWatchGrantEnabled' || key === 'studentStudyGrantEnabled' || key === 'studentTelegramGrantEnabled'
+  usesGrant(key)
    ? access.mode === 'student' && workspace[key](access.grant)
    : workspace[key](actor);
  const enabled = () => allowed(feature) && (!additionalFeature || allowed(additionalFeature));
@@ -667,7 +670,7 @@ async function handle(request:Request){
    return json(outcome);
   }
   if(path.join('/')==='student-workspace/calendar-import'){
-   const { grant, enabled, current, unavailable } = await authorizeStudentRoute(request, 'studentStudyEnabled', 'Student calendar unavailable.');
+   const { grant, enabled, current, unavailable } = await authorizeStudentRoute(request, 'studentStudyGrantEnabled', 'Student calendar unavailable.');
    if(method!=='POST')throw new HttpError(405,'Use the calendar import controls.');
    const {reviewCalendarFile,resolveCalendarFile,reviewForgetCalendar,resolveForgetCalendar}=await import('@/lib/oron/student-calendar-import');
    const input=await jsonBody(request);
@@ -700,53 +703,50 @@ async function handle(request:Request){
    return json(await studentWebChat(access.grant,method==='POST'?await jsonBody(request):undefined,request.signal));
   }
   if(path.join('/')==='student-workspace/day'){
-   const user=await authenticatedRequest(request);
-   const {studentWorkspace,studentGrantCurrent,studentStudyEnabled}=await import('@/lib/oron/student-workspace');
-   const access=await studentWorkspace(user.userId);
-   if(access.mode!=='student'||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student day unavailable.');
+   const {grant,current,enabled,unavailable}=await authorizeStudentRoute(request,'studentStudyGrantEnabled','Student day unavailable.');
    const {studentDayBrief,studentDayTurn,studentChatHelp}=await import('@/lib/oron/student-reminder-brief');
    let data;
    if(method==='GET'){
     const query=new URL(request.url).searchParams,day=query.get('day')??'today';
     if(day!=='today'&&day!=='tomorrow')throw new HttpError(400,'Choose today or tomorrow.');
-    data=await studentDayBrief(access.grant,day,query.get('zone')??undefined);
+    data=await studentDayBrief(grant,day,query.get('zone')??undefined);
    }else if(method==='POST'){
     const input=await jsonBody(request);
     if(input?.operation==='load-voice-commitment'){
      if(Object.keys(input).length!==1)throw new HttpError(400,'Retrieve the current voice commitment without any extra fields.');
-     data=await (await import('@/lib/oron/student-voice-reminder')).loadStudentVoiceCommitment(access.grant);
+     data=await (await import('@/lib/oron/student-voice-reminder')).loadStudentVoiceCommitment(grant);
     }else if(input?.operation==='gmail-brief'){
      if(Object.keys(input).length!==1)throw new HttpError(400,'Check your recent Inbox headers without any extra fields.');
-     data=await (await import('@/lib/oron/student-gmail')).studentGmailDayBrief(access.grant);
+     data=await (await import('@/lib/oron/student-gmail')).studentGmailDayBrief(grant);
     }else if(input?.operation==='calendar-brief'){
      const {studentCalendarDayBrief}=await import('@/lib/oron/student-calendar-day-brief');
-     data=await studentCalendarDayBrief(access.grant,input);
+     data=await studentCalendarDayBrief(grant,input);
     }else if(input?.operation==='review-commitment-change'||input?.operation==='confirm-commitment-change'){
      const lifecycle=await import('@/lib/oron/student-commitment-lifecycle');
-     data=input.operation==='review-commitment-change'?await lifecycle.reviewCommitmentChange(access.grant,input):await lifecycle.confirmCommitmentChange(access.grant,input);
+     data=input.operation==='review-commitment-change'?await lifecycle.reviewCommitmentChange(grant,input):await lifecycle.confirmCommitmentChange(grant,input);
     }else if(['read-public-deadlines','review-public-deadline','confirm-public-deadline','discard-public-deadline'].includes(input?.operation)){
-     data=await (await import('@/lib/oron/student-public-deadline')).studentPublicDeadlineAction(access.grant,input);
+     data=await (await import('@/lib/oron/student-public-deadline')).studentPublicDeadlineAction(grant,input);
     }else if(input?.operation==='review-commitment'){
      if(!input.fields || typeof input.fields!=='object'||Array.isArray(input.fields))throw new HttpError(400,'Review the current commitment fields.');
-     data=await studentDayTurn(access.grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});
+     data=await studentDayTurn(grant,'review commitment',{version:typeof input.version==='string'?input.version:undefined,commitmentFields:input.fields});
     }else if(input?.operation==='review-reminder-as-commitment'){
      if(Object.keys(input).length!==2||typeof input.version!=='string'||!input.version||input.version.length>100)throw new HttpError(400,'Choose the current reminder review.');
-     data=await studentDayTurn(access.grant,'review reminder as commitment',{version:input.version,reviewReminderAsCommitment:true});
+     data=await studentDayTurn(grant,'review reminder as commitment',{version:input.version,reviewReminderAsCommitment:true});
     }else if(input?.operation==='review-pasted-commitment'){
      const allowed=['operation','text','timeZone','version'];
      if(Object.keys(input).length!==allowed.length||Object.keys(input).some(key=>!allowed.includes(key)))throw new HttpError(400,'Submit only the note, time zone and current draft version.');
      if(typeof input.text!=='string'||!input.text.trim()||input.text.length>600)throw new HttpError(400,'Enter a note of up to 600 characters.');
      if(typeof input.timeZone!=='string'||input.timeZone.length>90)throw new HttpError(400,'Choose a valid deadline time zone.');
      if(input.version!==null)throw new HttpError(409,'Start a pasted commitment from an empty reminder review.');
-     data=await studentDayTurn(access.grant,input.text,{version:null,timeZone:input.timeZone,pastedCommitment:true});
+     data=await studentDayTurn(grant,input.text,{version:null,timeZone:input.timeZone,pastedCommitment:true});
     }else if(input?.operation==='dismiss'){
      const {changeStudyGoal}=await import('@/lib/oron/student-study-goals');
-     data=await changeStudyGoal(access.grant,{operation:'dismiss',id:input.id,version:input.version});
+     data=await changeStudyGoal(grant,{operation:'dismiss',id:input.id,version:input.version});
     }else if(typeof input?.text==='string'){
-     data=await studentDayTurn(access.grant,input.text,{version:typeof input.version==='string'?input.version:undefined,timeZone:typeof input.timeZone==='string'?input.timeZone:undefined,notifyTelegram:input.notifyTelegram===true,target:typeof input.target?.id==='string'&&typeof input.target?.version==='string'?{id:input.target.id,version:input.target.version}:undefined})??{message:studentChatHelp};
+     data=await studentDayTurn(grant,input.text,{version:typeof input.version==='string'?input.version:undefined,timeZone:typeof input.timeZone==='string'?input.timeZone:undefined,notifyTelegram:input.notifyTelegram===true,target:typeof input.target?.id==='string'&&typeof input.target?.version==='string'?{id:input.target.id,version:input.target.version}:undefined})??{message:studentChatHelp};
     }else throw new HttpError(400,'Enter a reminder or choose a brief.');
    }else throw new HttpError(405,'Use your private day controls.');
-   if(!await studentGrantCurrent(access.grant)||!studentStudyEnabled(user.userId))throw new HttpError(404,'Student day unavailable.');
+   if(!await current()||!enabled())throw unavailable();
    return json(data);
   }
   if(path.join('/')==='student-workspace/notification-preferences'){
