@@ -1355,6 +1355,14 @@ Keep local rail planning restricted to the existing rail participant list. Let a
 
 Keep the calculation and explanation separate. Use the saved target, month, currency and selected category. Distinguish a recorded overage from one caused by estimates or a set-aside. Hide the explanation while a review is pending. Changing the draft cannot silently change the saved comparison. No model receives transaction labels or amounts. No additional account access, automation, financial action or storage.
 
+## Batch exact chronological neighbors after parent validation
+
+A read per hit repeated database trips within each ranked group. A join at initial selection would lose the later parent recheck. Instead, bind up to eight requested positions and use the existing directional tuple order for each one. Apply scope after selecting that one row, since filtering first can expose farther context. A common read-only split handles oversize independent projections without changing their SQL policies. Each successful subread has its own snapshot. Existing history revision checks still govern final use and persistence.
+
+### 12 December · Shell style ownership
+
+Remove the earlier rail, banner and typing indicator styles after checking the current class producers and compiled client. Keeping generic classes such as `.account` and `.banner` would style unrelated future elements. Retain shared navigation rules and prune only the retired members of selector lists. The remaining `.chat-context button` preserves the specificity contributed by `.banner button` in the transition list.
+
 ## Resume the commitment just shown
 
 After a status reply, asking to open its draft previously required repeating a title or list number. Extend the read-only owner inventory tool with two references to the most recent selection. Reusing the last list position would confuse a named result with an earlier numbered entry. Instead, the assistant message stores the exact confirmation and commitment IDs, record revision and a fixed expiry. The selector receives a boolean. A review still resolves through the existing approval contract.

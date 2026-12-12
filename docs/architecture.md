@@ -989,6 +989,16 @@ Private day planning uses the study grant. The calendar importer, growth reminde
 
 The presentation module reads the existing StudentBudgetComparison only. The existing ledger comparison owns month, normalized category, expense basis and currency filtering. No entry labels, transaction IDs or balances reach the explanation function. Add future explanations at this boundary without extending provider adapters, ledger persistence or scheduler actions.
 
+## Ranked recall with positional neighbor reads
+
+The conversation store rechecks ranked parent conversations in groups of eight. Only live parents and explicit user or assistant roles produce neighbor requests. Each request carries its original group position, conversation ID, message time and ID, and expected counterpart. An indexed scalar seek selects the nearest message in the required direction for that owner and conversation. Its role, private status, attachment history and source scope are checked in the same read. Missing positions stay empty.
+
+The shared splitRead helper handles the database result size error for independent, read-only message, source and memory projections. Query construction, evidence admission, authority and freshness stay with each caller. No query results are cached between requests.
+
+### 12 December · Shell style ownership
+
+ExactSidebar owns the rail and account controls. ExactThinking renders agent activity. The app shell positions the notification stack and each Alert owns its actions. New variants can use those components and their scoped styles. Shared navigation, button and SVG rules also serve other surfaces.
+
 ## Owner commitment selection across turns
 
 The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.

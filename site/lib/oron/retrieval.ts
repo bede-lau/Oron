@@ -1,3 +1,4 @@
+import { splitRead } from "./split-read";
 import { isSourceEligible } from "./knowledge";
 import { db, listSourceMetadata, type RecordItem } from "./store";
 
@@ -20,24 +21,13 @@ function sameSourceGeneration(
 }
 
 async function readLegacySourceRows(owner: string, ids: string[]): Promise<SourceRow[]> {
-  try {
+  return splitRead(ids, async ids => {
     const result = await db().prepare(`WITH requested_legacy_sources AS (SELECT value AS id FROM json_each(?))
       SELECT s.id,s.data,s.created_at,s.updated_at
       FROM requested_legacy_sources r CROSS JOIN records s ON s.id=r.id AND s.owner=? AND s.kind='source'`)
       .bind(JSON.stringify(ids), owner).all<SourceRow>();
     return result.results || [];
-  } catch (error) {
-    if (
-      ids.length < 2 ||
-      !(error instanceof Error) ||
-      !error.message.includes("D1 query result exceeded the maximum response size limit")
-    ) throw error;
-    const middle = Math.floor(ids.length / 2);
-    return [
-      ...await readLegacySourceRows(owner, ids.slice(0, middle)),
-      ...await readLegacySourceRows(owner, ids.slice(middle)),
-    ];
-  }
+  });
 }
 
 /** Loads source state and provenance without transferring aggregate bodies. */
