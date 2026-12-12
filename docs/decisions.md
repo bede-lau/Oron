@@ -1402,3 +1402,7 @@ Two candidate claims after an answer could require inspecting every older failur
 ### 12 December · 2. Keep a single effective value for shared root styles
 
 Remove a superseded declaration only when a later unconditional declaration covers every original selector branch at the same importance and layer. This includes two sidebar widths inside media queries. Keep the automatic dark active accent under `:root:not([data-theme="light"])`, whose specificity can beat a later plain `:root`. Explicit light and dark themes alone miss this difference. The tradeoff is a dependency on the existing base and editorial import order in globals.css.
+
+### 12 December · 3. Exercise file bodies through the browser transport
+
+WebKit's intercepted multipart requests could produce empty files. The calendar and deadline checks now receive the original request on a per-student loopback server. Reconstructing a fake file from the expected bytes would mask an empty upload. These tests pay for a short-lived local server, shut it down after the case and retain the existing review, cancellation and retry assertions. The recap test uses a per-page clipboard sink to exercise deferred content without OS permissions. A focused CI group runs these checks with the existing headless WebKit installation.

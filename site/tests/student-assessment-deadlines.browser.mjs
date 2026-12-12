@@ -1,16 +1,14 @@
+import {openCapturePage} from './student-capture-page.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {readFile} from 'node:fs/promises';
 import {ZipReader,ZipWriter,Uint8ArrayReader,Uint8ArrayWriter,TextReader} from '@zip.js/zip.js/index-native.js';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {calendarCaptureFixture} from './student-calendar-capture-fixture.ts';
 
-const require=createRequire(import.meta.url);let playwright;
-try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
-const endpoint='/api/student-workspace/calendar-capture',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const original=new Uint8Array(await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url)));
 async function deadlineWorkbook(){
  const reader=new ZipReader(new Uint8ArrayReader(original),{useWebWorkers:false}),writer=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
@@ -29,26 +27,18 @@ test('two signed students review and atomically save private workbook reminders,
   load(id){if(id==='\0deadline-browser')return "import React from 'react';import {createRoot} from 'react-dom/client';import Capture from '/app/student-calendar-capture.tsx';createRoot(document.querySelector('main')).render(React.createElement(Capture));";}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
- async function open(actor){
-  const context=await browser.newContext(),page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
-  await page.route('https://fixture.example.test/',async r=>{assert.equal((await f.landing(actor)).props.calendarCapture,true);await r.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+entry+'"></script></body>'});});
-  await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
-  await page.route('**'+endpoint,async r=>{
-   let holdsInspection=false;
-   const req=r.request(),headers=req.headers(),body=headers['content-type']?.startsWith('multipart/form-data')?await new Response(req.postDataBuffer(),{headers}).formData():req.postDataJSON();
-   const operation=body instanceof FormData?body.get('consent'):body.operation,res=await f.post(actor,body),response=await res.text();calls.push({actor,operation,body:body instanceof FormData?null:body,response,status:res.status});
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
+ function open(actor){
+  return openCapturePage(t,{browser,actor,fixture:f,errors,entry,script,timeout:7000,handle:async (body,settled)=>{
+   const operation=body instanceof FormData?body.get('consent'):body.operation,res=await f.post(actor,body),response=await res.clone().text();calls.push({actor,operation,body:body instanceof FormData?null:body,response,status:res.status});
    if(holdNextInspection&&actor==='student-a'&&operation==='inspect-deadlines'){
-    holdNextInspection=false;holdsInspection=true;let release;const releasePromise=new Promise(resolve=>{release=resolve;});heldInspection={release,settled:null};
-    heldInspection.settled=new Promise(resolve=>{heldInspection.finish=resolve;});await releasePromise;
+    holdNextInspection=false;let release;const releasePromise=new Promise(resolve=>{release=resolve;});heldInspection={release,settled};await releasePromise;
    }
    if(dropNextAck&&actor==='student-a'&&operation==='confirmDeadlines'){
-    dropNextAck=false;assert.equal(res.status,200);await r.abort('failed').catch(()=>{});return;
+    dropNextAck=false;assert.equal(res.status,200);return null;
    }
-   await r.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:response}).catch(()=>{});
-   if(holdsInspection)heldInspection?.finish?.();
-  });
-  await page.goto('https://fixture.example.test/');return page;
+   return res;
+  }});
  }
  const [a,b]=await Promise.all([open('student-a'),open('student-b')]),bytes=await deadlineWorkbook();
  const file=p=>p.getByLabel('Event attachment'),start=p=>p.getByRole('button',{name:'Make private assessment reminders'}),panel=p=>p.getByRole('region',{name:'Assessment deadline reminders'}),rows=p=>p.getByRole('region',{name:'Assessment deadline workbook rows'});

@@ -1,16 +1,13 @@
+import {openCapturePage} from './student-capture-page.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {readFile} from 'node:fs/promises';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import ICAL from 'ical.js';
 import {calendarCaptureFixture} from './student-calendar-capture-fixture.ts';
 
-const require=createRequire(import.meta.url);
-let playwright;
-try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 test('two students explicitly inspect workbook rows, retry the selected event, correct its details and export independent calendar files',{timeout:60_000},async t=>{
  const f=calendarCaptureFixture();t.after(f.close);
  const entry='/workbook-browser.js';
@@ -19,25 +16,19 @@ test('two students explicitly inspect workbook rows, retry the selected event, c
   import Capture from '/app/student-calendar-capture.tsx';createRoot(document.querySelector('main')).render(React.createElement(Capture));`;}
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(result)?result[0]:result).output.find(x=>x.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
  const errors=[],calls=[];let hold,dropSelection=false;
- async function open(actor){
-  const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
-  await page.route('https://fixture.example.test/',async r=>{assert.equal((await f.landing(actor)).props.calendarCapture,true);await r.fulfill({contentType:'text/html',body:'<!doctype html><main></main><script type="module" src="'+entry+'"></script>'});});
-  await page.route('**'+entry,r=>r.fulfill({contentType:'application/javascript',body:script}));
-  await page.route('**/api/student-workspace/calendar-capture',async r=>{
-   const req=r.request(),headers=req.headers();
-   const body=headers['content-type']?.startsWith('multipart/form-data')?await new Response(req.postDataBuffer(),{headers}).formData():req.postDataJSON();
+ function open(actor){
+  return openCapturePage(t,{browser,actor,fixture:f,errors,entry,script,handle:async body=>{
    const operation=body instanceof FormData?body.get('consent'):body.operation;
-   const res=await f.post(actor,body),response=await res.text();
+   const res=await f.post(actor,body),response=await res.clone().text();
    calls.push({actor,operation,token:body instanceof FormData?null:body.token,response,res});
    if(hold&&actor==='student-a'&&operation==='inspect-workbook'){
     const oldResponse=hold;hold=null;oldResponse.ready();await oldResponse.release;
    }
-   if(dropSelection&&actor==='student-a'&&operation==='selectRow'&&res.ok){dropSelection=false;await r.abort('failed');return;}
-   await r.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:response});
-  });
-  await page.goto('https://fixture.example.test/');return page;
+   if(dropSelection&&actor==='student-a'&&operation==='selectRow'&&res.ok){dropSelection=false;return null;}
+   return res;
+  }});
  }
  const bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
  const type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

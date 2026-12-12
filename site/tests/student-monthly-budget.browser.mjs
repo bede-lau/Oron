@@ -2,13 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {env} from 'cloudflare:workers';
 import {studentFixture} from './student-workspace-fixture.ts';
-
-const require=createRequire(import.meta.url);let playwright;
-try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 test('two students review private selected-month targets without mixing manual estimates, stale reviews, or peers',async t=>{
  const f=studentFixture();t.after(f.close);Object.assign(env,{STUDENT_LEDGER_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
@@ -19,7 +15,7 @@ test('two students review private selected-month targets without mixing manual e
  await add('student-b',{date:'2027-07-12',amount:'90.00',currency:'GBP',kind:'expense',basis:'recorded',category:'Food'});
  const out=await build({root:process.cwd(),configFile:false,logLevel:'error',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{name:entry,resolveId(id){if(id===entry)return '\0'+entry;},load(id){if(id==='\0'+entry)return "import React from 'react';import {createRoot} from 'react-dom/client';import Ledger from '/app/oron-spending-ledger.tsx';createRoot(document.querySelector('main')).render(React.createElement(Ledger,{endpoint:'/api/student-workspace/spending-ledger'}));";}}],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const chunks=new Map((Array.isArray(out)?out[0]:out).output.filter(row=>row.type==='chunk').map(row=>[row.fileName,row.code]));const main=(Array.isArray(out)?out[0]:out).output.find(row=>row.isEntry);const scriptId='/'+main.fileName;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());const errors=[],calls=[];let failPeerLoad=true,loseConfirm=true,failStatus=true;
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());const errors=[],calls=[];let failPeerLoad=true,loseConfirm=true,failStatus=true;
  async function open(actor){
   const context=await browser.newContext({timezoneId:'Europe/London'}),page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/*',async route=>{
@@ -68,7 +64,8 @@ test('two students review private selected-month targets without mixing manual e
  // A second tab changes the exact target; the first tab's review is refused and refreshes instead of showing stale data.
  const {page:other}=await open('student-a');await choose(other);const otherPanel=other.getByRole('region',{name:'Private monthly budget target'});await otherPanel.getByRole('button',{name:'Edit target'}).click();await otherPanel.getByLabel('Monthly target').fill('120');await otherPanel.getByRole('button',{name:'Review private target'}).click();await otherPanel.getByRole('button',{name:'Save private target'}).click();await otherPanel.getByText('Private budget target saved.').waitFor();
  await panel.getByRole('button',{name:'Edit target'}).click();await panel.getByLabel('Monthly target').fill('110');await panel.getByRole('button',{name:'Review private target'}).click();await panel.getByRole('alert').getByText(/budget changed|Refresh this month/i).waitFor();assert.equal(await panel.getByRole('region',{name:'Review private budget target'}).count(),0,'stale target reviews must not remain confirmable');
- await panel.getByText(/Food · 120\.00 GBP/).waitFor();
+ await panel.getByText('Saved target · 2027-07 · Food · 120.00 GBP',{exact:true}).waitFor();
+ await panel.getByRole('region',{name:'Saved private budget targets'}).getByText(/Food · 120\.00 GBP/).waitFor();
  await panel.getByLabel('Expense category').selectOption('');
  assert.equal(await panel.getByLabel('Monthly target').inputValue(),'');
  await panel.getByLabel('Expense category').selectOption('Food');
