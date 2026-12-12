@@ -609,7 +609,7 @@ test('search applies the same private flag rule to anchors and their immediate n
   const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
   const flags = [undefined, null, false, 0, '', true, 'false', '0', -1, 1.5, [], {}];
   const valid = { conversationId: chat.id, sourceIds: ['selected'], unscopedContext: false };
-  const expected = [];
+  const expected: string[] = [];
   for (const [i, privateCalculation] of flags.entries()) {
     for (const [j, role] of ['user', 'assistant'].entries()) {
       const at = 2 * i + j + 1;
