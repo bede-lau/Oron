@@ -1298,6 +1298,18 @@ A native disclosure starts closed and resets on a different saved target. The co
 
 Check exact equality, scope filters, mixed currency scales and category privacy using Node. Verify the disclosure against the mounted component with a single read, draft edits, category changes and a missing target in hosted WebKit.
 
+## Ranked history and result size checks
+
+| Boundary | Required behavior | Verification |
+| --- | --- | --- |
+| From ranking to neighbor lookup | Preserve ranking, recheck each parent, pair by original slot even across missing neighbors or split reads. | Tied timestamps in 25 conversations, both directions, partial source admission, deletion and a scope change immediately before lookup. |
+| Bounded projections | Handle a D1 result-size failure by halving independent sets of keys. Keep their order and stop on a single failed key or any other error. | Conversation read counts, forced splits, unrelated storage failure, memory evidence, conflicts and legacy source hydration. |
+| Recall through chat | Return the same private history context, model requests and stored projection for equivalent fixtures. | Signed local Worker comparisons, simulated inference and actual local D1 queries. |
+
+### 12 December · Shell style ownership
+
+Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.
+
 ## Verify short commitment follow-ups
 
 The signed web fixture in calendar-evidence-preflight.test.ts covers status by name, position and local commitment, a status refresh followed by a review, a conflicting title or number, negation, expired and interrupted context, another chat, removed confirmation and changed commitment. A valid review must return the original action ID. A refresh keeps the original expiry. A separate signed approval can complete the action and a later status refresh must show the result without offering a second approval. The selector sees availability flags, without the private selection record.

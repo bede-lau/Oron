@@ -546,8 +546,8 @@ test('strict adjacent recall observes revocation before reading the exact neighb
     insert.run(id, owner, 'message', JSON.stringify({ conversationId: conversation, role, content, sourceIds: ['selected'] }), when, when);
   }
   let checked = false;
-  hooks.beforeFirst = async sql => {
-    if (!sql.includes('AND (m.created_at,m.id)<(?,?)')) return;
+  hooks.beforeAll = async sql => {
+    if (!sql.includes('requested_neighbors')) return;
     sqlite.prepare("UPDATE records SET data=json_set(data,'$.sourceIds',json('[\"different\"]')) WHERE id='immediate'").run();
     checked = true;
   };
@@ -626,4 +626,44 @@ test('search applies the same private flag rule to anchors and their immediate n
     assert.deepEqual(matches.map(hit => hit.message.id), expected);
     assert.deepEqual(matches.map(hit => hit.adjacent?.message.id), expected.map((_, i) => expected[i ^ 1]));
   }
+});
+
+test('ranked recall batches exact neighbors after the parent recheck, preserving gaps and directions', async t => {
+  const { sqlite, chats, hooks } = fixture(t);
+  const owner = 'batch-owner';
+  await chats.ensureLegacy(owner);
+  const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  const expected = new Map<string,string | undefined>();
+  for (let i=0; i<25; i++) {
+    const chat = 'chat-'+i, anchor = chat+'-b', before = i%2 === 0;
+    insert.run(chat,owner,'conversation','{}',1,1);
+    const neighbor = chat+(before?'-a':'-c');
+    for (const [id, role, content] of [
+      [anchor,before?'assistant':'user','Saffron marker'],
+      [neighbor,before?'user':'assistant','immediate'],
+      [chat+(before?'-0':'-d'),before?'user':'assistant','too far'],
+    ]) {
+      const sourceIds = [id===neighbor && i%4===0 ? 'outside' : 'chosen'];
+      insert.run(id,owner,'message',JSON.stringify({conversationId:chat,role,content,sourceIds}),i+1,i+1);
+    }
+    expected.set(anchor,i%4===0?undefined:neighbor);
+  }
+  let reads=0;
+  hooks.beforeAll=hooks.beforeFirst=async()=>{reads++};
+  const options={selectedSourceIds:['chosen'],limit:25,adjacent:true};
+  const {matches}=await chats.search(owner,'Saffron marker',options);
+  assert.deepEqual(matches.map(x=>[x.message.id,x.adjacent?.message.id]),[...expected].reverse());
+  // Legacy status, candidate selection, then one parent and one neighbor read per eight hits.
+  assert.equal(reads,2+2*Math.ceil(matches.length/8));
+  let split=0;
+  hooks.beforeAll=async(sql,values)=>{
+    if (sql.includes('requested_neighbors') && values.length>12) {
+      split++;
+      throw Error('D1 query result exceeded the maximum response size limit');
+    }
+  };
+  assert.deepEqual((await chats.search(owner,'Saffron marker',options)).matches,matches);
+  assert.ok(split>0);
+  hooks.beforeAll=async sql=>{if(sql.includes('requested_neighbors'))throw Error('storage offline')};
+  await assert.rejects(chats.search(owner,'Saffron marker',options),/storage offline/);
 });
