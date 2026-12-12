@@ -357,3 +357,135 @@ test('a Telegram send in flight during lease takeover is never repeated and beco
  release();const stale=await first;assert.equal(stale.status,'busy');assert.equal(sends,1);
  const receipt=JSON.parse((await keyGet('proactive-email:owner:legacy:event:send-race'))!);assert.equal(receipt.status,'uncertain');
 });
+
+// Keep time under the caller's control while allowing normal production Date.now() to advance.
+for(const phase of ['token','read','classify','first-send'] as const){
+ for(const change of ['lease','disconnect','account'] as const){
+  test('email authority is checked after '+phase+' on '+change,async t=>{
+   const prefs={googleAccessToken:'fixture',googleConnectionId:'start',telegramChatId:'42',telegramUserId:'42'};
+   const {save}=fixture(t,prefs);await save();
+   const original=Date.now;let clock=original();Date.now=()=>clock;t.after(()=>{Date.now=original;});
+   let changed=false;
+   const invalidate=async(at:typeof phase)=>{
+    if(phase!==at||changed)return;
+    changed=true;
+    if(change==='lease')clock+=300_000;
+    else await saveSettings('owner',{...prefs,...(change==='disconnect'?{googleAccessToken:null}:{googleConnectionId:'next'})});
+   };
+   const calls:string[]=[];
+   const options=deps({
+    getToken:async()=>{await invalidate('token');return 'fixture';},
+    createClient:()=>({
+     getGmailProfile:async()=>{calls.push('profile');return {emailAddress:'owner@example.test',historyId:'100'};},
+     listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['a','b','c']}),
+     readGmailMessages:async(ids:string[])=>{calls.push('read');await invalidate('read');return ids.map(message);},
+    }),
+    classify:async docs=>{calls.push('classify');await invalidate('classify');return docs.map(()=>({kind:'urgent' as const,confidence:1}));},
+    send:async()=>{calls.push('send');await invalidate('first-send');},
+   });
+   const result=await checkProactiveEmail('owner',{...options,now:Date.now});
+   assert.ok(changed);
+   if(phase==='token')assert.deepEqual(calls,[]);
+   if(phase==='read')assert.equal(calls.includes('classify'),false);
+   assert.equal(calls.filter(c=>c==='send').length,phase==='first-send'?1:0);
+   assert.notEqual(result.status,'ready');
+   if(phase==='classify')assert.equal(await keyGet('proactive-email:owner:start:event:a'),null);
+   if(phase==='first-send'){
+    const next=await checkProactiveEmail('owner',deps({now:()=>clock+1,send:async()=>{calls.push('retry');}}));
+    assert.equal(calls.filter(c=>c==='retry').length,change==='lease'?2:0);
+    if(change==='lease')assert.equal(next.status,'uncertain');
+   }
+  });
+ }
+}
+
+test('email production clock expires while a classifier is running even without a second poll',async t=>{
+ const {save}=fixture(t);await save();
+ const original=Date.now;let clock=original();Date.now=()=>clock;t.after(()=>{Date.now=original;});
+ let sends=0;
+ const options=deps({createClient:()=>({...deps().createClient('fixture'),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['slow']})}),
+  classify:async()=>{clock+=300_001;return [{kind:'urgent',confidence:1}];},send:async()=>{sends++;}});
+ const {now:ignored,...production}=options;void ignored;
+ const result=await checkProactiveEmail('owner',production);
+ assert.equal(sends,0);
+ assert.equal(await keyGet('proactive-email:owner:legacy:event:slow'),null);
+ assert.equal(result.status,'busy');
+});
+
+for(const change of [{telegramChatId:'99',telegramUserId:'99'},{telegramUserId:null},{telegramLinkRevision:'new'},{telegramToken:'changed'}, {timeZone:'Europe/Paris'}]){
+ test('private email alert rechecks '+Object.keys(change)[0]+' between sends',async t=>{
+  const prefs={googleAccessToken:'fixture',telegramChatId:'42',telegramUserId:'42',telegramLinkRevision:'old'};
+  const {save}=fixture(t,prefs);await save();
+  const sent:string[]=[];
+  await checkProactiveEmail('owner',deps({
+   createClient:()=>({...deps().createClient('fixture'),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['a','b','c']})}),
+   send:async(_,chat)=>{sent.push(chat);await saveSettings('owner',{...prefs,...change});},
+  }));
+  const expected='timeZone' in change?3:1;
+  assert.deepEqual(sent,Array(expected).fill('42'));
+  const first=JSON.parse((await keyGet('proactive-email:owner:legacy:event:a'))!);
+  assert.equal(first.status,expected===3?'sent':'uncertain');
+  if(expected!==3)assert.match(first.error,/accepted.*link changed/i);
+  assert.equal(JSON.parse((await keyGet('proactive-email:owner:legacy:event:b'))!).status,expected===3?'sent':'ready');
+ });
+}
+
+test('migrated email queue respects exact scope, expiry cutoffs and status across ties',async t=>{
+ const {sqlite,save}=fixture(t,{googleAccessToken:'fixture',googleConnectionId:'☀:event:sample',telegramChatId:'42',telegramUserId:'42'});
+ const prefix='proactive-email:owner:☀:event:sample:event:';
+ const {readFileSync,readdirSync}=await import('node:fs');
+ const dir=new URL('../drizzle/',import.meta.url);
+ sqlite.exec('DROP TABLE records; DROP TABLE keys');
+ for(const f of readdirSync(dir).filter(f=>f.endsWith('.sql')&&f<'0014').sort())sqlite.exec(readFileSync(new URL(f,dir),'utf8'));
+ const now=deps().now(),day=86400000;
+ const put=sqlite.prepare('INSERT INTO keys VALUES(?,?,?)');
+ put.run('plain-key','not json',now);
+ put.run('proactive-email:elsewhere:legacy:event:bad','{',0);
+ const rows=new Map<string,{status:string;attempts:number;age:number}>();
+ for(const scope of [prefix,prefix.replace('sample','sibling'),prefix.replace(':owner:',':other:')]){
+  for(const [status,attempts] of [['sent',1],['ignored',0],['failed',3],['uncertain',1]] as const){
+   for(const limit of [30,90])for(const delta of [-1,0,1]){
+    const age=limit*day+delta,id=status+'-'+age,key=scope+id;
+    rows.set(key,{status,attempts,age});put.run(key,JSON.stringify({messageId:id,status,attempts}),now-age);
+   }
+  }
+  for(const [id,status] of [['b','failed'],['a','ready'],['c','sending']] as const){
+   put.run(scope+id,JSON.stringify({messageId:id,status,attempts:1,subject:id}),now);
+  }
+ }
+ sqlite.exec(readFileSync(new URL('0014_mail_event_queue.sql',dir),'utf8'));
+ await save();
+ const plans:string[]=[];
+ const database=environment.DB as {prepare:(sql:string)=>Statement};
+ const prepare=database.prepare;
+ database.prepare=(sql:string)=>{
+  const statement=prepare(sql);
+  return {...statement,bind:(...args:SQLInputValue[])=>{
+   if(sql.includes('proactive-email:*:event:*')){
+    plans.push(...sqlite.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(r=>String(r.detail)));
+   }
+   return statement.bind(...args);
+  }};
+ };
+ const sent:string[]=[];
+ await checkProactiveEmail('owner',deps({send:async(_owner,_chat,text)=>{sent.push(text);}}));
+ assert.equal(sent.length,2);
+ assert.match(sent[0],/“a”/);assert.match(sent[1],/“b”/);
+ assert.equal(JSON.parse((await keyGet(prefix+'c'))!).status,'uncertain');
+ for(const [key,{status,age}] of rows){
+  const expires=status==='failed'?90*day:status==='uncertain'?Infinity:30*day;
+  assert.equal(await keyGet(key)===null,key.startsWith(prefix)&&age>expires,key);
+ }
+ assert.equal(plans.filter(p=>p.includes('keys_mail_event_queue')).length,3,plans.join('\n'));
+ assert.ok(!plans.some(p=>p.startsWith('SCAN keys')));
+});
+
+test('switching accounts during the first alert leaves the next unattempted row ready',async t=>{
+ const {save}=fixture(t);await save();
+ await checkProactiveEmail('owner',deps({
+  createClient:()=>({...deps().createClient('fixture'),listGmailHistory:async()=>({historyId:'101',nextPageToken:null,messageIds:['a','b']})}),
+  send:async()=>saveSettings('owner',{googleAccessToken:'other',googleConnectionId:'other',telegramUserId:'42',telegramChatId:'42'}),
+ }));
+ const row=JSON.parse((await keyGet('proactive-email:owner:legacy:event:b'))!);
+ assert.equal(row.status,'ready');assert.equal(row.attempts,0);
+});

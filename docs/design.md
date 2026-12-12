@@ -1241,6 +1241,24 @@ The direct local checks exercise the shared chat entry point with simulated mode
 
 The existing ledger cap, review lifetimes, source version checks and bounded scheduler remain in force. No storage migration is needed. The tests do not establish real account or device consent.
 
+## Gmail research receipt metadata
+
+Exercise the public receipt lookup with a matching Gmail read and a fresh, verified trace. For each participant, independently change the conversation, add another source, stale or expire the source revision, introduce unrelated context or set the unscoped flag. Each change must remove every returned pointer. A clean control must retain the original link order.
+
+## Reject malformed research receipt metadata
+
+Place nine newer messages with malformed source IDs, Gmail IDs or URL lists ahead of a valid older receipt. The valid links must survive the eight-candidate limit. Test each participant with null, scalar and nested dependency values and malformed scope flags. An invalid member of a legacy completion check must neither raise a database error nor authorize a link. Repeat fresh-read success and failure through the agent entry point.
+
+### Mail polling, receipt retention and roster requests
+
+Verify current mailbox access after acquiring the token and before each further provider read, classification and delivery. Recheck time after the authority lookup. A reassigned or expired lease prevents the old worker from saving another result. A pre-send binding change can restore an unattempted event under the original live lease. Once Telegram accepts the request, any private link change leaves a non-retryable uncertain receipt. Database overloads reach the signed scheduler breaker.
+
+Migration 0014 groups JSON receipts by bucket, status, update time and key. The signed poll retains separate caps of 100 expired successful or ignored events and 100 exhausted failures. Cleanup requires the lease in the deleting statement. Tests in proactive-email.test.ts include matching prefixes, stale claims, one-millisecond retention boundaries, mailbox rotation, expiry without takeover and Telegram relinking. scheduler-tick-resilience.test.ts injects a single post-claim overload. telegram-image-scheduling.test.ts distinguishes adding someone to a roster from calendar titles mentioning a roster.
+
+### Receipt deadline and session tests
+
+Test absent, malformed, equal, earlier and later deadlines for each proof participant through the real SQLite receipt lookup. Use numeric milliseconds, decimal strings and ISO text. For identical dated sessions vary the offer flag and confirm that a time selection produces a review only on the timetable path. Recheck the distinction using synthetic posters and live extraction.
+
 ## Web approval and the next commitment reply
 
 In `site/tests/calendar-evidence-preflight.test.ts`, the `web commitment readback` cases start with a linked Gmail commitment, prepare one Calendar draft and use the authenticated web action routes with simulated providers. Confirmation, separate execution and read-only reconciliation must return a verified action and make the next status reply include the original evidence and exact event receipt. Approval alone and a lost response leave the commitment active. A forced storage failure preserves the successful action, the scheduled pass repairs the linkage and a repeated confirmation writes no second event.
