@@ -4,18 +4,13 @@ import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group";
 import type React from "react";
 import { cn } from "@/lib/utils";
+import { slotProps } from "./render-slot";
 
-export function RadioGroup({
-  className,
-  ...props
-}: RadioGroupPrimitive.Props): React.ReactElement {
-  return (
-    <RadioGroupPrimitive
-      className={cn("flex flex-col gap-3", className)}
-      data-slot="radio-group"
-      {...props}
-    />
-  );
+export function RadioGroup(props: RadioGroupPrimitive.Props): React.ReactElement {
+  return <RadioGroupPrimitive {...slotProps({
+    className: "flex flex-col gap-3",
+    "data-slot": "radio-group",
+  }, props)} />;
 }
 
 export function Radio({

@@ -1102,3 +1102,7 @@ The server and browser can format the same message on opposite sides of London m
 ## Share student TfL choice collection and search layout
 
 The three TfL features use the same search, list and disclosure structure. Reuse these through a typed panel and small server helpers. Keep lane-specific request dispatch, selection projections and ticket formats in the existing adapters. A single all-purpose controller would obscure where the three service contracts differ.
+
+## Share ordered slot defaults while retaining named components
+
+The same class merge and prop forwarding appeared in 18 more wrappers. Use a pure helper for those two operations. A generic component factory would also own component identity and prop inference, complicating refs and polymorphic Base UI rendering. Keeping each named wrapper preserves those contracts and permits new slots through local defaults. Explicit caller attributes still win, including data-slot. The helper has no lifecycle, data access or migration. The v401 differential fixture checks both native and Base UI families under headless WebKit.

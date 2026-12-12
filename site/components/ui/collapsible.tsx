@@ -2,7 +2,7 @@
 
 import { Collapsible as CollapsiblePrimitive } from "@base-ui/react/collapsible";
 import type React from "react";
-import { cn } from "@/lib/utils";
+import { slotProps } from "./render-slot";
 
 export function Collapsible({
   ...props
@@ -23,20 +23,11 @@ export function CollapsibleTrigger({
   );
 }
 
-export function CollapsiblePanel({
-  className,
-  ...props
-}: CollapsiblePrimitive.Panel.Props): React.ReactElement {
-  return (
-    <CollapsiblePrimitive.Panel
-      className={cn(
-        "h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 data-ending-style:h-0 data-starting-style:h-0",
-        className,
-      )}
-      data-slot="collapsible-panel"
-      {...props}
-    />
-  );
+export function CollapsiblePanel(props: CollapsiblePrimitive.Panel.Props): React.ReactElement {
+  return <CollapsiblePrimitive.Panel {...slotProps({
+    className: "h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 data-ending-style:h-0 data-starting-style:h-0",
+    "data-slot": "collapsible-panel",
+  }, props)} />;
 }
 
 export { CollapsiblePrimitive, CollapsiblePanel as CollapsibleContent };

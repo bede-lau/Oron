@@ -880,3 +880,7 @@ The shared owner display formatter uses numeric London wall-clock values and an 
 ## Student TfL search and selection
 
 Tube arrivals, bus departures and cycle hire compose a shared search panel and abortable selection state. The owning view still validates its selected result, manages keyboard focus and renders the distinct service and attribution details. The server shares approved named TfL search and scoped arrival selection. Each lane keeps its own ticket purpose, permitted operations, eligibility and provider field checks.
+
+## Preserve component ownership when sharing slot defaults
+
+The ordered defaults merge in `site/components/ui/render-slot.ts` owns only class composition and prop forwarding. Seven Message and Attachment slots pass their native tag and defaults to `renderSlot`. Eleven Avatar, Field, Collapsible, Radio Group and Alert Dialog wrappers pass the merged props to their existing typed Base UI elements. Each named component owns its tag, default classes, children and public props. A new static wrapper supplies its own defaults without adding a variant to the helper. Stateful roots, portal placement, validation, disclosure state and focus handling stay with the existing components and primitives.
