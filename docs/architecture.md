@@ -908,3 +908,7 @@ The research receipt reader uses one closed list of metadata fields for each of 
 ## Reject malformed research receipt metadata
 
 The cross-conversation receipt reader distinguishes an absent legacy URL list from an explicit empty list, JSON null or a string. Only absence permits recovery from a verified trace. Optional dependency arrays must be absent or empty, and SQLite must decode the scope flag as absent, null or zero. The result remains a pointer that requires a fresh read.
+
+### Email watcher and compound attachment destinations
+
+A Gmail poll operates under the owner lease and current mailbox generation. The indexed receipt bucket narrows reads. The exact owner and connection key range remains the authority for every selection and deletion. Each private send depends on the chat, user, bot credential and link generation. Telegram acceptance during a link change leaves the destination uncertain and cannot authorize another send. A provider list or roster request involving a person stays distinct from a Calendar event title.

@@ -1156,3 +1156,9 @@ Exercise the public receipt lookup with a matching Gmail read and a fresh, verif
 ## Reject malformed research receipt metadata
 
 Place nine newer messages with malformed source IDs, Gmail IDs or URL lists ahead of a valid older receipt. The valid links must survive the eight-candidate limit. Test each participant with null, scalar and nested dependency values and malformed scope flags. An invalid member of a legacy completion check must neither raise a database error nor authorize a link. Repeat fresh-read success and failure through the agent entry point.
+
+### Mail polling, receipt retention and roster requests
+
+Verify current mailbox access after acquiring the token and before each further provider read, classification and delivery. Recheck time after the authority lookup. A reassigned or expired lease prevents the old worker from saving another result. A pre-send binding change can restore an unattempted event under the original live lease. Once Telegram accepts the request, any private link change leaves a non-retryable uncertain receipt. Database overloads reach the signed scheduler breaker.
+
+Migration 0014 groups JSON receipts by bucket, status, update time and key. The signed poll retains separate caps of 100 expired successful or ignored events and 100 exhausted failures. Cleanup requires the lease in the deleting statement. Tests in proactive-email.test.ts include matching prefixes, stale claims, one-millisecond retention boundaries, mailbox rotation, expiry without takeover and Telegram relinking. scheduler-tick-resilience.test.ts injects a single post-claim overload. telegram-image-scheduling.test.ts distinguishes adding someone to a roster from calendar titles mentioning a roster.

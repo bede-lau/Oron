@@ -1134,3 +1134,9 @@ Keep the three provenance checks independent. Sharing the typed field lists and 
 ## Reject malformed research receipt metadata
 
 Read array lengths directly from the record path. Re-parsing a scalar extracted from a JSON string can abort unrelated lookups. Keep the JSON representation of structured fields up to the decoder so a string containing an array cannot impersonate that array. Guard legacy completion member extraction by its JSON type. Apply the existing single-source requirement before limiting candidates.
+
+### 2026-12-12. Bound mail receipt reads and check dispatch authority
+
+A mailbox with many retained terminal receipts paid for repeated JSON scans on every poll. Use a partial expression index on the existing rows. This adds work on receipt writes and avoids maintaining a second queue or changing the persisted receipt format. Keep the key range in addition to the computed bucket so a delimiter inside an identity cannot expand the read. Combine the two retention classes in one lease-checked deletion with independent limits. Drizzle split expression commas when generating SQL, so migration 0014 uses the expression strings in its schema snapshot directly.
+
+An injected fixed timestamp remains useful for deterministic tests. Production polls sample the clock again across awaits. A completed Telegram request proves acceptance, while the current destination also depends on the linkage remaining stable. Handle link changes explicitly and preserve the existing uncertainty policy. For a mixed request, a person followed by a provider destination indicates participation. A title containing the word roster by itself does not establish that intent.
