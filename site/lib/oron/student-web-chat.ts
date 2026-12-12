@@ -6,7 +6,7 @@ import {
 } from './student-commitment-capture';
 import { containsSocialUrl } from './social-link';
 import { commitmentQuestion, openStudentCommitments } from './student-open-commitments';
-import { studentDayBrief } from './student-reminder-brief';
+import { attentionQuestion, studentAttentionBrief } from './student-attention-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
 import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, studentWebSocialReadGrantEnabled, type StudentGrant } from './student-workspace';
 
@@ -90,6 +90,15 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
   const data = asObject(input);
   if (!data) throw invalid();
   const { operation, requestId, reviewId, text, timeZone } = data;
+  if (operation === 'refresh-brief') {
+    const { day, date, calendar, gmail } = data;
+    if (!exactKeys(data, ['operation','day','date','timeZone','calendar','gmail'])
+      || (day !== 'today' && day !== 'tomorrow') || typeof date !== 'string'
+      || typeof timeZone !== 'string' || timeZone.length > 90 || !exactCommitmentZone(timeZone)
+      || typeof calendar !== 'boolean' || typeof gmail !== 'boolean') throw invalid();
+    const attentionBrief = await studentAttentionBrief(grant, {day,calendar,gmail}, timeZone, date);
+    return { ...await view(chat), attentionBrief };
+  }
   if (operation === 'send') {
     if (!exactKeys(data, ['operation', 'requestId', 'text', 'timeZone'])
       || typeof requestId !== 'string' || !uuid.test(requestId)
@@ -102,8 +111,6 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
     }
     if (chat.review?.stage === 'saving') throw new HttpError(409, 'Finish saving the current reminder first.');
     const prompt = text.trim();
-    const briefRequest = /^(?:please )?(?:what(?:['’]s| is) on my (?:calendar|schedule)|show (?:me )?my (?:calendar|schedule|agenda|brief))(?: (?:for )?(today|tomorrow))?[?!.]?$/iu.exec(prompt);
-    const briefDay = briefRequest ? (briefRequest[1]?.toLowerCase() === 'tomorrow' ? 'tomorrow' : 'today') : null;
     const reminder = /^(?:please )?remind me to\s+([\s\S]+)$/iu.exec(prompt);
     const activeDraft = chat.review?.stage === 'draft' && chat.review.expiresAt > Date.now() ? chat.review : null;
     const deadline = activeDraft && /^(?:actually[, ]+)?((?:today|tomorrow|\d{4}-\d{2}-\d{2})(?:\s+at\s+[^\n]+)?)[.!]?$/iu.exec(prompt);
@@ -126,11 +133,13 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
       // Recheck the grant after reading. Lookup text and results stay out of the chat record.
       return { ...await view(chat), openCommitments };
     }
+    const selection = attentionQuestion(prompt);
+    if (selection) {
+      const attentionBrief = await studentAttentionBrief(grant, selection, timeZone);
+      return { ...await view(chat), attentionBrief };
+    }
     let answer;
-    if (briefDay) {
-      const brief = await studentDayBrief(grant, briefDay, timeZone);
-      answer = { intent: 'conversation', message: brief.message };
-    } else if (deadline || reminder || startsStudentCommitment(prompt)) {
+    if (deadline || reminder || startsStudentCommitment(prompt)) {
       answer = { intent: 'commitment', message: '' };
     } else {
       answer = await replySafely(grant, chat.messages, prompt, signal);
@@ -155,7 +164,7 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
       }
     }
     chat.messages = [...chat.messages, { id: requestId, role: 'user' as const, text: prompt },
-      { id: crypto.randomUUID(), role: 'assistant' as const, text: response, ...(briefDay ? { workspaceData: true } : {}) }].slice(-24);
+      { id: crypto.randomUUID(), role: 'assistant' as const, text: response }].slice(-24);
   } else {
     if (typeof reviewId !== 'string' || !uuid.test(reviewId)) throw invalid();
     if (operation === 'confirm' && exactKeys(data, ['operation', 'reviewId'])
