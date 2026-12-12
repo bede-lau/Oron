@@ -1335,3 +1335,14 @@ Verify with signed web and Telegram fixtures for independent channel grants, two
 ### Hosted appointment test
 
 Two different synthetic adult accounts review and approve free bookings. Drop one successful create response and one reschedule response. Reconcile through a read, check the provider's independent receipt and assert two creates, one update and no extra writes. Fail on image mismatch, test failure or skip. Stop the isolated containers on exit and leave the test network and stopped containers on the ephemeral runner until its lifetime ends.
+
+### F02 · Question, snapshot and action
+
+| Component | Contract and expected change | Protected boundary | Evidence |
+| --- | --- | --- | --- |
+| Question matching | Closed set of read intents. Extend wording in one parser. Name matching is exact after case, apostrophe and Unicode normalization. | No actions, general chat or channel changes. | Positive and negative phrasing tests. |
+| Projection | Use existing scoped goal and commitment readers and a fixed response shape. Sort by absolute deadline with a stable identity tie break. | Preserve draft, history, account isolation and the 100-goal cap. | Signed fixtures and compiled Worker tests cover two students, time zones, overdue, completion and revocation. |
+| Chat result | Ephemeral list with incremental display, a close control and a versioned request to focus a task. | No new task writer or contact lookup. Dismiss on changes. | WebKit covers duplicate names, draft preservation and focus recovery. |
+| Your day | Read the selected version before focusing. If the row changed, clear the snapshot and explain. | Reuse the existing confirmation contract. | Signed WebKit test covers saving, opening, completing and querying again. |
+
+For the additional local integration check from site, run `node --experimental-loader ./tests/node-loader.mjs --test tests/student-open-commitments.browser.mjs` with Playwright WebKit available. Every HTTP response comes from isolated Oron routes. A question alone cannot change a record.

@@ -402,3 +402,54 @@ test('only the latest exact reply mounts a given action review card', async t =>
   assert.deepEqual([...reads].sort(), [...actions.keys()].sort());
   assert.deepEqual(unexpected, []);
 });
+
+test('private chat opens the exact unfinished commitment and refuses a changed version',async t=>{
+  const chat='/api/student-workspace/chat';
+  const source=[
+    "import Chat from '/app/student-web-chat.tsx';",
+    "import Day from '/app/student-day.tsx';",
+    "createRoot(document.getElementById('root')).render(React.createElement(React.Fragment,null,React.createElement(Chat),React.createElement(Day,{telegram:false})));",
+  ].join('\n');
+  const fields={task:'Bring worksheets',person:'Maya',personState:'named',date:'2027-05-03',time:'10:00',timeZone:'Europe/London'};
+  const row={id:'sheet',version:'current',fields,overdue:false,status:'Unfinished',deadlineAt:Date.parse('2027-05-03T09:00Z')};
+  const draft={id:'draft',stage:'draft',fields:{...fields,task:'Write essay'},expiresAt:Date.now()+600_000};
+  let revision=row.version;
+  const actions=[];
+  const {page,unexpected}=await mountHistoricalUi(t,{source,respond:(request,url)=>{
+    if(url.pathname===chat){
+      const data={messages:[],review:draft};
+      if(request.method()==='GET')return {json:data};
+      const body=request.postDataJSON();
+      actions.push(body.operation);
+      return {json:{...data,openCommitments:{filter:'all',items:[{...fields,id:row.id,version:row.version,overdue:false}]}}};
+    }
+    if(url.pathname===dayPath&&request.method()==='GET'){
+      return {json:{date:'2027-05-03',timeZone:url.searchParams.get('zone'),message:'Today',items:[],reminders:[],
+        commitments:[{...row,id:'another'}, {...row,version:revision}]}};
+    }
+  }});
+  await page.setViewportSize({width:375,height:760});
+  const task=page.getByLabel('Task',{exact:true});
+  await task.fill('Unsaved essay plan');
+  const ask=async()=>{
+    await page.getByLabel('Message',{exact:true}).fill("What haven't I finished?");
+    await page.getByRole('button',{name:'Send message'}).click();
+    await page.getByRole('heading',{name:'Unfinished commitments (1)'}).waitFor();
+  };
+  await ask();
+  const open=page.getByRole('button',{name:'Open in Your day: Bring worksheets'});
+  await open.click();
+  await page.waitForFunction(()=>document.activeElement?.id==='student-commitment-sheet:current');
+  assert.equal(await task.inputValue(),'Unsaved essay plan');
+  revision='changed';
+  await open.click();
+  await page.getByText(/That commitment changed/).waitFor();
+  await page.waitForFunction(()=>document.activeElement?.id==='student-day-heading');
+  assert.equal(await open.count(),0);
+  await ask();
+  await page.getByRole('button',{name:'Close list'}).click();
+  assert.equal(await page.evaluate(()=>document.activeElement?.id),'student-chat-message');
+  assert.equal(await task.inputValue(),'Unsaved essay plan');
+  assert.deepEqual(actions,['send','send']);
+  assert.deepEqual(unexpected,[]);
+});

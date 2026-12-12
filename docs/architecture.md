@@ -1024,3 +1024,9 @@ Student admission combines static and active invited access. The existing STUDEN
 ### F05 isolated provider qualification
 
 The appointment workflow runs the existing signed student tests on a clean Ubuntu runner. Pull the MySQL and Easy!Appointments images by digest before constructing the internal Docker network. The current harness exposes only the loopback bridge with the test instance identity. No new app permission, connector, dependency or deployed service.
+
+### F02 · Ask about unfinished work
+
+The existing signed web chat endpoint routes an explicit open-work question to a local projection before any conversation or model write. Read at most the current 100 goals in the caller's scope. Use the existing commitment lifecycle to distinguish an active private promise from a dismissed or completed one. Keep source evidence, account bindings, notifications and follow-up metadata out of the response. The current grant is rechecked after decryption.
+
+A temporary result carries the query filter and only the task, person, original deadline with zone, overdue flag and exact ID and version. Dates compare the deadline instant in the request zone, even if the reminder was scheduled separately. The chat view renders five rows at a time. Selecting one asks Your day for a fresh read. Only a matching unfinished ID and version can receive focus. Changes still use the existing review and approval transaction. No new storage or external calls.

@@ -5,6 +5,7 @@ import {
   exactCommitmentZone, extractPastedStudentCommitment, literalPerson, startsStudentCommitment, type CommitmentFields,
 } from './student-commitment-capture';
 import { containsSocialUrl } from './social-link';
+import { commitmentQuestion, openStudentCommitments } from './student-open-commitments';
 import { studentDayBrief } from './student-reminder-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
 import { studentGrantCurrent, studentMutationGuard, studentStudyGrantEnabled, studentWebSocialReadGrantEnabled, type StudentGrant } from './student-workspace';
@@ -118,6 +119,12 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
       const socialReview = await studentWebSocialRead(grant,{operation:'review',message:prompt},signal);
       if (socialReview.status !== 'review') throw changed();
       return {...await view(chat),socialReview};
+    }
+    const lookup = commitmentQuestion(prompt);
+    if (lookup) {
+      const openCommitments = await openStudentCommitments(grant, lookup, timeZone);
+      // Recheck the grant after reading. Lookup text and results stay out of the chat record.
+      return { ...await view(chat), openCommitments };
     }
     let answer;
     if (briefDay) {

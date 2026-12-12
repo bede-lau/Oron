@@ -39,7 +39,7 @@ export default function StudentCommitmentRow({item,changed}:{item:CommitmentItem
   });
  }
  const displayed=review?.fields??item.fields;
- return <li ref={row} className="space-y-2">
+ return <li ref={row} id={'student-commitment-'+item.id+':'+item.version} tabIndex={-1} className="scroll-mt-6 space-y-2 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4">
   <p>{displayed.task} · {displayed.person||'No person'} · {item.status}</p>
   <p>Deadline: {displayed.date} at {displayed.time} {displayed.timeZone}{item.overdue?' · Overdue':''}</p>
   <p>{displayed.followUp===undefined?'Reminder at the deadline':displayed.followUp===null?'No follow-up reminder':'Follow-up reminder: '+displayed.followUp.date+' at '+displayed.followUp.time+' '+displayed.followUp.timeZone}</p>

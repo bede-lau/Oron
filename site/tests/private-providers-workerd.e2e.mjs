@@ -350,6 +350,42 @@ test('compiled student chat separates conversation, review and one private appro
  assert.deepEqual(fixture.unexpected,[]);
 });
 
+test('compiled invited chat returns only its current private unfinished commitments without history or model use',{timeout:35_000},async t=>{
+ const calls=[],f=await openWorker(t,async(req,url)=>{
+  if(url.href!=='https://api.openai.com/v1/responses')return;
+  calls.push(await req.json());
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'conversation',message:'Fixture model reply.'})}]}]});
+ });
+ const actor='open-commitment-student',peer='open-commitment-peer';
+ const chat='/api/student-workspace/chat',day='/api/student-workspace/day',access='/api/student-workspace-access';
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const capture=await f.api(actor,day,{text:'I promised Maya I would return her notes tomorrow at 4pm',timeZone:'UTC'});
+ const fields={task:'Return the seminar notes',person:'Maya',personState:'named',date:tomorrow,time:'16:00',timeZone:'UTC',followUp:null};
+ const review=await f.api(actor,day,{operation:'review-commitment',fields,version:capture.version});
+ for(let i=0;i<2;i++)assert.equal((await f.api(actor,day,{text:'confirm reminder',version:review.version})).stage,'saved');
+ const [item]=(await f.api(actor,day+'?day=tomorrow&zone=UTC')).commitments;
+ const result=items=>({messages:[],review:null,openCommitments:{filter:'all',items}});
+ const expected=[{id:item.id,version:item.version,task:'Return the seminar notes',person:'Maya',date:tomorrow,time:'16:00',timeZone:'UTC',overdue:false}];
+ const send=(who,text,status=200)=>f.api(who,chat,{operation:'send',text,timeZone:'UTC',requestId:crypto.randomUUID()},status);
+ assert.deepEqual(await send(actor,"What haven't I finished?"),result(expected));
+ assert.deepEqual(await send(actor,'Show my unfinished commitments'),result(expected));
+ assert.deepEqual(await send(peer,'Show my unfinished commitments'),result([]));
+ assert.equal(calls.length,0,'commitment questions must not call the model');
+ assert.deepEqual(await f.api(actor,chat),{messages:[],review:null});
+ assert.deepEqual(await f.api(peer,chat),{messages:[],review:null});
+ const change=await f.api(actor,day,{operation:'review-commitment-change',id:item.id,version:item.version,action:'complete'});
+ assert.equal((await f.api(actor,day,{...change,operation:'confirm-commitment-change'})).saved,true);
+ assert.deepEqual(await send(actor,'Show my unfinished commitments'),result([]));
+ const grant=(await f.api(owner,access)).participants.find(student=>student.actor===actor);
+ await f.api(owner,access,{actor,active:false,generation:grant.generation});
+ await send(actor,'Show my unfinished commitments',404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
  const product='gid://shopify/Product/2223503769654',variant='20904720433206',reads=[];
  const f=await openWorker(t,async(req,url)=>{

@@ -4,6 +4,8 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import StudentSocialRead,{type Review as SocialReview} from './student-social-read';
+import OpenCommitmentResults,{parseCommitments} from './student-open-commitments';
+import type {OpenCommitments} from '@/lib/oron/student-open-commitments';
 import StudentCalendarCapture from './student-calendar-capture';
 
 const endpoint='/api/student-workspace/chat';
@@ -11,7 +13,7 @@ type PersonState='named'|'none'|'unresolved';
 type CommitmentFields={task:string;person:string;personState:PersonState;date:string;time:string;timeZone:string};
 type ChatMessage={id:string;role:'user'|'assistant';text:string};
 type ChatReview={id:string;stage:'draft'|'ready';expiresAt:number;fields:CommitmentFields};
-type ChatEnvelope={socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
+type ChatEnvelope={openCommitments?:OpenCommitments;socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
 
 class ChatRequestError extends Error {constructor(readonly status:number,message:string){super(message);}}
 
@@ -37,7 +39,7 @@ function parseEnvelope(value:unknown):ChatEnvelope{
   typeof post.url!=='string'||!post.url.startsWith('https://')||typeof post.platform!=='string'||
   typeof post.prompt!=='string'||typeof post.expires!=='number'||!Number.isFinite(new Date(post.expires).getTime())))
   throw new Error('The post review could not be verified. Paste the link again.');
- return {messages,review,...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
+ return {messages,review,...(row.openCommitments!==undefined?{openCommitments:parseCommitments(row.openCommitments)}:{}),...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
 }
 
 async function chatRequest(body?:object):Promise<ChatEnvelope>{
@@ -52,6 +54,8 @@ function timeZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone|
 function fieldLabel(value:string){return value.trim()||'Not set';}
 
 export default function StudentWebChat({calendarCapture=false,googleEvent=false,socialRead=false}:{calendarCapture?:boolean;googleEvent?:boolean;socialRead?:boolean}={}){
+ const [lookup,setLookup]=useState<{result:OpenCommitments;key:string}|null>(null);
+ const lookupRevision=useRef(0);
  const [postReview,setPostReview]=useState<SocialReview|null>(null);
  const [showCapture,setShowCapture]=useState(false);
  const [envelope,setEnvelope]=useState<ChatEnvelope>({messages:[],review:null});
@@ -68,7 +72,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   setUnavailable(false);
  },[]);
  const clearPrivateState=useCallback(()=>{
-  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setUnavailable(true);
+  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setLookup(null);setUnavailable(true);
  },[]);
  const refresh=useCallback(async()=>{
   const sequence=++loadSequence.current;
@@ -86,22 +90,33 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
  useEffect(()=>{
   mounted.current=true;
   void (async()=>{setLoading(true);await refresh();if(mounted.current)setLoading(false);})();
-  return()=>{mounted.current=false;};
+  const invalidate=()=>{lookupRevision.current++;setLookup(null);};
+  window.addEventListener('oron-student-goal-changed',invalidate);
+  window.addEventListener('oron-day-commitment-changed',invalidate);
+  return()=>{mounted.current=false;window.removeEventListener('oron-student-goal-changed',invalidate);window.removeEventListener('oron-day-commitment-changed',invalidate);};
  },[refresh]);
 
  async function submit(body:object,clearComposer=false){
   if(busy||unavailable)return;
-  setBusy(true);setError('');setComposerError('');setNotice('');
+  setBusy(true);setError('');setComposerError('');setNotice('');setLookup(null);
   try{
+   const revision=lookupRevision.current;
    const next=await chatRequest(body);
-   if(next.socialReview){
+   if(!mounted.current)return;
+   if(next.openCommitments){
+    if(revision!==lookupRevision.current){setError('Your tasks changed. Ask again to refresh the list.');return;}
+    setLookup({result:next.openCommitments,key:crypto.randomUUID()});
+   }else if(next.socialReview){
     // Leave unsaved task fields alone when opening an independent post review.
     setPostReview(next.socialReview);
     setNotice('Review the public post below before sharing it with the reader.');
    }else apply(next);
    if(clearComposer){setText('');pendingSend.current=null;}
    if(next.message)setNotice(next.message);
-   else if(body&&'operation'in body&&body.operation==='confirm')setNotice('Your task was saved in your private workspace.');
+   else if(body&&'operation'in body&&body.operation==='confirm'){
+    setNotice('Your task was saved in your private workspace.');
+    window.dispatchEvent(new Event('oron-student-goal-changed'));
+   }
    else if(body&&'operation'in body&&body.operation==='cancel')setNotice('Review cancelled.');
   }catch(reason){
    if(reason instanceof ChatRequestError&&[401,403,404].includes(reason.status)){clearPrivateState();setError('This student conversation is no longer available.');}
@@ -136,7 +151,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
     {envelope.messages.length?envelope.messages.map(message=><li key={message.id} className="min-w-0">
      <p className="mb-1 text-xs font-medium text-muted-foreground">{message.role==='user'?'You':'Oron'}</p>
      <p className="whitespace-pre-wrap break-words leading-relaxed">{message.text}</p>
-    </li>):<li className="text-sm text-muted-foreground">Send a message to get started. You can ask for help or capture a task to review.</li>}
+    </li>):<li className="text-sm text-muted-foreground">Try “What haven’t I finished?” or “What’s due tomorrow?” You can also capture a new task to review.</li>}
    </ol>
    {review&&<section aria-labelledby="student-chat-review-title" className="space-y-4 rounded-xl border bg-muted/30 p-4">
     <div className="space-y-1">
@@ -174,6 +189,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
     </div>
     {composerError&&<p id="student-chat-message-error" role="alert">{composerError}</p>}
    </form>
+   {lookup&&<OpenCommitmentResults key={lookup.key} result={lookup.result} close={()=>{setLookup(null);composer.current?.focus();}}/>}
    {postReview?<StudentSocialRead key={postReview.token} initialReview={postReview}/>:socialRead&&<details>
     <summary>Review a longer post question</summary>
     <StudentSocialRead/>
