@@ -1440,3 +1440,9 @@ Use a short-lived, read-only chat response with a dated timeline, past-due commi
 ## Close a newly linked promise when its result is already verified
 
 An owner can link a commitment after approving and completing the action. Waiting for another scheduler pass leaves the next reply out of date. Add an optional verified binding to the internal transaction proof. Save the acknowledgement and completed commitment together only if the exact receipt and all existing authority checks still hold. A verified send or task creation is insufficient when the owner wants a reply or task completion. Those conditions stay with the existing observers. No tool schema, provider, model or execution policy changes.
+
+## 12 December · Check a saved contact privately from student chat
+
+A student can ask for one saved name in Contacts or explicitly ask for that person’s email. A plain “Find Maya Chen” remains a general request. A name-only lookup never requests address fields. Keep this read out of history and model calls. Do not select from duplicates, guess from a prefix or infer uniqueness when the provider returns a full page.
+
+[Google Workspace CLI](https://github.com/googleworkspace/cli/blob/main/skills/gws-people/SKILL.md) separates People resources. [Khard](https://github.com/lucc/khard) works with a local vCard address book. Oron uses the existing separate student Contacts connection and avoids a duplicate personal address book. [People search](https://developers.google.com/people/api/rest/v1/people/searchContacts) is prefix-based, so use the existing exact-name filter and independently verify that record before returning any saved details. A second provider read costs a round trip and catches changes after indexing.

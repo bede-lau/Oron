@@ -599,3 +599,9 @@ In student chat, ask “What haven’t I finished?” or “What do I owe Maya?�
 “What needs my attention tomorrow?” shows workspace items and overdue commitments. “Show my schedule tomorrow with Google Calendar and Gmail” also requests primary Calendar events and up to three recent Inbox headers, subject to separate grants. Source state, freshness and partial reads are visible. These replies and their prompts stay out of conversation history and the model.
 
 Initial language tests found that casual day questions and comma-separated source requests fell through. A new negative test also caught “What is Google Calendar?” being treated as permission to read an account. After correction, all six focused server checks and the phone-width signed test passed. The phone test preserved an unsent message and suppressed a result arriving after a source change. The compiled Worker passed the first combined-source check, a Calendar preference check and Inbox isolation. Google and Gmail responses in these tests are simulated. Live student Google acceptance is pending.
+
+### 12 December · F04 Google Contacts in private student chat
+
+The candidate accepts “Find Maya Chen in my contacts” and “What’s Maya Chen’s email?” through the existing signed chat route. Oron verifies one current record. It reports uncertain results without exposing possible addresses, sending mail or creating an address book copy. The address field requires an explicit request.
+
+The first language pass exposed a Unicode word-boundary issue with “Aïsha”. After switching to whole name tokens, all 35 focused tests passed. The signed 375 px WebKit scenario also passed, including preserved edits, a late reply after the page closed and a task change in another tab. Google data in these checks is simulated. The compiled release, hosted tests and a real consenting student’s Google account require separate evidence. Apple Watch work stays deferred.

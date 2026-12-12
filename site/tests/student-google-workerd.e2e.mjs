@@ -42,7 +42,7 @@ const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-2000
 const lumaListing='https://luma.com/fixture-lse-workshop';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,dynamicGroupMembers=false,groupAnswers=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,dynamicGroupMembers=false,groupAnswers=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,chatContact=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -355,10 +355,10 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     calls.push('contacts');
     assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
     const mask=url.searchParams.get('readMask');
-    assert.ok(mask==='names'||contactConfirmation&&mask==='names,emailAddresses');
+    assert.ok(mask==='names'||(contactConfirmation||chatContact)&&mask==='names,emailAddresses');
     if(blocked.has('contacts'))return redirect({results:[]});
     if(!url.searchParams.get('query'))return Response.json({});
-    if(contactConfirmation){
+    if(contactConfirmation||chatContact){
      assert.equal(url.searchParams.get('query'),fixtureName);
      const contact=(suffix)=>({person:{
       resourceName:'people/'+identity.actor+'-'+suffix,
@@ -368,22 +368,24 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
        metadata:{source:{type:'CONTACT',id:identity.actor+'-'+suffix}},value:suffix+'-'+identity.actor+'@example.invalid',
       }]}:{})
      }});
-     return Response.json({results:[contact('first'),contact('second')]});
+     return Response.json({results:chatContact?[contact('chat')]:[contact('first'),contact('second')]});
     }
     return Response.json({results:[{person:{resourceName:'people/fixture',names:[{metadata:{source:{type:'CONTACT'}},displayName:fixtureName}]}}]});
    }
-   if(contactConfirmation&&url.origin==='https://people.googleapis.com'&&identity?.lane===lanes.contacts&&request.method==='GET'){
-    const id=identity.actor+'-second';
+   if((contactConfirmation||chatContact)&&url.origin==='https://people.googleapis.com'&&identity?.lane===lanes.contacts&&request.method==='GET'){
+    const id=identity.actor+(chatContact?'-chat':'-second');
     assert.equal(url.pathname,'/v1/people/'+id);
     assert.equal(url.searchParams.get('sources'),'READ_SOURCE_TYPE_CONTACT');
     const mask=url.searchParams.get('personFields').split(',');
-    assert.ok(mask.includes('names')&&mask.includes('emailAddresses'));
+    const withEmails=!chatContact||calls.includes('contact-confirm-'+identity.actor);
+    assert.ok(mask.includes('names'));
+    assert.equal(mask.includes('emailAddresses'),withEmails,'the first chat lookup only asks for the name');
     assert.ok(mask.every(field=>['names','emailAddresses','metadata'].includes(field)));
     calls.push('contact-confirm-'+identity.actor);
     if(blocked.has('contact-confirm-redirect'))return redirect({});
     const person={resourceName:'people/'+id,metadata:{sources:[{type:'CONTACT',id}]},
      names:[{metadata:{source:{type:'CONTACT',id}},displayName:fixtureName}],
-     emailAddresses:[{metadata:{source:{type:'CONTACT',id}},value:(blocked.has('contact-confirm-changed')?'changed-':'second-')+identity.actor+'@example.invalid'}]};
+     ...(withEmails?{emailAddresses:[{metadata:{source:{type:'CONTACT',id}},value:(blocked.has('contact-confirm-changed')?'changed-':chatContact?'chat-':'second-')+identity.actor+'@example.invalid'}]}:{})};
     return Response.json(person);
    }
    unexpected.push({host:url.host,path:url.pathname,hasCredential:!!auth});
@@ -2541,4 +2543,31 @@ test('compiled student event cancellation requires the exact review and verifies
  assert.equal(cancelled.canCancel,undefined);
  assert.equal(attempts(),2);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled signed student chat verifies one current private contact without storing the lookup',{timeout:45_000},async t=>{
+ const f=await setup(t,{chatContact:true,study:true}),chat=base+'/chat';
+ const send=(actor,text)=>f.request(actor,chat,{operation:'send',requestId:crypto.randomUUID(),text,timeZone:'UTC'});
+ await f.connect(a,lanes.contacts);
+
+ const named=await send(a,'Find '+fixtureName+' in my contacts');
+ assert.deepEqual(named.messages,[]);assert.equal(named.review,null);
+ assert.equal(named.contactLookup.state,'verified');assert.ok(Number.isFinite(named.contactLookup.checkedAt));
+ assert.deepEqual(named.contactLookup.match,{name:fixtureName});
+ assert.doesNotMatch(JSON.stringify(named.contactLookup),/people\/|resourceName|selection|proof/i);
+ assert.deepEqual(f.calls.filter(call=>call.startsWith('contact-confirm-')),['contact-confirm-'+a]);
+ assert.deepEqual(await f.request(a,chat),{messages:[],review:null},'a contact lookup stays out of durable chat history');
+
+ const email=await send(a,"What’s "+fixtureName+"’s email?");
+ assert.equal(email.contactLookup.state,'verified');assert.ok(Number.isFinite(email.contactLookup.checkedAt));
+ assert.deepEqual(email.contactLookup.match,{name:fixtureName,emails:['chat-'+a+'@example.invalid']});
+ assert.doesNotMatch(JSON.stringify(email.contactLookup),/people\/|resourceName|selection|proof/i);
+ assert.deepEqual(f.calls.filter(call=>call.startsWith('contact-confirm-')),['contact-confirm-'+a,'contact-confirm-'+a],
+  'each chat answer re-reads the selected current contact');
+ assert.deepEqual(await f.request(a,chat),{messages:[],review:null});
+
+ const peer=await send(b,"What’s "+fixtureName+"’s email?");
+ assert.deepEqual(peer.contactLookup,{state:'disconnected'});
+ assert.doesNotMatch(JSON.stringify(peer),new RegExp('chat-'+a+'@example\\.invalid|'+a));
+ assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
 });

@@ -1388,3 +1388,10 @@ Vary a named plan's verification clause through the signed owner web turn with t
 ## Check a commitment linked after execution
 
 Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.
+
+## F04 · Show only the verified saved detail
+
+1. An exact saved-name request uses name fields. A specific address request adds email fields. Ask for clarification on combined actions. General questions, commitments and schedule requests retain their existing routes.
+2. Stop on absent permission, a missing record, ambiguous results, the search cap or a changed source. Show an explanatory state with an appropriate link back to the existing connection panel.
+3. For a single verified result, show the checked time and saved detail in a private card. Keep any pending task edits. Closing the card returns focus to the composer.
+4. Test name-only and explicit email masks, identical names across accounts, revoked access, changed email, Unicode names, unsupported compound requests, account changes during a slow reply, cross-tab task updates and a fresh transcript. Run phone-width WebKit and the compiled signed Worker with simulated providers.

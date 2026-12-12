@@ -59,6 +59,7 @@ export default function StudentContacts(){
   };
  },[refresh,clearPrivate]);
  function announceChange(){
+  window.dispatchEvent(new Event('oron-student-contacts-changed'));
   if(channel.current)channel.current.postMessage('changed');
   else try{localStorage.setItem(changeChannel,crypto.randomUUID());}catch{/* Visibility refreshes the connection when storage is unavailable. */}
  }
