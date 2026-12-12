@@ -1395,3 +1395,7 @@ Run the isolated web readback and plan approval fixtures. Link after a verified 
 2. Stop on absent permission, a missing record, ambiguous results, the search cap or a changed source. Show an explanatory state with an appropriate link back to the existing connection panel.
 3. For a single verified result, show the checked time and saved detail in a private card. Keep any pending task edits. Closing the card returns focus to the composer.
 4. Test name-only and explicit email masks, identical names across accounts, revoked access, changed email, Unicode names, unsupported compound requests, account changes during a slow reply, cross-tab task updates and a fresh transcript. Run phone-width WebKit and the compiled signed Worker with simulated providers.
+
+### Scheduler rotation and eligibility changes
+
+Reserve the successor of the first available task before work. After processing a nonempty prefix, save its next eligible slot. An overload after reservation leaves the rotation advanced. The deferral count includes eligible work only. A pre-existing numeric cursor may resume at a different position on the first wake. The signed scheduler regression changes watch membership over 22 exhausted-budget wakes. Verify maintenance is reached twice, only one eligible task consumes each remaining turn, and existing overload, delivery order and scheduled check-in tests still pass. The progress claim assumes serialized successful wakes and durable cursor updates. It does not promise provider completion.
