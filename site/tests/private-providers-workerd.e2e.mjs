@@ -57,9 +57,10 @@ async function openWorker(t,handle,allowCancellation=false){
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner',owner,Date.now()).run();
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:'+owner,JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
  async function api(actor,path,input,status=200){
+  const multipart=input instanceof FormData?new Response(input):null;
   const res=await worker.dispatchFetch(origin+path,{method:input?'POST':'GET',
-   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
-   ...(input?{body:JSON.stringify(input)}:{})});
+   headers:{origin,'content-type':multipart?.headers.get('content-type')??'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(input?{body:multipart?new Uint8Array(await multipart.arrayBuffer()):JSON.stringify(input)}:{})});
   const body=await res.json();
   assert.equal(res.status,status,JSON.stringify({status:res.status,error:body.error}));
   return body;
@@ -348,6 +349,42 @@ test('compiled student chat separates conversation, review and one private appro
  assert.match(sent,/Can you help me plan/);
  assert.doesNotMatch(sent,/Tomorrow ·|Saved “return the violet workbook”/);
  assert.deepEqual(fixture.unexpected,[]);
+});
+
+test('compiled invited chat returns only its current private unfinished commitments without history or model use',{timeout:35_000},async t=>{
+ const calls=[],f=await openWorker(t,async(req,url)=>{
+  if(url.href!=='https://api.openai.com/v1/responses')return;
+  calls.push(await req.json());
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'conversation',message:'Fixture model reply.'})}]}]});
+ });
+ const actor='open-commitment-student',peer='open-commitment-peer';
+ const chat='/api/student-workspace/chat',day='/api/student-workspace/day',access='/api/student-workspace-access';
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const capture=await f.api(actor,day,{text:'I promised Maya I would return her notes tomorrow at 4pm',timeZone:'UTC'});
+ const fields={task:'Return the seminar notes',person:'Maya',personState:'named',date:tomorrow,time:'16:00',timeZone:'UTC',followUp:null};
+ const review=await f.api(actor,day,{operation:'review-commitment',fields,version:capture.version});
+ for(let i=0;i<2;i++)assert.equal((await f.api(actor,day,{text:'confirm reminder',version:review.version})).stage,'saved');
+ const [item]=(await f.api(actor,day+'?day=tomorrow&zone=UTC')).commitments;
+ const result=items=>({messages:[],review:null,openCommitments:{filter:'all',items}});
+ const expected=[{id:item.id,version:item.version,task:'Return the seminar notes',person:'Maya',date:tomorrow,time:'16:00',timeZone:'UTC',overdue:false}];
+ const send=(who,text,status=200)=>f.api(who,chat,{operation:'send',text,timeZone:'UTC',requestId:crypto.randomUUID()},status);
+ assert.deepEqual(await send(actor,"What haven't I finished?"),result(expected));
+ assert.deepEqual(await send(actor,'Show my unfinished commitments'),result(expected));
+ assert.deepEqual(await send(peer,'Show my unfinished commitments'),result([]));
+ assert.equal(calls.length,0,'commitment questions must not call the model');
+ assert.deepEqual(await f.api(actor,chat),{messages:[],review:null});
+ assert.deepEqual(await f.api(peer,chat),{messages:[],review:null});
+ const change=await f.api(actor,day,{operation:'review-commitment-change',id:item.id,version:item.version,action:'complete'});
+ assert.equal((await f.api(actor,day,{...change,operation:'confirm-commitment-change'})).saved,true);
+ assert.deepEqual(await send(actor,'Show my unfinished commitments'),result([]));
+ const grant=(await f.api(owner,access)).participants.find(student=>student.actor===actor);
+ await f.api(owner,access,{actor,active:false,generation:grant.generation});
+ await send(actor,'Show my unfinished commitments',404);
+ assert.deepEqual(f.unexpected,[]);
 });
 
 test('compiled grocery interpretation keeps unmatched text private and review preserves the exact budget condition',{timeout:30_000},async t=>{
@@ -1846,5 +1883,41 @@ test('compiled dining preserves legacy receipts, upgrades pending reviews and re
  await confirm(b,modernB.token,409);
  const pending=await f.db.prepare("SELECT id,kind FROM records WHERE id IN (?,?) ORDER BY id").bind(planId,scopedB).all();
  assert.deepEqual(pending.results,[{id:planId,kind:'student-study-goal-removed'},{id:scopedB,kind:'student-study-goal-removed'}]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled invited notice turns just one selected row into one reviewed workspace commitment',{timeout:35_000},async t=>{
+ const f=await openWorker(t,async()=>undefined);
+ const actor='notice-owner',peer='notice-peer';
+ const route='/api/student-workspace/calendar-capture',day='/api/student-workspace/day?day=tomorrow&zone=UTC';
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
+ const form=new FormData();
+ form.set('consent','inspect-workbook');
+ form.set('file',new File([bytes],'coursework.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ const inspection=await f.api(actor,route,form);
+ const selected=await f.api(actor,route,{operation:'selectRow',token:inspection.rows[2].token});
+ assert.equal(selected.commitmentDraft.task,'Materials seminar');
+ const fields={...selected.commitmentDraft,task:'Email Maya my slides',person:'Maya',personState:'named',
+  date:new Date(Date.now()+86_400_000).toISOString().slice(0,10),time:'14:00',timeZone:'UTC'};
+ const review=await f.api(actor,route,{operation:'reviewNoticeCommitment',token:selected.token,fields});
+ assert.deepEqual(review.source,{name:'coursework.xlsx',fingerprint:createHash('sha256').update(bytes).digest('hex'),sheet:'London',row:3});
+ assert.deepEqual((await f.api(actor,day)).commitments,[]);
+ const confirm={operation:'confirmNoticeCommitment',token:review.token,approved:true};
+ await f.api(peer,route,confirm,409);
+ const saved=await f.api(actor,route,confirm);
+ assert.equal(saved.phase,'saved');
+ await f.api(actor,route,{operation:'cancelNoticeCommitment',token:review.token},409);
+ assert.deepEqual(await f.api(actor,route,confirm),saved);
+ const items=(await f.api(actor,day)).commitments;
+ assert.equal(items.length,1);assert.equal(items[0].id,saved.id);
+ assert.deepEqual(items[0].noticeSource,review.source);assert.deepEqual(items[0].fields,fields);
+ assert.deepEqual((await f.api(peer,day)).commitments,[]);
+ const chat=await f.api(actor,'/api/student-workspace/chat',{operation:'send',text:'What do I owe Maya?',timeZone:'UTC',requestId:crypto.randomUUID()});
+ assert.deepEqual(chat.messages,[]);assert.equal(chat.openCommitments.items[0].id,saved.id);
+ assert.doesNotMatch(JSON.stringify(chat),/coursework\.xlsx|fingerprint|noticeSource/);
  assert.deepEqual(f.unexpected,[]);
 });

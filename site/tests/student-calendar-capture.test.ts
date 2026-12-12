@@ -95,6 +95,7 @@ test('configured interpretation model extracts the same event from a synthetic P
 },async t=>{
  assert.ok(process.env.OPENAI_API_KEY,'The live test needs the configured OpenAI key.');
  const f=studentFixture();t.after(f.close);
+ f.allowGoals([a,b]);
  Object.assign(env,{STUDENT_CALENDAR_CAPTURE_PARTICIPANTS:'["student-a"]',
   OPENAI_API_KEY:process.env.OPENAI_API_KEY,OPENAI_MODEL_INTERPRETATION:'gpt-6.1-terra'});
  for(const [extension,mime] of [['pdf','application/pdf'],['png','image/png']] as const){
@@ -115,6 +116,21 @@ test('configured interpretation model extracts the same event from a synthetic P
   const event=new ICAL.Event(new ICAL.Component(ICAL.parse(await exported.text())).getFirstSubcomponent('vevent')!);
   assert.equal(event.startDate.toJSDate().toISOString(),'2026-11-27T09:00:00.000Z');
   assert.match(event.location,/North Lab/i);
+  assert.match(review.commitmentDraft?.task??'',/Materials seminar/i);
+  const due=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+  const fields={...review.commitmentDraft,task:'Share '+extension+' notes',person:'Maya',personState:'named',date:due,time:'12:00',timeZone:'UTC'};
+  const proposed=await f.request(a,capturePath,'POST',{operation:'reviewNoticeCommitment',token:review.token,fields});
+  assert.equal(proposed.status,200);
+  const ready=await proposed.json() as {phase:string;token:string;source:CapturePreview['source']};
+  assert.equal(ready.phase,'review');assert.deepEqual(ready.source,review.source);
+  const save={operation:'confirmNoticeCommitment',approved:true,token:ready.token};
+  const res=await f.request(a,capturePath,'POST',save);
+  assert.equal(res.status,200);
+  const receipt=await res.json() as {phase:string;id:string};
+  assert.equal(receipt.phase,'saved');
+  const agenda=await (await f.request(a,'/api/student-workspace/day')).json() as {commitments:{id:string;noticeSource:CapturePreview['source']}[]};
+  assert.deepEqual(agenda.commitments.find(item=>item.id===receipt.id)?.noticeSource,review.source);
+
  }
 });
 

@@ -6,6 +6,7 @@ import {Card} from '@/components/ui/card';
 import type {CaptureFields,CapturePreview,WorkbookInspection} from '@/lib/oron/student-calendar-capture';
 import {studentPublicEventUrl,type StudentPublicEventProvider} from '@/lib/oron/student-public-event-url';
 import StudentAssessmentDeadlines from './student-assessment-deadlines';
+import StudentNoticeCommitment from './student-notice-commitment';
 
 const endpoint='/api/student-workspace/calendar-capture';
 const workbookMime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -36,6 +37,7 @@ export default function StudentCalendarCapture({googleEvent=false,privateReminde
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(initialGmailReview??null),[draft,setDraft]=useState<CaptureFields>(initialGmailReview?.fields??{...empty,...initialGmailReview?.draft});
  const [inspection,setInspection]=useState<WorkbookInspection|null>(null),[selection,setSelection]=useState('');
  const [deadlineMode,setDeadlineMode]=useState(false);
+ const [noticeCommitmentReview,setNoticeCommitmentReview]=useState(false);
  const [sourceTimes,setSourceTimes]=useState<{start:string;end:string}|null>(null);
  const generation=useRef(0),locked=useRef(false),mounted=useRef(false),fileInput=useRef<HTMLInputElement>(null);
  const rowInput=useRef<HTMLSelectElement>(null),eventHeading=useRef<HTMLHeadingElement>(null);
@@ -65,15 +67,20 @@ export default function StudentCalendarCapture({googleEvent=false,privateReminde
  }
  function chooseFile(next:File|null){
   if(!next&&fileInput.current)fileInput.current.value='';
-  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setReminderState('idle');setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
+  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setReminderState('idle');setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setNoticeCommitmentReview(false);setError('');setNotice('');
  }
  function switchSourceMode(next:'file'|'paste'|'link'){chooseFile(null);setPaste('');setMode(next);}
  function changePaste(value:string){chooseFile(null);setPaste(value);}
  function changePublicUrl(value:string){chooseFile(null);setPublicEventUrl(value);}
  function changePublicTimeZone(value:string){chooseFile(null);setPublicTimeZone(value);}
  function display(next:CapturePreview){
-  setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);
+  setReview(next);setDraft(next.fields??{...empty,...next.draft});setEditing(!next.fields&&next.canCorrect);setNoticeCommitmentReview(false);
  }
+ function noticeCommitmentSaved(){
+  chooseFile(null);setPaste('');setNotice('Private commitment saved in Your day.');
+  window.dispatchEvent(new Event('oron-student-goal-changed'));window.dispatchEvent(new Event('oron-day-commitment-changed'));
+ }
+ function noticeCommitmentStale(message:string){chooseFile(null);setNoticeCommitmentReview(false);setError(message);}
  async function extract(){
   const text=mode==='paste'?paste:null;
   const selected=mode==='paste'?(text?.trim()?new File([text],'pasted-notice.txt',{type:'text/plain'}):null):file;
@@ -189,13 +196,13 @@ export default function StudentCalendarCapture({googleEvent=false,privateReminde
     <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
    </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
-   <h3 ref={eventHeading} tabIndex={-1}>Review the event</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
+   <h3 ref={eventHeading} tabIndex={-1}>{noticeCommitmentReview?'Review your commitment':'Review the event'}</h3><p>Source {review.source.name} · fingerprint {review.source.fingerprint.slice(0,12)}{review.source.sheet&&<> · {review.source.sheet} · Row {review.source.row}</>}</p>
    {publicSourceUrl&&publicCheckedAt!==null&&<section aria-label="Public source snapshot"><p>Public {publicSourcePlatform} snapshot checked {new Date(publicCheckedAt).toLocaleString()}</p><a href={publicSourceUrl.url.href} target="_blank" rel="noopener noreferrer">Open public {publicSourcePlatform} listing</a></section>}
-   {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Edit pasted notice</Button></section>}
+   {pastedSource!==null&&<section aria-label="Pasted notice"><h4 className="font-semibold">Pasted notice</h4><pre className="whitespace-pre-wrap break-words">{pastedSource}</pre><Button type="button" variant="outline" disabled={busy||noticeCommitmentReview} onClick={()=>void run(discard)}>Edit pasted notice</Button></section>}
    {sourceTimes&&<p>Source start {sourceTimes.start||'missing'} · Source end {sourceTimes.end||'missing'}</p>}
-   <p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>
+   {!noticeCommitmentReview&&<p>Review expires at {new Date(review.expires).toLocaleTimeString()}. Import the file yourself after downloading.</p>}
    {review.question&&<p>{review.question}</p>}
-   {editing?<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void run(correct);}}>
+   {editing&&!noticeCommitmentReview?<form className="grid gap-2" onSubmit={e=>{e.preventDefault();void run(correct);}}>
     <label>Event title<input required maxLength={200} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
     <label><input type="checkbox" checked={draft.allDay} onChange={e=>setDraft({...draft,allDay:e.target.checked,start:'',end:''})}/> All-day event</label>
     <label>{draft.allDay?'Start date':'Start with UTC offset'}<input required type={draft.allDay?'date':'text'} placeholder={draft.allDay?undefined:'2026-12-03T14:00:00+00:00'} value={draft.start} onChange={e=>setDraft({...draft,start:e.target.value})}/></label>
@@ -203,7 +210,7 @@ export default function StudentCalendarCapture({googleEvent=false,privateReminde
     {!draft.allDay&&<label>Event time zone<input required placeholder="Europe/London" maxLength={80} value={draft.timeZone} onChange={e=>setDraft({...draft,timeZone:e.target.value})}/></label>}
     <label>Location<input maxLength={500} value={draft.location} onChange={e=>setDraft({...draft,location:e.target.value})}/></label>
     <Button type="submit" disabled={busy}>Review corrected event</Button>
-   </form>:review.fields&&<><strong>{review.fields.title}</strong>
+   </form>:review.fields&&!noticeCommitmentReview&&<><strong>{review.fields.title}</strong>
     <dl><dt>Start</dt><dd>{shown(review.fields.start,review.fields)}</dd><dt>{review.fields.allDay?'End date (exclusive)':'End'}</dt><dd>{shown(review.fields.end,review.fields)}</dd>
      {!review.fields.allDay&&<><dt>Time zone</dt><dd>{review.fields.timeZone}</dd></>}{review.fields.location&&<><dt>Location</dt><dd>{review.fields.location}</dd></>}</dl>
     {reminderState==='idle'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setEditing(true)}>Edit event details</Button>}
@@ -216,7 +223,8 @@ export default function StudentCalendarCapture({googleEvent=false,privateReminde
     </section>}
     {googleEvent&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void reviewForGoogle()}>Review for Google Calendar</Button>}
     <Button type="button" disabled={busy} onClick={()=>void run(download)}>Approve and download .ics</Button></>}
-   <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>{reminderState==='idle'?'Discard review':'Close event review'}</Button>
+   {privateReminder&&reminderState==='idle'&&review.commitmentDraft&&<StudentNoticeCommitment preview={review} disabled={busy} onPreview={display} onSaved={noticeCommitmentSaved} onSourceStale={noticeCommitmentStale} onReviewChange={setNoticeCommitmentReview}/>}
+   {!noticeCommitmentReview&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>{reminderState==='idle'?'Discard review':'Close event review'}</Button>}
   </section>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
  </Card>;

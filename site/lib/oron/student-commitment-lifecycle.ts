@@ -7,7 +7,7 @@ import {studentGrantCurrent,studentMutationGuard,type StudentGrant} from './stud
 import {db,get,keyGet,seal,unseal,type Data} from './store';
 
 type Action='edit'|'complete'|'dismiss'|'forget';
-export type CommitmentItem={id:string;version:string;gmailSource?:true;source?:PublicDeadlineEvidence;fields:CommitmentFields;deadlineAt:number;overdue:boolean;status:'Unfinished'|'Completed'|'Dismissed'};
+export type CommitmentItem={id:string;version:string;gmailSource?:true;noticeSource?:StudentStudyGoal['deadlineSource'];source?:PublicDeadlineEvidence;fields:CommitmentFields;deadlineAt:number;overdue:boolean;status:'Unfinished'|'Completed'|'Dismissed'};
 export type CommitmentChangeReview={id:string;version:string;review:string;token:string;action:Action;fields:CommitmentFields};
 type Draft={version:string;action:Action;fields:CommitmentFields;at:number|null;expires:number;generation:string|null;invitation?:string};
 const kind='student-study-goal',removed=kind+'-removed';
@@ -19,7 +19,7 @@ export function commitmentItem(g:StudentStudyGoal,now=Date.now()):CommitmentItem
  if(!g.commitment||g.schedule.type!=='once')return null;
  const deadline=g.commitment.deadline??{date:g.schedule.date,time:g.schedule.time,timeZone:g.timeZone};
  const deadlineAt=zonedTimeToUtc(deadline.date,deadline.time,deadline.timeZone);
- return {id:g.id,version:g.version,...(g.hasGmailSource?{gmailSource:true as const}:{}),...(g.commitment.source?{source:g.commitment.source}:{}),deadlineAt,overdue:g.status==='active'&&deadlineAt<now,status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
+ return {id:g.id,version:g.version,...(g.deadlineSource?{noticeSource:g.deadlineSource}:{}),...(g.hasGmailSource?{gmailSource:true as const}:{}),...(g.commitment.source?{source:g.commitment.source}:{}),deadlineAt,overdue:g.status==='active'&&deadlineAt<now,status:g.status==='active'?'Unfinished':g.lastCheckedAt!==null?'Completed':'Dismissed',
   fields:{task:g.title,person:g.commitment.person??'',personState:g.commitment.person?'named':'none',...deadline,...(g.commitment.followUp!==undefined?{followUp:g.commitment.followUp}:{})}};
 }
 export function validateStudentCommitmentFields(value:unknown):CommitmentFields{
@@ -78,7 +78,7 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
  if(action!=='forget'){
   const active=action==='edit';
   const chosen=fields.followUp??{date:fields.date,time:fields.time,timeZone:fields.timeZone};
-  const saved={title:fields.task,nextStep:fields.task,timeZone:chosen.timeZone,tone:goal.tone,schedule:{type:'once',date:chosen.date,time:chosen.time},
+  const saved={...(goal.deadlineSource?{deadlineSource:goal.deadlineSource,workspaceOnly:true}:{}),title:fields.task,nextStep:fields.task,timeZone:chosen.timeZone,tone:goal.tone,schedule:{type:'once',date:chosen.date,time:chosen.time},
    commitment:{person:fields.personState==='named'?fields.person:null,...(fields.followUp!==undefined?{deadline:{date:fields.date,time:fields.time,timeZone:fields.timeZone},followUp:fields.followUp}:{}),...(goal.commitment?.source?{source:goal.commitment.source}:{})},status:active?'active':'stopped',lastCheckedAt:action==='complete'?now:null,nextDueAt:active?draft.at:null};
   resultData={...receipt,...(typeof row.gmailOrigin==='string'?{gmailOrigin:row.gmailOrigin}:{}),version:crypto.randomUUID(),payload:await seal(JSON.stringify(saved),g.scope+':study-goal:'+id),telegram:null};
  }

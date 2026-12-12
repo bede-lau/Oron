@@ -1,3 +1,5 @@
+import {noticeDraft,noticeAction} from './student-notice-commitment';
+import type {CommitmentFields} from './student-commitment-capture';
 import {claimStudentModelSlot} from './student-model-quota';
 import {normalizeAction} from './actions-store';
 import type {CalendarAction} from './action-types';
@@ -8,7 +10,7 @@ import {HttpError} from './auth';
 import {db,keyGet,seal,unseal,type Data} from './store';
 import {studentCaptureGrantEnabled,studentGmailContentEnabled,studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {studentReadBinding} from './student-google-calendar';
-import {localDateTime,validClockTime,validTimeZone} from './schedule-time';
+import {localDateTime,validTimeZone} from './schedule-time';
 import {readPublicEventSnapshot} from './calendar-event-link';
 import {studentPublicEventUrl} from './student-public-event-url';
 import {openStudentGmailCalendarProof,verifyStudentGmailCalendarProof} from './student-gmail-content';
@@ -17,9 +19,10 @@ export type CaptureFields={title:string;start:string;end:string;timeZone:string;
 type GmailBinding={version:string;metadataVersion:string};
 type CaptureSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string;checkedAt?:number;provider?:'gmail'};
 export type WorkbookInspection={kind:'workbook';source:CaptureSource;expires:number;token:string;rows:{sheet:string;row:number;title:string;start:string;end:string;token:string}[]};
-export type CapturePreview={draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
+export type CapturePreview={commitmentDraft?:CommitmentFields;draft?:Partial<CaptureFields>;fields:CaptureFields|null;question:string|null;source:CaptureSource;expires:number;token:string;canCorrect:boolean};
 type DeadlineTicket={kind:'deadline-inspection'|'deadline-row'|'deadline-review';revision:string;expires:number;source:CaptureSource;due?:string;title?:string;reviewId?:string;rows?:{id:string;sheet:string;row:number;source:{name:string;fingerprint:string;sheet:string;row:number};fields:Awaited<ReturnType<typeof import('./student-study-goals').reviewStudyGoal>>['fields'];nextDueAt:number}[]};
-type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean;gmail?:GmailBinding};
+export type NoticeTicket=Ticket;
+type Ticket=Omit<CapturePreview,'token'|'canCorrect'|'commitmentDraft'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean;gmail?:GmailBinding};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
 const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
 const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation,...(g.invitation?[g.invitation]:[])]);
@@ -27,11 +30,11 @@ const stale=()=>new HttpError(409,'This review expired or changed. Select the at
 async function permitted(g:StudentGrant){
  if(!studentCaptureGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar capture unavailable.');
 }
-async function marker(g:StudentGrant,previous:string|null,next:string){
+async function marker(g:StudentGrant,previous:string|null,next:string,unlessSavedId?:string){
  const guard=studentMutationGuard(g);
  if(!studentCaptureGrantEnabled(g))throw stale();
- const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
-  .bind(currentKey(g),next,Date.now(),currentKey(g),previous,...guard.bindings).run();
+ const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${unlessSavedId?' AND NOT EXISTS (SELECT 1 FROM records WHERE id=?)':''}${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
+  .bind(currentKey(g),next,Date.now(),currentKey(g),previous,...(unlessSavedId?[unlessSavedId]:[]),...guard.bindings).run();
  if(!result.meta.changes)throw stale();
 }
 async function claimCaptureQuota(g:StudentGrant,now:number){
@@ -54,7 +57,8 @@ function fieldsOf(input:Data):CaptureFields{
  }catch{throw new HttpError(400,'Check the title, time zone and event dates. The end must follow the start within 31 days. All-day end dates are exclusive.');}
 }
 async function preview(g:StudentGrant,ticket:Ticket):Promise<CapturePreview>{
- const {fields,question,source,expires,draft}=ticket;return {fields,question,source,expires,...(draft?{draft}:{}),canCorrect:ticket.readable,token:await seal(JSON.stringify(ticket),aad(g))};
+ const commitmentDraft=noticeDraft(g,ticket);
+ const {fields,question,source,expires,draft}=ticket;return {...(commitmentDraft?{commitmentDraft}:{}),fields,question,source,expires,...(draft?{draft}:{}),canCorrect:ticket.readable,token:await seal(JSON.stringify(ticket),aad(g))};
 }
 async function current(g:StudentGrant,token:unknown){
  await permitted(g);
@@ -250,6 +254,8 @@ async function publicEvent(g:StudentGrant,input:Data){
 }
 export async function changeStudentCalendar(g:StudentGrant,input:Data){
  if(!input||typeof input.operation!=='string')throw new HttpError(400,'Choose a calendar review action.');
+ if(['reviewNoticeCommitment','confirmNoticeCommitment','cancelNoticeCommitment'].includes(input.operation))
+  return noticeAction(g,input,{current,marker,preview,currentKey});
  if(input.operation==='captureGmailMessage')return captureGmailMessage(g,input);
  if(input.operation==='readPublicEvent')return publicEvent(g,input);
  if(['reviewDeadlines','confirmDeadlines','discardDeadlines'].includes(input.operation))return deadlineAction(g,input);
