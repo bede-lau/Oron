@@ -3,7 +3,7 @@ import {HttpError} from './auth';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,validateStudentGoalFields,workoutSessionAt,type StudentGoalFields} from './student-workout-routine';
 import type {GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
-import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
+import {studentCaptureGrantEnabled,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import type {CommitmentTime,PublicDeadlineEvidence} from './student-commitment-capture';
 
 const KIND='student-study-goal';
@@ -14,7 +14,7 @@ type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
 type CreateOnlyRekey={fromId:string;toId:string};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null;source?:PublicDeadlineEvidence};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
+type DeadlineSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string};
 export type StudentStepOutcome={status:'completed'|'deferred';scheduledFor:number;recordedAt:number};
 export type StudentWorkoutOutcome=StudentStepOutcome&{session:string};
 type Saved=Fields&{workspaceOnly?:boolean;deadlineSource?:DeadlineSource;commitment?:PrivateCommitment;deferredFrom?:number;lastStepOutcome?:StudentStepOutcome;workoutHistory?:StudentWorkoutOutcome[];nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
@@ -210,10 +210,10 @@ export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:strin
   throw new HttpError(409,'This deadline batch changed. Review it again.');
  }
  if(expires<=now||rows.some(r=>r.nextDueAt<=now))throw new HttpError(409,'A deadline or review has passed. Review it again.');
- const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,payload:await seal(JSON.stringify({...row.fields,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
+ const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,workspaceOnly:true,payload:await seal(JSON.stringify({...row.fields,workspaceOnly:true,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
  records.push({id:receipt,kind:'student-deadline-receipt',data:JSON.stringify({reviewId,count:rows.length})});
  const encoded=JSON.stringify(records),at=Date.now();
- if(!studentCaptureEnabled(grant.actor)||!studentStudyEnabled(grant.actor))throw new HttpError(404,'Student deadline capture unavailable.');
+ if(!studentCaptureGrantEnabled(grant)||!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student deadline capture unavailable.');
  const result=await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
   SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.data'),?,? FROM json_each(?)
   WHERE (SELECT value FROM keys WHERE key=?)=? AND ?<? AND ?<?

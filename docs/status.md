@@ -445,3 +445,9 @@ Invited adults can review and confirm a supported public watch from their privat
 ### F08 · Private group invitations for enrolled students
 
 An invited adult can use My groups while the pilot is enabled. A configured host invites the exact account, and the student can review, explicitly join or decline. Signed fixtures verify independent student visibility, task participation, no private journal data in a board, revocation, cleanup and fresh invitation after restoration. The mixed-group test sends one generic alert to each of two explicitly enrolled and opted-in test chats, then blocks a queued alert when access ends before dispatch. Seven focused Chromium checks, five compiled Worker cases, 3,816 backend tests with 19 optional skips, 39 evaluations, TypeScript, lint and build passed. Publication and a live test with consenting students remain pending.
+
+### 12 December · F03 student chat notices
+
+Invited students can open Attach a notice without sending a message. A notice, pasted text, spreadsheet or supported event link can become a reviewed calendar download. A timed event also offers a private reminder at its exact start. It keeps the source name and fingerprint in the encrypted reminder. Approval creates no Google event or Telegram send. Stopped reminders can be forgotten after confirmation.
+
+The focused signed checks passed 31 cases with two optional skips. The first local Worker run encountered a SQLite shared-memory disk error during setup. The rerun passed all three compiled cases, including an actual XLSX file, a peer denial and repeat approval returning the same private reminder. TypeScript passed after correcting the receipt type. The account tests used fixtures. Production and two real student accounts remain separate gates.

@@ -1652,6 +1652,36 @@ test('compiled agreed group plan verifies one private event and fences a changed
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled invited chat capture saves one private reminder from a workbook with no Google enrollment',{timeout:60_000},async t=>{
+ const f=await setup(t),capture=base+'/calendar-capture',goals=base+'/study-goals';
+ const who='student-c',peer='student-d';
+ for(const actor of [who,peer]){
+  const {code}=await f.request('fixture-owner','/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  await f.request(actor,base+'/invitation',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const form=new FormData(),bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
+ form.set('file',new File([bytes],'class-list.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ form.set('consent','inspect-workbook');
+ const workbook=await f.request(who,capture,form);
+ assert.equal(workbook.kind,'workbook');
+ const row=await f.request(who,capture,{operation:'selectRow',token:workbook.rows[2].token});
+ const fields={title:'Study hour',start:'2030-02-14T15:00:00Z',end:'2030-02-14T16:00:00Z',location:'Library',allDay:false,timeZone:'Europe/London'};
+ const revised=await f.request(who,capture,{operation:'correct',token:row.token,fields});
+ const approve={operation:'saveEventReminder',token:revised.token,approved:true};
+ await f.request(peer,capture,approve,409);
+ await f.request(who,capture,{...approve,token:row.token},409);
+ assert.deepEqual((await f.request(who,goals)).goals,[]);
+ const saved=await f.request(who,capture,approve);
+ assert.deepEqual(await f.request(who,capture,approve),saved);
+ const {goals:items}=await f.request(who,goals);
+ assert.equal(items.length,1);assert.equal(items[0].title,fields.title);
+ assert.equal(items[0].workspaceOnly,true);assert.equal(items[0].deadlineSource.name,'class-list.xlsx');
+ assert.equal(items[0].nextDueAt,Date.parse(fields.start));
+ assert.deepEqual((await f.request(peer,goals)).goals,[]);
+ await f.request(who,base+'/google-calendar',undefined,404);
+ assert.deepEqual(f.unexpected,[]);assert.equal(f.modelRequests.length,0);
+});
+
 test('compiled selected workbook event enters a private Google review and fences a discarded source',{timeout:45_000},async t=>{
  const f=await setup(t,{capture:true});
  const capture=base+'/calendar-capture',event=lanes.event.path;

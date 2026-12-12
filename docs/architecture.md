@@ -730,3 +730,9 @@ The owner’s acceptance evaluates source expiry with the D1 statement clock. Th
 Owner intent, tool selection, event extraction and approval have separate jobs. The attachment classifier admits a Calendar review or identifies a request for a provider outcome. An explicit mixed request takes the provider path in either order. The isolated booking router receives only the established capability and the fact that a file was supplied. It may explain the limit or ask a question. It has no file, history, booking authority or Calendar tool.
 
 A direct reference such as “the talk” can bind a single upload on the current turn. The Telegram resolver retains its separate rules for selecting a previous image. The sourced review handler reads the accepted bytes and stores a review. Preparing a draft and approving it remain separate actions. The experiment runners in `evals/` use synthetic inputs and disposable stores and have no production import path.
+
+### F03 student chat notice capture · 12 December
+
+The student workspace selects the capture capability from the current grant. The composer mounts one capture panel beside the unsent message. Students who have capture without chat retain their standalone panel. The panel sends evidence only through the signed capture route. Explicit extraction uses the existing restricted attachment reader. XLSX inspection runs in memory. Public links use the bounded event readers. None of those sources are copied to the conversation or grant Google access.
+
+For an approved timed event, the server reconstructs a one-time study reminder from the sealed title, start and zone. The local time must map back to exactly the reviewed instant. The event UID and review revision fence a single encrypted record and a content-free receipt. Existing deadline batches use the same workspace-only restriction. No new database, provider, job, Google permission or outbound delivery path is introduced.

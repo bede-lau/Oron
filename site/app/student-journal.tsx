@@ -33,7 +33,7 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
   <StudentWorkspaceAccessShell scope={scope}>
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
    {groups&&<Link className="inline-block underline underline-offset-2" href="/group-coordination" prefetch={false}>My groups</Link>}
-   {(studyGoals||invitedStudy)&&<StudentWebChat/>}
+   {(studyGoals||invitedStudy)&&<StudentWebChat calendarCapture={calendarCapture} googleEvent={googleCalendar&&googleEvent}/>}
    {telegram&&<StudentTelegram/>}
    {invitedStudy&&telegram&&<StudentDailyAgenda timeZone="Europe/London"/>}
    {socialRead&&<StudentSocialRead/>}
@@ -44,7 +44,7 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
    {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
    {(studyGoals||invitedStudy)&&<StudentStudyGoals telegram={telegram}/>}
    {healthImport&&<HealthKitReview endpoint="/api/student-workspace/healthkit"/>}
-   {calendarCapture&&<StudentCalendarCapture googleEvent={googleCalendar&&googleEvent}/>}
+   {calendarCapture&&!studyGoals&&!invitedStudy&&<StudentCalendarCapture googleEvent={googleCalendar&&googleEvent}/>}
    {tubeStatus&&<StudentTubeLineStatus/>}
    {tubeStatus&&<StudentTubeArrivals/>}
    {tube&&<StudentTubeTimetable/>}

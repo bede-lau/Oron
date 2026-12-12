@@ -3,6 +3,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
+import StudentCalendarCapture from './student-calendar-capture';
 
 const endpoint='/api/student-workspace/chat';
 type PersonState='named'|'none'|'unresolved';
@@ -44,7 +45,8 @@ function emptyFields():CommitmentFields{return {task:'',person:'',personState:'n
 function timeZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/London';}catch{return 'Europe/London';}}
 function fieldLabel(value:string){return value.trim()||'Not set';}
 
-export default function StudentWebChat(){
+export default function StudentWebChat({calendarCapture=false,googleEvent=false}:{calendarCapture?:boolean;googleEvent?:boolean}={}){
+ const [showCapture,setShowCapture]=useState(false);
  const [envelope,setEnvelope]=useState<ChatEnvelope>({messages:[],review:null});
  const [fields,setFields]=useState<CommitmentFields>(emptyFields);
  const [text,setText]=useState('');
@@ -59,7 +61,7 @@ export default function StudentWebChat(){
   setUnavailable(false);
  },[]);
  const clearPrivateState=useCallback(()=>{
-  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setUnavailable(true);
+  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setUnavailable(true);
  },[]);
  const refresh=useCallback(async()=>{
   const sequence=++loadSequence.current;
@@ -154,10 +156,15 @@ export default function StudentWebChat(){
     <textarea ref={composer} id="student-chat-message" value={text} onChange={event=>{setText(event.target.value);setComposerError('');}} maxLength={600} rows={3} disabled={busy||review?.stage==='ready'} aria-describedby={`student-chat-message-help${composerError?' student-chat-message-error':''}`} aria-invalid={!!composerError} className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-64" placeholder={review?.stage==='ready'?'Save or cancel the reviewed task before continuing':'What would you like help with?'}/>
     <div className="flex flex-wrap items-center justify-between gap-2">
      <p id="student-chat-message-help" className="text-xs text-muted-foreground">{review?.stage==='draft'?'You can ask a follow-up before reviewing the exact task.':review?.stage==='ready'?'Save or cancel the reviewed task before continuing.':`${text.length}/600 characters`}</p>
+     {calendarCapture&&<Button type="button" variant="outline" aria-expanded={showCapture} aria-controls="student-chat-capture" disabled={busy} onClick={()=>setShowCapture(open=>!open)}>{showCapture?'Hide notice':'Attach a notice'}</Button>}
      <Button type="submit" disabled={busy||loading||review?.stage==='ready'||unavailable}>{busy?'Working…':'Send message'}</Button>
     </div>
     {composerError&&<p id="student-chat-message-error" role="alert">{composerError}</p>}
    </form>
+   {calendarCapture&&<div id="student-chat-capture" hidden={!showCapture}>
+    {showCapture&&<p className="mb-2 text-sm text-muted-foreground">No message needed. Review a class notice, timetable or event link here. Your message draft stays separate.</p>}
+    <StudentCalendarCapture googleEvent={googleEvent} privateReminder/>
+   </div>}
   </>}
  </Card>;
 }

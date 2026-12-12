@@ -28,8 +28,9 @@ async function send(body:object|FormData){
  if(!res.ok){const error=await res.json().catch(()=>null) as {error?:string}|null;throw new CaptureRequestError(res.status,error?.error||'Could not complete the calendar review.');}
  return res;
 }
-export default function StudentCalendarCapture({googleEvent=false,initialGmailReview,onCloseGmailReview}:{googleEvent?:boolean;initialGmailReview?:CapturePreview;onCloseGmailReview?:()=>void}){
+export default function StudentCalendarCapture({googleEvent=false,privateReminder=false,initialGmailReview,onCloseGmailReview}:{googleEvent?:boolean;privateReminder?:boolean;initialGmailReview?:CapturePreview;onCloseGmailReview?:()=>void}){
  const headingId=useId();
+ const [reminderState,setReminderState]=useState<'idle'|'uncertain'|'saved'>('idle');
  const [mode,setMode]=useState<'file'|'paste'|'link'>('file'),[paste,setPaste]=useState(''),[pastedSource,setPastedSource]=useState<string|null>(null),[publicEventUrl,setPublicEventUrl]=useState(''),[publicTimeZone,setPublicTimeZone]=useState('UTC');
  const selectedPublicEvent=classifiedPublicEventUrl(publicEventUrl.trim()),selectedProvider=selectedPublicEvent?.provider??'eventbrite',selectedPlatform=publicEventPlatform(selectedProvider);
  const [file,setFile]=useState<File|null>(null),[review,setReview]=useState<CapturePreview|null>(initialGmailReview??null),[draft,setDraft]=useState<CaptureFields>(initialGmailReview?.fields??{...empty,...initialGmailReview?.draft});
@@ -64,7 +65,7 @@ export default function StudentCalendarCapture({googleEvent=false,initialGmailRe
  }
  function chooseFile(next:File|null){
   if(!next&&fileInput.current)fileInput.current.value='';
-  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
+  focusAfter.current=null;generation.current++;locked.current=false;setBusy(false);setFile(next);setReminderState('idle');setSelection('');setInspection(null);setReview(null);setDraft(empty);setEditing(false);setPastedSource(null);setSourceTimes(null);setDeadlineMode(false);setError('');setNotice('');
  }
  function switchSourceMode(next:'file'|'paste'|'link'){chooseFile(null);setPaste('');setMode(next);}
  function changePaste(value:string){chooseFile(null);setPaste(value);}
@@ -112,6 +113,20 @@ export default function StudentCalendarCapture({googleEvent=false,initialGmailRe
   if(!review)return;
   const current=generation.current,next=await (await send({operation:'correct',token:review.token,fields:draft})).json() as CapturePreview;
   if(stillCurrent(current))display(next);
+ }
+ async function saveReminder(){
+  if(!review?.fields||review.fields.allDay||!privateReminder)return;
+  const current=generation.current;
+  try{
+   const result=await (await send({operation:'saveEventReminder',token:review.token,approved:true})).json() as {status?:unknown;ids?:unknown};
+   if(!stillCurrent(current))return;
+   if(result?.status!=='saved'||!Array.isArray(result.ids)||result.ids.length!==1||typeof result.ids[0]!=='string'||!result.ids[0])throw new Error();
+   setReminderState('saved');
+   window.dispatchEvent(new Event('oron-student-goal-changed'));
+  }catch(reason){
+   if(reason instanceof CaptureRequestError&&reason.status<500)throw reason;
+   if(stillCurrent(current))setReminderState('uncertain');
+  }
  }
  async function download(){
   if(!review)return;
@@ -170,7 +185,7 @@ export default function StudentCalendarCapture({googleEvent=false,initialGmailRe
     </section>}
     <p>Up to 1 MiB, 8 sheets, 200 rows per sheet and 32 event rows. Oron processes the workbook in memory and keeps a random review ID and usage counter. Your browser holds the review for up to 15 minutes.</p>
    </>:<><p>Choose one notice or invitation. For PDF, PNG, JPEG, text or CSV, selecting Extract sends its contents to OpenAI under a generic filename to find one event. Oron receives the original filename. Corrections stay within Oron. For an Excel workbook, select an .xlsx file to inspect its event rows within Oron.</p>
-    <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the source file. {googleEvent?'If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review. ':'Oron does not save event details to its database or file storage. '}Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
+    <p>PDF, PNG, JPEG, text or CSV. Up to 4 MB, with a 24,000-character limit for text and CSV. Oron does not save the source file. {googleEvent?'If you choose Google review, Oron temporarily stores the reviewed event details in encrypted form to complete the review. ':privateReminder?'Only a reminder you approve is saved in your workspace. ':'Oron does not save event details to its database or file storage. '}Your browser holds the review for up to 15 minutes. Oron records a random review ID and usage counter.</p>
     <Button type="button" disabled={!file||busy} onClick={()=>void run(extract)}>Extract event for review</Button>
    </>}</>}
   </>:<section aria-label="Review event file" className="space-y-3">
@@ -191,10 +206,17 @@ export default function StudentCalendarCapture({googleEvent=false,initialGmailRe
    </form>:review.fields&&<><strong>{review.fields.title}</strong>
     <dl><dt>Start</dt><dd>{shown(review.fields.start,review.fields)}</dd><dt>{review.fields.allDay?'End date (exclusive)':'End'}</dt><dd>{shown(review.fields.end,review.fields)}</dd>
      {!review.fields.allDay&&<><dt>Time zone</dt><dd>{review.fields.timeZone}</dd></>}{review.fields.location&&<><dt>Location</dt><dd>{review.fields.location}</dd></>}</dl>
-    <Button type="button" variant="outline" disabled={busy} onClick={()=>setEditing(true)}>Edit event details</Button>
+    {reminderState==='idle'&&<Button type="button" variant="outline" disabled={busy} onClick={()=>setEditing(true)}>Edit event details</Button>}
+    {privateReminder&&!review.fields.allDay&&!review.question&&review.canCorrect&&<section aria-label="Private reminder" className="space-y-2">
+     {reminderState==='saved'?<p role="status">Saved a private reminder for the event start. You can find it under Study goals.</p>:<>
+      <p>Save this title and start time in your workspace with the source name and fingerprint. No Telegram alert or calendar change.</p>
+      {reminderState==='uncertain'&&<p role="alert">The save could not be confirmed. Retry this review to check the same reminder.</p>}
+      <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(saveReminder)}>{reminderState==='uncertain'?'Retry reminder save':'Save private reminder at start'}</Button>
+     </>}
+    </section>}
     {googleEvent&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void reviewForGoogle()}>Review for Google Calendar</Button>}
     <Button type="button" disabled={busy} onClick={()=>void run(download)}>Approve and download .ics</Button></>}
-   <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>Discard review</Button>
+   <Button type="button" variant="outline" disabled={busy} onClick={()=>void run(discard)}>{reminderState==='idle'?'Discard review':'Close event review'}</Button>
   </section>}
   {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
  </Card>;

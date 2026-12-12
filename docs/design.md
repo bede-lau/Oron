@@ -974,3 +974,15 @@ Hold a signed acceptance after an eligible source read until the source expires.
 For “Book this”, explain the limit and ask for the event link. A calendar copy is optional. For “Schedule this” with a clear invitation, show the details for review. A poster offering a slot still needs a choice between a Calendar copy and a provider booking. Never use the copy as proof of a reservation. When the owner includes both operations, explain the provider limitation before starting a separate Calendar flow.
 
 The router may see a bounded description of a provider request. The caption and the selected upload remain with their owner. The attachment handler checks event evidence, including corrections and ambiguity. Test the rendered follow-up as well as the persisted review and the absence of an action.
+
+### F03 · Chat notice verification matrix, 12 December
+
+| Component | Contract and extension boundary | Evidence |
+| --- | --- | --- |
+| Student admission | One grant predicate for page, API and write. Existing static allowlist remains, and invited tickets include the exact admission and generation. | Signed invitation, peer denial, revoke at database write and restore |
+| Student chat | One embedded source review reuses the standalone component. Selecting evidence and sending text are separate actions. | Signed empty conversation after capture, draft preservation in the original UI check |
+| Event review | Download remains independent. A strict saveEventReminder request accepts only a current, complete, readable, timed non-Gmail preview and explicit approval. | Signed mutation, all-day, stale token and time-zone checks |
+| Study ledger | One conditional batch with encrypted provenance, current access, expiry, capacity and identity checks. Reuse the original UID on retries. Private entries cannot be promoted to Telegram. | Concurrent retry, opt-in rejection, stop and forget, replay denial and compiled XLSX import |
+| Recovery | A lost receipt offers the same request again. Stale or expired reviews require a new source review. | Synthetic signed requests and compiled Worker with two separate granted accounts |
+
+Existing active event reviews keep their original format for static roster accounts. Invited students had no prior capture tickets. The change adds no migration. Live enrollment, provider accuracy and production latency remain separately measured.
