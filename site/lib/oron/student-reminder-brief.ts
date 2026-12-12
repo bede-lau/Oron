@@ -1,4 +1,4 @@
-import {commitmentItem,type CommitmentItem} from './student-commitment-lifecycle';
+import {commitmentItem,studentReminderCursorContext,type CommitmentItem} from './student-commitment-lifecycle';
 import {studentGoogleEnabled} from './student-workspace';
 import {HttpError} from './auth';
 import {exactCommitmentZone,extractPastedStudentCommitment,extractStudentCommitment,literalPerson,startsStudentCommitment,type CommitmentFields} from './student-commitment-capture';
@@ -17,7 +17,7 @@ type ReminderCommitmentCandidate=Pick<CommitmentFields,'person'|'date'|'time'|'t
 export type StudentDayResult={message:string;commitments?:CommitmentItem[];captureText?:string;commitmentFields?:CommitmentFields;reminderCommitment?:ReminderCommitmentCandidate;version?:string;stage?:'pending'|'review'|'saved'|'cancelled';items?:DayItem[];reminders?:{id:string;version:string;title:string;at:number;telegram:boolean;workspaceOnly?:true;overdue?:boolean;commitment?:{person:string|null}}[];date?:string;timeZone?:string;calendarVersion?:string|null};
 type Options={commitmentFields?:CommitmentFields;reviewReminderAsCommitment?:boolean;pastedCommitment?:boolean;sourceGuard?:ReturnType<typeof studentMutationGuard>;binding?:StudentDeliveryBinding;updateId?:number;version?:string|null;timeZone?:string;notifyTelegram?:boolean;target?:ReminderTarget};
 type Pending={captureText?:string;captureKind?:{type:'pasted';timeZone:string};retainedPerson?:{person:string|null};draft:CommitmentProposal;commitmentFields?:CommitmentFields;token?:string;notify:boolean;target?:ReminderTarget};
-type Envelope={targetId?:string;savedVersion?:string;version:string;generation:string|null;channel:string;expires:number;update:number;sealed:string|null};
+type Envelope={targetId?:string;savedVersion?:string;version:string;generation:string|null;invitation?:string;channel:string;expires:number;update:number;sealed:string|null};
 const keyFor=(grant:StudentGrant,binding?:StudentDeliveryBinding)=>'student-reminder-chat:'+(binding?'telegram:':'web:')+grant.scope;
 
 function reminderCandidate(pending:Pending):ReminderCommitmentCandidate|undefined{
@@ -101,15 +101,16 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
  const timeOnly=/^(?:at )?\d{1,2}(?::\d\d)?\s*(?:am|pm)?[.!]?$/i.test(message);
  if(!capture&&!edit&&!convert&&!move&&!rename&&!command&&!begins&&!correction&&!timeOnly&&!dayAndTime)return null;
  const key=keyFor(grant,options.binding),channel=options.binding?.version??'web';
- const context=JSON.stringify([key,grant.generation,channel]);
+ const context=studentReminderCursorContext(grant,key,channel);
  const channelGuard=options.binding?studentDeliveryGuard(grant,options.binding):studentMutationGuard(grant);
  const guard=options.sourceGuard?{sql:channelGuard.sql+options.sourceGuard.sql,bindings:[...channelGuard.bindings,...options.sourceGuard.bindings]}:channelGuard;
- const raw=await keyGet(key), envelope=raw?JSON.parse(raw) as Envelope:null;
- if(command==='confirm'&&!options.binding&&options.version&&envelope?.savedVersion===options.version&&envelope.generation===grant.generation&&envelope.expires>now)
+ const raw=await keyGet(key);let envelope=raw?JSON.parse(raw) as Envelope:null;
+ if(envelope&&(envelope.generation!==grant.generation||envelope.invitation!==grant.invitation))envelope=null;
+ if(command==='confirm'&&!options.binding&&options.version&&envelope?.savedVersion===options.version&&envelope.generation===grant.generation&&envelope.invitation===grant.invitation&&envelope.expires>now)
   return {stage:'saved',message:'This commitment was already saved. Your current private reminders show its latest details.'};
- if(options.version&&envelope?.version!==options.version)throw new HttpError(409,'This reminder review changed. Refresh your workspace.');
+ if(options.version&&(envelope?.version!==options.version||envelope.invitation!==grant.invitation))throw new HttpError(409,'This reminder review changed. Refresh your workspace.');
  if(envelope?.channel===channel&&options.updateId!==undefined&&envelope.update>=options.updateId)return null;
- const pending=envelope?.channel===channel&&envelope.generation===grant.generation&&envelope.expires>now&&envelope.sealed
+ const pending=envelope?.channel===channel&&envelope.generation===grant.generation&&envelope.invitation===grant.invitation&&envelope.expires>now&&envelope.sealed
   ?JSON.parse(await unseal(envelope.sealed,context)) as Pending:null;
  if(pastedCommitment&&pending){
   if(pending.captureKind?.type==='pasted'&&pending.captureText===text&&pending.captureKind.timeZone===options.timeZone&&pending.commitmentFields){
@@ -118,14 +119,16 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   throw new HttpError(409,'Finish or cancel your current reminder review before opening a pasted commitment.');
  }
  async function save(next:Pending|null,savedVersion?:string,savedTarget?:string){
-  const version=crypto.randomUUID();
-  const value=JSON.stringify({version,savedVersion,targetId:next?.target?.id??savedTarget,generation:grant.generation,channel,expires:now+10*60_000,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
+  const version=crypto.randomUUID(),expires=now+10*60_000;
+  const value=JSON.stringify({version,savedVersion,targetId:next?.target?.id??savedTarget,generation:grant.generation,...(grant.invitation?{invitation:grant.invitation}:{}),channel,expires,update:options.updateId??0,sealed:next?await seal(JSON.stringify(next),context):null} satisfies Envelope);
   const targetFence=next?.target?" AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND kind='student-study-goal' AND json_extract(data,'$.version')=?)":'';
   const targetPins=next?.target?[grant.scope,next.target.id,next.target.version]:[];
   // An ordinary confirmation may have written its reminder before it clears this draft.
   const conversionFence=convert&&pending?" AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND kind='student-study-goal')":'';
   const conversionPins=convert&&pending?[grant.scope,pending.draft.id]:[];
-  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${targetFence}${conversionFence} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings,...targetPins,...conversionPins).run();
+  const expiryFence=next?" AND ?>round(unixepoch('subsec')*1000)":'';
+  const expiryPins=next?[expires]:[];
+  const r=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql}${targetFence}${conversionFence}${expiryFence} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).bind(key,value,now,key,raw,...guard.bindings,...targetPins,...conversionPins,...expiryPins).run();
   if(!r.meta.changes){
    const latest=savedVersion?await keyGet(key):null;
    if(!latest||JSON.parse(latest).savedVersion!==savedVersion)throw new HttpError(409,'Another reminder reply arrived first. Check the latest review.');
@@ -176,7 +179,7 @@ export async function studentDayTurn(grant:StudentGrant,text:string,options:Opti
   if(command==='cancel'){await save(null);return {stage:'cancelled',message:'Reminder review cancelled.'};}
   if(pending.commitmentFields&&!pending.token)return {stage:'pending',version:envelope!.version,captureText:pending.captureText,commitmentFields:pending.commitmentFields,message:'Review the task, person and deadline before saving.'};
   if(!pending.token||(!pending.commitmentFields&&!pending.draft.reminder))return {stage:'pending',version:envelope!.version,message:'What time should I use for this reminder?'};
-  const goal=await confirmStudyGoal(grant,pending.token,now,{sql:guard.sql+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,key,raw!]});
+  const goal=await confirmStudyGoal(grant,pending.token,now,{sql:guard.sql+' AND (SELECT value FROM keys WHERE key=?)=?',bindings:[...guard.bindings,key,raw!] },envelope!.expires);
   await save(null,goal.commitment?envelope!.version:undefined,goal.commitment?goal.id:undefined);
   if(goal.commitment){const due=goal.commitment.deadline??pending.commitmentFields??{date:pending.draft.reminder!.date,time:pending.draft.reminder!.time,timeZone:goal.timeZone};return {stage:'saved',message:(pending.target?'Rescheduled follow-up for “':'Saved “')+goal.title+'” in your private workspace. Person: '+(goal.commitment.person??'No person')+'. Due '+due.date+' at '+due.time+' '+due.timeZone+'.'};}
   return {stage:'saved',message:(pending.target?'Rescheduled “':'Saved “')+goal.title+'” for '+(pending.commitmentFields?.date??pending.draft.reminder!.date)+' at '+(pending.commitmentFields?.time??pending.draft.reminder!.time)+' '+(pending.commitmentFields?.timeZone??goal.timeZone)+'.'};

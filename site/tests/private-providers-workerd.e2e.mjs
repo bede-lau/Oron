@@ -35,7 +35,7 @@ async function openWorker(t,handle,allowCancellation=false){
   bindings:{SITE_OWNER_PRIVATE:'true',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,28).toString('base64'),
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
-   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,STUDENT_RAIL_JOURNEY_PARTICIPANTS:roster,
+   STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,STUDENT_RAIL_JOURNEY_PARTICIPANTS:JSON.stringify([a,b,'day-student']),
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
@@ -148,6 +148,17 @@ test('compiled invited Your day keeps the timetable, unfinished work and journal
  const own=await view(actor);
  assert.equal(own.reminders.filter(r=>r.title==='Take a short walk'&&r.workspaceOnly&&!r.telegram).length,1);
  assert.doesNotMatch(JSON.stringify(own),/Personal reflection/);
+ const rail=root+'rail-journey',query={operation:'search',query:'KGX'};
+ await f.api(peer,rail,query,404);
+ assert.equal((await f.api(actor,rail,query)).stations[0].code,'KGX');
+ const journey=await f.api(actor,rail,{operation:'preview',from:'KGX',to:'EDB',date:tomorrow,time:'16:30'});
+ assert.equal(new URL(journey.plannerUrl).origin,'https://www.nationalrail.co.uk');
+ const train=await f.api(actor,rail,{operation:'reviewFollowUp',token:journey.token,date:tomorrow,time:'13:30'});
+ assert.doesNotMatch(JSON.stringify(await view(actor)),/Edinburgh/);
+ for(let i=0;i<2;i++)assert.equal((await f.api(actor,rail,{operation:'confirmFollowUp',token:train.token,approved:true})).kind,'follow-up-saved');
+ assert.equal((await view(actor)).commitments.filter(item=>item.fields.task.includes('Edinburgh')).length,1);
+ assert.doesNotMatch(JSON.stringify(await view(peer)),/Edinburgh/);
+ assert.deepEqual(f.unexpected,[]);
  assert.doesNotMatch(JSON.stringify(await view(peer)),/Private seminar|Maya|seminar notes|Personal reflection|Take a short walk/);
 });
 

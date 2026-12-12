@@ -968,3 +968,9 @@ Gmail receipt reuse requires a current source and current revision references on
 ## Immediate web commitment settlement
 
 The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.
+
+### 12 December · Workspace access for day planning
+
+The route registry accepts named checks from the workspace module. Checks ending in GrantEnabled must accept a StudentGrant and other enabled checks take the actor ID. The route authenticates the actor and resolves the active workspace before calling the selected check. The service and write predicates retain their own validation. A new grant check can be exported and registered without editing dispatch.
+
+Private day planning uses the study grant. The calendar importer, growth reminder, voice permission and deadline reader each maintain their own review and consent requirements. Rail additionally requires explicit participant configuration for the same actor. Search uses the bundled station index and only creates a National Rail link. No booking, account access, model routing or scheduler behavior changes.
