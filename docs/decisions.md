@@ -1326,3 +1326,15 @@ The receipt parser treated unreadable dates as missing. Numeric-text epoch deadl
 ## Settle a verified direct action before the web response
 
 The web action routes resumed linked workflows in the background, but a direct commitment stayed open until the scheduler ran. A background callback could still race the next chat turn. Await the bounded, action-specific settlement on the web path once the provider receipt is durable. Reuse the existing direct outcome contract and the sparse commitment recovery predicate. Keep the independent observation and workflow paths intact. A failed local settlement must preserve the successful receipt for scheduled repair.
+
+### 12 December · Publish the student and budget release together
+
+Publish the exact combination that passed both PR checks, preserving the v403 conversation, provider and scheduler changes. Keep the existing Site, audience, data and provider access. The production build uses the checked-in lockfile. Restored eleven missing local dependencies from a matching tested install without replacing existing packages. Local response tests use signed Node requests, SQLite and workerd. Hosted UI regression tests use headless WebKit and isolated, loopback-only uploads. Student health devices, live bank access and separately signed pilot accounts remain outside this verification.
+
+### 12 December · An invitation opens Your day and keeps optional tools separate
+
+Use the accepted student grant for private day planning, selected timetable events, reviewed deadlines and growth reminders. Preserve existing roster access. A linked Telegram account and explicit one-note consent are required for voice. Public deadline reads require a selected supported URL and consent. No additional Google, contacts, bank or merchant permission follows from admission.
+
+Bind drafts and acknowledgements to the active admission and workspace generation. Check expiry when the database applies the change, including an earlier newly selected due time. This closes the gap between preparing a write and executing it. An exact retry can acknowledge a previously committed action. A fresh review cannot inherit approval from a different invitation.
+
+Keep local rail planning restricted to the existing rail participant list. Let an accepted invitation satisfy the workspace prerequisite for a listed person. Use the same rail check for the page, route, service and access summary. Derive grant-aware route checks from the typed workspace exports so a new check need not extend a list of special cases. A student chooses whether to open National Rail. Only a separately confirmed private follow-up is saved.

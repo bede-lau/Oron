@@ -19,7 +19,6 @@ import StudentCalendarCapture from './student-calendar-capture';
 import StudentMemoryPanel from './student-memory';
 import StudentGoogleCalendar from './student-google-calendar';
 import StudentDay from './student-day';
-import StudentDailyAgenda from './student-daily-agenda';
 import HealthKitReview from './oron-healthkit-review';
 import StudentWatches from './student-public-watches';
 import StudentTelegram from './student-telegram';
@@ -35,10 +34,9 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
    {groups&&<Link className="inline-block underline underline-offset-2" href="/group-coordination" prefetch={false}>My groups</Link>}
    {(studyGoals||invitedStudy)&&<StudentWebChat calendarCapture={calendarCapture} googleEvent={googleCalendar&&googleEvent}/>}
    {telegram&&<StudentTelegram/>}
-   {invitedStudy&&telegram&&<StudentDailyAgenda timeZone="Europe/London"/>}
    {socialRead&&<StudentSocialRead/>}
    {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals||invitedStudy}/>}
-   {studyGoals&&<StudentDay telegram={telegram} googleCalendar={googleCalendar} gmail={gmail}/>}
+   {(studyGoals||invitedStudy)&&<StudentDay telegram={telegram} googleCalendar={googleCalendar} gmail={gmail}/>}
    {contacts&&<StudentContacts/>}
    {gmail&&<StudentGoogleCalendar gmail calendarCapture={calendarCapture} canCreate={googleCalendar&&googleEvent}/>}
    {googleCalendar&&<StudentGoogleCalendar canCreate={googleEvent}/>}
@@ -49,7 +47,7 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
    {tubeStatus&&<StudentTubeArrivals/>}
    {tube&&<StudentTubeTimetable/>}
    {tube&&<StudentTubeFares/>}
-   {railJourney&&<StudentRailJourney canFollowUp={studyGoals}/>}
+   {railJourney&&<StudentRailJourney canFollowUp={studyGoals||invitedStudy}/>}
    {busArrivals&&<StudentBusArrivals/>}
    {busArrivals&&<StudentCycleHire/>}
    {appointments&&<StudentAppointments/>}
@@ -60,7 +58,7 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
    {secFilings&&<StudentSecFilings/>}
    <StudentMemoryPanel key={scope} scope={scope}/>
    {spendingLedger&&<SpendingLedgerPanel endpoint="/api/student-workspace/spending-ledger" telegram={telegram}/>}
-   <WellbeingJournal apiPath="/api/student-workspace/journal" growthReminders={studyGoals}/>
+   <WellbeingJournal apiPath="/api/student-workspace/journal" growthReminders={studyGoals||invitedStudy}/>
   </StudentWorkspaceAccessShell>
  </main>;
 }
