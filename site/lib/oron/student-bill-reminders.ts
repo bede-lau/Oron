@@ -4,7 +4,7 @@ import {validClockTime,validTimeZone} from './schedule-time';
 import {carryBillReceipts,studentBillId,studentBillKind,studentBillSource,type LedgerEntry} from './spending-ledger';
 import {db,get,seal,unseal,type Data,type RecordItem} from './store';
 import {studentDeliveryBinding,studentDeliveryGuard} from './student-telegram';
-import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentLedgerGrantEnabled,studentLedgerReviewContext,studentMutationGuard,type StudentGrant} from './student-workspace';
 
 export const billMessage='You have a private bill reminder in Oron.';
 type Times={dueDate:string;dueTime:string;remindDate:string;remindTime:string;timeZone:string;remindAt:number;dueAt:number};
@@ -14,7 +14,7 @@ export type BillView={entryId:string;version:string;status:string;reason?:string
 const stale=()=>new HttpError(409,'The entry, reminder, or private chat changed. Open the ledger and review it again.');
 const aad=(g:StudentGrant)=>g.scope+':bill-reminder:';
 async function allowed(g:StudentGrant){
- if(!studentLedgerEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student bill reminders unavailable.');
+ if(!studentLedgerGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student bill reminders unavailable.');
 }
 function instant(date:unknown,time:unknown,zone:string,now:number){
  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!validClockTime(time))throw new HttpError(400,'Choose an exact local date and time.');
@@ -64,11 +64,11 @@ export async function reviewStudentBill(g:StudentGrant,input:Data,now=Date.now()
  const saved=await db().prepare("INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT json_extract(data,'$.version') FROM records WHERE owner=? AND kind=? AND id=?) IS ?"+source.guard.sql+guard.sql+" ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at")
   .bind(aad(g)+entryId,review,now,g.scope,studentBillKind,id,previous,...source.guard.bindings,...guard.bindings).run();
  if(!saved.meta.changes)throw stale();
- return {action,source:source.entry,times,chatSuffix:chat?.chatId.slice(-4)??null,message:chat?billMessage:null,token:await seal(JSON.stringify(draft),aad(g)+'review')};
+ return {action,source:source.entry,times,chatSuffix:chat?.chatId.slice(-4)??null,message:chat?billMessage:null,token:await seal(JSON.stringify(draft),studentLedgerReviewContext(g,aad(g)+'review'))};
 }
 export async function confirmStudentBill(g:StudentGrant,input:Data,now=Date.now()){
  await allowed(g);let p:Proposal;
- try{if(input.confirmed!==true||typeof input.token!=='string'||input.token.length>8000)throw stale();p=JSON.parse(await unseal(input.token,aad(g)+'review'));}catch{throw stale();}
+ try{if(input.confirmed!==true||typeof input.token!=='string'||input.token.length>8000)throw stale();p=JSON.parse(await unseal(input.token,studentLedgerReviewContext(g,aad(g)+'review')));}catch{throw stale();}
  if(p.generation!==g.generation)throw stale();
  const id=studentBillId(g.scope,p.entryId);
  for(let tries=0;tries<3;tries++){
@@ -83,8 +83,8 @@ export async function confirmStudentBill(g:StudentGrant,input:Data,now=Date.now(
    {status:'active',payload:await seal(JSON.stringify(p.times),aad(g)+id),telegram:binding?{enabled:true,bindingVersion:binding.version,dueAt:p.times!.remindAt,readyAt:p.times!.remindAt,attempts:0}:null})};
   const writeAt=Math.max(now,Date.now());
   if(p.expires<=writeAt||p.action==='save'&&p.times!.remindAt<=writeAt)throw stale();
-  const updated=await db().prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE (SELECT value FROM keys WHERE key=?)=? AND (SELECT json_extract(data,'$.version') FROM records WHERE owner=? AND kind=? AND id=?) IS ?"+source.guard.sql+guard.sql+" ON CONFLICT(id) DO UPDATE SET data=CASE WHEN json_extract(records.data,'$.generation') IS json_extract(excluded.data,'$.generation') THEN "+carryBillReceipts('excluded.data','records.data')+" ELSE excluded.data END,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind")
-   .bind(id,g.scope,studentBillKind,JSON.stringify(data),now,now,aad(g)+p.entryId,p.review,g.scope,studentBillKind,id,p.previous,...source.guard.bindings,...guard.bindings).run();
+  const updated=await db().prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,?,?,?,? WHERE ?>round(unixepoch('subsec')*1000) AND (SELECT value FROM keys WHERE key=?)=? AND (SELECT json_extract(data,'$.version') FROM records WHERE owner=? AND kind=? AND id=?) IS ?"+source.guard.sql+guard.sql+" ON CONFLICT(id) DO UPDATE SET data=CASE WHEN json_extract(records.data,'$.generation') IS json_extract(excluded.data,'$.generation') THEN "+carryBillReceipts('excluded.data','records.data')+" ELSE excluded.data END,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind")
+   .bind(id,g.scope,studentBillKind,JSON.stringify(data),now,now,Math.min(p.expires,p.action==='save'?p.times!.remindAt:p.expires),aad(g)+p.entryId,p.review,g.scope,studentBillKind,id,p.previous,...source.guard.bindings,...guard.bindings).run();
   if(updated.meta.changes)return {saved:true};
  }
  throw stale();

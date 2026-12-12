@@ -1969,6 +1969,33 @@ test('compiled group keeps an agreed plan after an unrelated availability withdr
  assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled invited ledger stays separate from the bank sandbox, owner and other students',{timeout:35_000},async t=>{
+ const f=await setup(t),ledger=base+'/spending-ledger',student='ledger-c',peer='ledger-d';
+ for(const actor of [student,peer]){
+  await f.request(actor,ledger,undefined,404);
+  const {code}=await f.request('fixture-owner','/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  await f.request(actor,base+'/invitation',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+  await f.request(actor,'/api/bank-sandbox',undefined,403);
+  await f.request(actor,'/api/spending-ledger',undefined,403);
+ }
+ const fields={date:'2026-12-01',amount:'1.235',currency:'KWD',kind:'expense',basis:'estimated',category:'Campus bus'};
+ const draft=await f.request(student,ledger+'/review',{operation:'add',id:crypto.randomUUID(),expectedVersion:null,fields});
+ const approve={confirmed:true,token:draft.token};
+ await f.request(peer,ledger+'/confirm',approve,409);
+ const result=await f.request(student,ledger+'/confirm',approve);
+ assert.deepEqual(await f.request(student,ledger+'/confirm',approve),result);
+ assert.equal(result.entries.length,1);assert.equal(result.entries[0].amountMinor,1235);
+ assert.equal(result.entries[0].basis,'estimated');assert.equal(result.entries[0].currency,'KWD');
+ assert.deepEqual((await f.request(peer,ledger)).entries,[]);
+ const path=ledger+'/budgets',target=await f.request(student,path,{operation:'review',month:'2026-12',currency:'KWD',category:'Campus bus',limit:'8',buffer:'0.005',expectedVersion:null});
+ await f.request(peer,path,{operation:'confirm',token:target.token,approved:true},409);
+ await f.request(student,path,{operation:'confirm',token:target.token,approved:true});
+ const saved=await f.request(student,path+'?month=2026-12');
+ assert.equal(saved.targets[0].bufferMinor,5);
+ assert.deepEqual((await f.request(peer,path+'?month=2026-12')).targets,[]);
+ assert.deepEqual(f.unexpected,[]);assert.deepEqual(f.calls,[]);assert.equal(f.modelRequests.length,0);
+});
+
 test('compiled student subscription forecast keeps recurring estimates separate from recorded spending',{timeout:30_000},async t=>{
  const f=await setup(t,{ledger:true});
  const ledger='/api/student-workspace/spending-ledger',path=ledger+'/subscriptions';
