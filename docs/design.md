@@ -1266,3 +1266,9 @@ Test absent, malformed, equal, earlier and later deadlines for each proof partic
 | Telegram relay | Build in isolation. In the compiled worker, reject the wrong method, route, query, secret, media type, malformed update and oversized body before forwarding. Forward valid fixture requests once to an intercepted service. Never expose the upstream body or follow a redirect. |
 | Private Site | Apply all migrations to a local D1 instance. Verify owner-scoped reads, deletion and recovery. |
 | Both | Start the local preview and confirm the connector bridge rejects requests without its preview capability. Cross-origin sign-in attempts must fail. |
+
+## Source expiry and cleanup verification
+
+Exercise the same timestamp in JavaScript, SQLite and the actual D1 source guard. Include direct sources, stored references and wiki ancestry, dates on either side of a cutoff, UTC midnight, invalid hour 24, and sub-millisecond digits with signed offsets. A stale or invalid value permits zero dependent writes. Retain compiled Calendar continuation, signed privacy reads and legacy receipt recovery tests to exercise fully nested statements.
+
+For both student cleanup functions, upgrade a populated database. Compare surviving keys across multiple scopes, tied update times, missing and malformed fields and up to three cleanup batches. Confirm the scheduler still expires memory reviews at equality and retires at most 100 eligible watch tombstones per call. Inspect both plans and D1 rows read with unrelated messages present.

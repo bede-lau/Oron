@@ -8,7 +8,7 @@ import {purgeStudentWatchTombstones} from '../lib/oron/student-public-watch.ts';
 
 const memory='student-text-memory-review',watch='student-public-page-watch-delete-tombstone';
 const now=1700000000000;
-for(const count of [0,1,99,100,101,211])test('signed student cleanup preserves the cutoff and oldest-first cap with '+count+' expired watches',async t=>{
+for(const count of [0,1,99,100,101,211])test('student cleanup preserves the cutoff and oldest-first cap with '+count+' expired watches',async t=>{
  const db=new DatabaseSync(':memory:');
  const previous=env.DB;
  t.after(()=>{env.DB=previous;db.close();});
@@ -46,4 +46,3 @@ for(const count of [0,1,99,100,101,211])test('signed student cleanup preserves t
   assert.ok(!plan.some(line=>line==='SCAN records'||line.includes('TEMP B-TREE')),plan.join(', '));
  }
 });
-

@@ -42,12 +42,17 @@ export function sourceExpiryIsCurrentSql(value: string, cutoff = "round(unixepoc
     WHEN expiry_text<>'' AND expiry_text NOT GLOB '*[^0-9]*' THEN CAST(expiry_text AS REAL)
     WHEN expiry_text NOT GLOB '*[^0-9eE+.-]*' AND json_valid(expiry_text,2) THEN CAST(expiry_text AS REAL)
   END`;
-  // Keep the parser at its own query level for D1's guarded-write depth limit.
-  return `EXISTS (SELECT 1 FROM (
-    SELECT *,substr(expiry_text,1,length(expiry_text)-length(zone)) AS wall FROM (
-      SELECT *,CASE WHEN expiry_text GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN substr(expiry_text,-6)
-        WHEN expiry_text GLOB '*[+-][0-9][0-9][0-9][0-9]' THEN substr(expiry_text,-5)
-        WHEN expiry_text GLOB '*Z' THEN 'Z' ELSE '' END AS zone FROM (
-        SELECT expiry_value,upper(trim(expiry_value,${expiryWhitespace})) AS expiry_text FROM (SELECT ${value} AS expiry_value))))
-    WHERE expiry_value IS NULL OR NULLIF((${deadline}),1e999)>(${cutoff}))`;
+  // Keep the clock comparison shallow in nested D1 write guards. A single
+  // correlated row prevents SQLite from expanding the parser at every use.
+  return `EXISTS (WITH expiry_input AS (
+    SELECT expiry_value,upper(trim(expiry_value,${expiryWhitespace})) AS expiry_text FROM (SELECT ${value} AS expiry_value)
+  ), expiry_zone AS (
+    SELECT *,CASE WHEN expiry_text GLOB '*[+-][0-9][0-9]:[0-9][0-9]' THEN substr(expiry_text,-6)
+      WHEN expiry_text GLOB '*[+-][0-9][0-9][0-9][0-9]' THEN substr(expiry_text,-5)
+      WHEN expiry_text GLOB '*Z' THEN 'Z' ELSE '' END AS zone FROM expiry_input
+  ), expiry_clock AS (
+    SELECT *,substr(expiry_text,1,length(expiry_text)-length(zone)) AS wall FROM expiry_zone LIMIT 1 OFFSET 0
+  ), expiry_result AS (
+    SELECT expiry_value,${deadline} AS instant FROM expiry_clock LIMIT 1 OFFSET 0
+  ) SELECT 1 FROM expiry_result WHERE expiry_value IS NULL OR NULLIF(instant,1e999)>(${cutoff}))`;
 }

@@ -968,3 +968,9 @@ Gmail receipt reuse requires a current source and current revision references on
 ## Independent relay and Site packages
 
 The Telegram relay is a separately packaged, stateless webhook worker. Its entry calls `relayTelegram` directly. The private Site owns account sessions, request-scoped connectors and D1 access through `lib/oron/store.ts`. Each package keeps its own preview plugin and Drizzle schema entry. The relay has no database binding.
+
+## Source deadlines and scheduled student retention
+
+Source reads and guarded writes accept numeric milliseconds or valid calendar instants. An absent deadline stays unrestricted. A date or clock without a zone uses UTC. Explicit offsets may include or omit their colon. Only exact midnight may use hour 24. Inside a write, evaluate the source and inherited references at the existing admission cutoff with no separate permission read. The SQL predicate keeps parsing in single-row common table expressions so that nested proofs fit D1's expression limit.
+
+Memory review expiry and watch tombstone expiry use separate partial indexes on update time. They cover only the retained record kind for the respective cleanup. Existing expiry predicates and the 100-row watch cap remain authoritative. No new provider route or permission is introduced.
