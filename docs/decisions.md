@@ -1262,3 +1262,9 @@ A time alone can answer either the start or the end question. Keep the ordered q
 Build the student release on the exact published v401 source (Desktop 5fb91a58, Sites ab4d475d). The shared route guard checks the specific capability against the signed grant before and after work. Only the explicit invitation capabilities use grant-based checks. The owner privacy revision, prior student admission, provider permissions and the write-time source and notice expiry rules remain in force.
 
 Include the Calendar correction from aa083209. A short answer can complete the previous unexpired question about a selected source. Provider offers retain their separate booking limits, and answering never approves a Calendar write. Local response checks use Node, SQLite and the compiled Worker. The existing hosted UI fixtures use headless WebKit to keep Chrome out of this test path.
+
+## 12 December · Keep the invited student ledger manual and private
+
+[Actual Budget](https://github.com/actualbudget/actual) focuses on local-first budgeting. [Firefly III](https://github.com/firefly-iii/firefly-iii) manages distinct budgets and transactions. Oron already has a private ledger, so extend its grant policy instead of creating a second financial store. The panel opens on demand. It covers entries, reviewed CSV rows, monthly targets, subscriptions and optional bill notices. It grants no bank, payment, merchant or market-data access. A budget estimate does not establish an account balance.
+
+Continue to encrypt saved data under the stable owner and student scope. Seal pending approvals to the current workspace admission and generation. Existing static roster accounts retain their review format. Explicitly selected Telegram bill reminders require the current private pairing, source revision, opt-in and current grant at delivery. A generic notice carries no financial fields. Use the database clock at conditional insert to prevent approvals crossing expiry.

@@ -179,10 +179,10 @@ function LedgerPanel({endpoint,telegram}:{endpoint:LedgerEndpoint;telegram:boole
   };
   return <section aria-label="Spending ledger" className="settings-card">
     <h3>Spending ledger</h3>
-    {!ledger && <><p>Review your own income and expenses in each currency.</p><button type="button" disabled={busy} onClick={()=>void load()}>Open private ledger</button></>}
+    {!ledger && <><p>Review your own income and expenses in each currency. Only the figures you choose to save appear here. No bank account is connected through this ledger.</p><button type="button" disabled={busy} onClick={()=>void load()}>Open private ledger</button></>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {ledger && <>
-      <p>Source: your manual entries. Recorded figures and estimates are totalled separately.</p>
+      <p>These totals use the entries you saved. Recorded figures and estimates are shown separately. Any missing entries affect the totals.</p>
       <div><button type="button" disabled={actionsBusy} onClick={()=>void load()}>Refresh ledger</button> <button type="button" disabled={busy} onClick={close}>Close private ledger</button></div>
       <label>Ledger period <select value={month} onChange={event=>choosePeriod(event.target.value)}>
         <option value="">All entries</option>

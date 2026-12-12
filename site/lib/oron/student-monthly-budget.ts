@@ -2,7 +2,7 @@ import {HttpError} from './auth';
 import {ledgerCategory,type LedgerCurrency} from './spending-ledger';
 import {ledgerCurrencies,parseLedgerMinor,validLedgerDate} from './spending-ledger-summary';
 import {budgetCategoryKey,parseBudgetSetAside} from './student-budget-math';
-import {studentGrantCurrent,studentLedgerEnabled,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentLedgerGrantEnabled,studentLedgerReviewContext,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,keyGet,seal,unseal,type Data} from './store';
 
 export type StudentBudgetTarget={
@@ -18,7 +18,7 @@ const unavailable=()=>new HttpError(404,'Student monthly budgets are unavailable
 const changed=()=>new HttpError(409,'This budget changed. Refresh this month and review it again.');
 const invalid=(message:string)=>new HttpError(400,message);
 const key=(g:StudentGrant)=>'student-monthly-budget:v1:'+g.scope;
-const context=(g:StudentGrant)=>JSON.stringify(['student-monthly-budget-v1',g.scope,g.generation]);
+const context=(g:StudentGrant)=>studentLedgerReviewContext(g,JSON.stringify(['student-monthly-budget-v1',g.scope,g.generation]));
 const uuid=(value:unknown):value is string=>typeof value==='string'&&/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(value);
 
 function validMonth(value:unknown):value is string{
@@ -28,7 +28,7 @@ function strict(input:Data,keys:string[]){
  if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).some(k=>!keys.includes(k)))throw invalid('Use the monthly budget fields.');
 }
 async function access(g:StudentGrant){
- if(!studentLedgerEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();
+ if(!studentLedgerGrantEnabled(g)||!await studentGrantCurrent(g))throw unavailable();
 }
 async function read(g:StudentGrant){
  await access(g);
@@ -100,9 +100,9 @@ async function storeBudget(g:StudentGrant,raw:string|null,next:Budgets,expires:n
  const sealed=await seal(JSON.stringify(next),key(g));
  const now=Date.now();
  const result=await db().prepare(
-  'INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>?'+guard.sql+
+  'INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND ?>? AND ?>round(unixepoch(\'subsec\')*1000)'+guard.sql+
   ' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at'
- ).bind(key(g),sealed,now,key(g),raw,expires,now,...guard.bindings).run();
+ ).bind(key(g),sealed,now,key(g),raw,expires,now,expires,...guard.bindings).run();
  return !!result.meta.changes;
 }
 async function resolve(g:StudentGrant,input:Data){
