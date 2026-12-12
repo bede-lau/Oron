@@ -700,6 +700,37 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
  assert.equal(f.count('action'),1);assert.equal(f.google.writes,0);
 });
 
+const mixedDestinations = [
+ 'Add this & reserve it on my calendar',
+ ...['RSVP','signup','sign-up','sign up','enrolment','enrollment'].map(kind =>
+  'Add my name to the '+kind+' list and the event to my calendar'),
+];
+
+for(const [index,phrase] of mixedDestinations.entries())test('mixed provider intent keeps the original offer unresolved '+index,async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ f.model.events.push({...EVENT,offersBooking:true});
+ await f.deliver(f.photo('mixed',{caption:SCHEDULE}));
+ assert.match(f.lastSent(),/Nothing is booked/);
+ await f.deliver(f.text('Calendar detail: '+phrase));
+ assert.equal(f.model.extractions.length,1,phrase);
+ assert.match(f.lastSent(),/Nothing is booked/,phrase);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+ await f.deliver(f.text('Prepare calendar draft'));
+ assert.match(f.lastSent(),/Nothing is booked/);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
+test('a mixed provider and calendar caption only exposes the booking limitation',async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ for(const [i,caption] of [...mixedDestinations,'Reserve this & put it on my calendar',
+  'Add this to my calendar & register me','Add this to my calendar and buy tickets'].entries()){
+  await f.deliver(f.photo('mixed-caption-'+i,{caption}));
+  assert.match(f.lastSent(),/nothing was booked/i,caption);
+  assert.deepEqual(reviewTools(f.model.routes.at(-1)!),['clarify_request','explain_attachment_booking_limit']);
+ }
+ assert.equal(f.model.extractions.length,0);assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
+
 test('an explicit Calendar-only follow-up resolves an offered session without authorizing booking or a write',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
  const session={...EVENT,start:'2026-12-15T14:00:00+00:00',end:'2026-12-15T15:00:00+00:00',offersBooking:true};
@@ -746,6 +777,8 @@ test('Calendar-only follow-ups preserve ordinary time abbreviations and names wi
  const f=fixture(t as unknown as Context);await f.link();
  const offered={...EVENT,offersBooking:true};
  for(const [label,answer] of [
+  ['joint','Add the talk with Ada & Ben to my calendar'],
+  ['quoted','Add “Read & Register” to my calendar'],
   ['time','Add the 2 p.m. session to my calendar'],
   ['name','Put the St. John’s session on my calendar'],
  ]){
@@ -1167,4 +1200,26 @@ test('Telegram leaves the exact active connection unchanged if the remote discon
  assert.equal(f.refs().length,1);
  assert.equal(f.telegram.deletedWebhooks,1);
  assert.equal(f.google.writes,0);
+});
+
+test('joint event names, quoted verbs and URL parameters stay distinct from a second provider instruction',()=>{
+ const prior:import('../lib/oron/attachment-calendar').AttachmentEventReview={
+  request:SCHEDULE,corrections:[],attachmentIds:['one'],sourceIndexes:[0],expiresAt:Date.now()+60000,
+  payload:null,question:calendar.SLOT_INTENT_QUESTION,bookingIntent:'unresolved',
+ };
+ for(const separator of ['and','&','+','then',',',';','—']){
+  for(const directive of ['reserve it','book it','register me','sign me up','buy tickets','join the waitlist','RSVP']){
+   for(const intro of ['','please ','also ']){
+    const text='Add this '+separator+' '+intro+directive+' on my calendar';
+    assert.equal(calendar.attachmentBookingIntent(text),'external_booking',text);
+    assert.ok(calendar.retainUnresolvedAttachmentReview(prior,[text]),text);
+   }
+  }
+ }
+ for(const text of ['Add the talk with Ada & Ben to my calendar','Add “Meet & Register” to my calendar',
+  'Add the arts & sign language seminar to my calendar','Add the reading and book club to my calendar']){
+  assert.equal(calendar.attachmentBookingIntent(text),'calendar_copy',text);
+  assert.equal(calendar.retainUnresolvedAttachmentReview(prior,[text]),null,text);
+ }
+ assert.equal(calendar.requestsAttachmentEvent('Add the seminar to my calendar https://example.org/event?id=1&register=1'),true);
 });

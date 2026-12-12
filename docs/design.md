@@ -1136,3 +1136,7 @@ Run `node --test tests/ui-slot-contract.browser.mjs` from `site` with Playwright
 | Invalid success body | Return invalid_response and count a failed tick. Unknown degradation categories reduce to unknown before logging or restart. |
 | Throttle or failed persistence | Honor bounded Retry-After even when writing local status fails. Never shorten the configured interval. |
 | Transport | Exercise both byte limits at 4,000 and 4,001 bytes across UTF-8 boundaries. Oversized bodies get cancelled. |
+
+## Combined booking and Calendar language
+
+Verify mixed requests before and after an offer through Telegram. A mixed caption exposes the provider limitation. A mixed correction preserves the unresolved question and performs no additional extraction. In either case there are zero writes. Include positive controls for joint names, titles containing action words, ordinary time abbreviations and event URLs.

@@ -892,3 +892,7 @@ The conversation store owns lexical candidate selection. A single projected body
 ## Scheduler response boundary
 
 The standalone sender validates signed wake responses independently of provider delivery. It owns no outgoing notifications. Both lanes use one byte-bounded reader and independent timers, cursors and failure counters. An acknowledgement says the Site accepted the wake. It makes no claim about messages sent.
+
+## Uploaded offers and compound requests
+
+Initial attachment routing and open offers share provider-intent checks. Calendar-only intent does not establish permission to register, join a list or reserve a place. The pending offer can be resolved by a later explicit Calendar selection. Quoted event names and URL parameters carry no authority.

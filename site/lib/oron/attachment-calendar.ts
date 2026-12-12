@@ -18,9 +18,9 @@ export type AttachmentEventReview = {
  bookingIntent?:'unresolved'|'calendar_copy'; createdActionId?:string; webPage?:{url:string;contentHash:string}; savedSource?:{id:string;revision:number;url:string;title:string};
 };
 
-export function requestsAttachmentEvent(message:string) {
+export function attachmentBookingIntent(message:string):'calendar_copy'|'external_booking'|null {
  const command=ownerDirectiveText(message);
- if(!command || ADVICE.test(command) || NEGATED.test(command))return false;
+ if(!command || ADVICE.test(command) || NEGATED.test(command))return null;
  const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
  const calendarDestination=/\b(?:to|on|in|onto)\s+(?:(?:my|the|our|google|primary|personal)\s+)*calendar\b/i;
  const eventObject=/^(?:add|create|draft|prepare|make|schedule|book)\s+(?:(?:an?|the|this|that|new|google|calendar|attached)\s+)*(?:event|meeting|appointment|workshop|seminar|class|lecture)\b/i;
@@ -29,8 +29,19 @@ export function requestsAttachmentEvent(message:string) {
  // "Reserve the court and put it on my calendar" is two instructions: the calendar belongs to the second,
  // so the booking itself is still asked for and is not answered with a copy. A conjunction that only joins
  // names ("a meeting with Ada and Ben on my calendar") starts no second instruction.
- if(EXTERNAL_BOOKING.test(directive)){const destination=calendarDestination.exec(directive);return !!destination&&!/(?:\b(?:and|then|plus)|[,;])\s+(?:(?:then|also|please)\s+)*(?:put|add|schedule|save|mark|note|copy|place|block|pop|stick|enter|log|create|make|draft|prepare|set|record|write|keep|include|drop|slot|have|get)\b/i.test(directive.slice(0,destination.index));}
- return eventObject.test(directive) || /^(?:add|schedule|put)\b/i.test(directive)&&calendarDestination.test(directive) || DEICTIC_SCHEDULE.test(directive);
+ const external=EXTERNAL_BOOKING.test(directive);
+ const destination=calendarDestination.exec(directive);
+ if(external||/^(?:add|put|copy|schedule|create|draft|prepare|make)\b/i.test(directive)){
+  if(hasProviderStep(directive))return 'external_booking';
+  if(external)return destination&&!COORDINATED_ACTION.test(directive.slice(0,destination.index))?'calendar_copy':'external_booking';
+ }
+ const calendarCommand=eventObject.test(directive)||DEICTIC_SCHEDULE.test(directive)||
+  (!!destination&&/^(?:add|schedule|put)\b/i.test(directive));
+ return calendarCommand?'calendar_copy':null;
+}
+
+export function requestsAttachmentEvent(message:string) {
+ return attachmentBookingIntent(message)==='calendar_copy';
 }
 // "Schedule this" names no event of its own: it only means something beside one supplied file or source.
 const DEICTIC_SCHEDULE=/^schedule\s+(?:this|that|it)(?:\s+(?:event|one))?(?:\s+(?:in|for me|please))*[\s?.!]*$/i;
@@ -52,18 +63,6 @@ export function deicticMediaRequest(message:string){
  const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
  return BARE_DEICTIC.test(directive)||MEDIA_NOUN.test(directive);
 }
-/**
- * What the owner asks for beside a supplied file. A calendar copy goes to the sourced review.
- * A provider booking or registration is a different outcome and never becomes a calendar copy.
- */
-export function attachmentBookingIntent(message:string):'calendar_copy'|'external_booking'|null{
- if(requestsAttachmentEvent(message))return 'calendar_copy';
- const command=ownerDirectiveText(message);
- if(!command || ADVICE.test(command) || NEGATED.test(command))return null;
- const directive=command.replace(/^(?:(?:please|hey)[, ]+)*(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'');
- return EXTERNAL_BOOKING.test(directive)?'external_booking':null;
-}
-
 /** Reuse public-watch host, path, redirect, robots and byte limits. */
 export function calendarPageRequest(request:string){
  if(!requestsAttachmentEvent(request))return null;
@@ -100,8 +99,15 @@ const properties={title:nullableText,start:nullableText,end:nullableText,timeZon
 
 const CALENDAR_COPY_SELECTION=/^(?:(?:just|only)\s+)?(?:an?\s+|the\s+|my\s+)?calendar copy(?:\s+(?:only|please))*[\s.!]*$/i;
 const CALENDAR_COPY_COMMAND=/^(?:(?:can|could|would) you\s+)?(?:(?:please|just|only)\s+)*(?:add|put|copy)\s+(.+?)\s+(?:to|on|in|onto)\s+(?:(?:my|the|our|google|primary|personal)\s+)*calendar(?:\s+(?:only|please))*[.!?]*$/i;
-const COORDINATED_ACTION=/(?:\b(?:and|or|then|also|plus)\b|[,.:–—])\s*(?:(?:then|also|please)\s+)*(?:add|put|copy|schedule|create|save|note|book|reserve|register|enrol+|rsvp|sign|buy|get|join|pay)\b/i;
-const PROVIDER_LIST_DESTINATION=/\b(?:to|on|onto|in)\s+(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:wait(?:ing)?[ -]?list|guest[ -]?list|booking list|registration list)\b/iu;
+const SECOND_STEP=String.raw`(?:\b(?:and|or|then|also|plus)\b|[&,;.:–—+])\s*(?:(?:then|also|please)\s+)*`;
+const COORDINATED_ACTION=new RegExp(SECOND_STEP+String.raw`(?:put|add|schedule|save|mark|note|copy|place|block|pop|stick|enter|log|create|make|draft|prepare|set|record|write|keep|include|drop|slot|have|get)\b`,'i');
+const PROVIDER_STEP=new RegExp(SECOND_STEP+String.raw`(?:book(?!\s+club\b)|reserve|register|enrol+|rsvp|sign(?!\s+language\b)|buy|join|pay|get\s+(?:me\s+)?(?:an?\s+|the\s+)?tickets?)\b`,'i');
+const PROVIDER_LIST_DESTINATION=/\b(?:to|on|onto|in)\s+(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:wait(?:ing)?|guest|booking|registration|rsvp|sign[ -]?up|enrol{1,2}ment)[ -]?list\b/iu;
+function hasProviderStep(command:string){
+ // Query parameters belong to the link, never to the owner instruction.
+ const text=command.replace(/https?:\/\/\S+/gi,'URL');
+ return PROVIDER_STEP.test(text)||PROVIDER_LIST_DESTINATION.test(text);
+}
 const NON_EVENT_SELECTION=/^(?:(?:just|only)\s+)*(?:me|us|myself|ourselves|no|none|nothing|neither)\b|\bnor\b/i;
 
 /** Resolve an offered slot from the owner's latest explicit Calendar-only instruction. */
@@ -110,7 +116,7 @@ function selectsCalendarCopy(answer:string){
  const command=ownerDirectiveText(answer);
  if(!command||ADVICE.test(command)||NEGATED.test(command))return false;
  const selectedEvent=CALENDAR_COPY_COMMAND.exec(command)?.[1];
- return !!selectedEvent&&!/[;!?]/.test(selectedEvent)&&!NON_EVENT_SELECTION.test(selectedEvent)&&!COORDINATED_ACTION.test(selectedEvent)&&!PROVIDER_LIST_DESTINATION.test(selectedEvent);
+ return !!selectedEvent&&!/[;!?]/.test(selectedEvent)&&!NON_EVENT_SELECTION.test(selectedEvent)&&!COORDINATED_ACTION.test(selectedEvent)&&!hasProviderStep(selectedEvent);
 }
 export const SLOT_INTENT_QUESTION='For a calendar copy to review, reply “Calendar detail: calendar copy”. For the actual booking, send me the provider link';
 

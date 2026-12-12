@@ -1118,3 +1118,7 @@ A null array member can escape a SQL exclusion through three-valued logic. Requi
 The Site returns a boolean acknowledgement and an optional boolean duplicate marker. A string containing false must never reset retry counters. Require a successful HTTP response and literal true before the ordinary wake accepts a receipt. Treat a simultaneous duplicate and degradation as inconsistent because a collapsed request executes no segments. Map unknown categories to a fixed label before recording health.
 
 The two lanes share one bounded response reader and transport error classifier. Keep the paths, request bodies, timers, overlap guards and backoff independent. The ordinary lane still reads overload advice on errors. The student-topic lane cancels unsuccessful response bodies without interpreting them.
+
+## Keep compound provider instructions outside Calendar-only review
+
+The owner may join two actions with an ampersand or name another destination such as an RSVP or sign-up list. Apply the same provider test to an initial event directive and a correction to an open offer. A mixed caption keeps the booking limitation. A mixed correction leaves the offer unresolved without another extraction. Quoted titles and conjunctions joining names retain their Calendar meaning. No provider write or new permission is introduced.
