@@ -1323,6 +1323,16 @@ An injected fixed timestamp remains useful for deterministic tests. Production p
 
 The receipt parser treated unreadable dates as missing. Numeric-text epoch deadlines consequently allowed expired references. Use the same expiry rule as other source reads. A live synthetic timetable also produced both a valid clarification and an incorrect booking flag. Clarify what qualifies as an offer in the extraction request. Retain the deterministic requirement for explicit Calendar intent when the evidence is classified as a provider offer.
 
+## Independent relay and Site packages
+
+Keep the relay independent from the main Site. Remove the unused relay sign-in, connector wrapper, connector context and D1 helper, plus the unused private Site Drizzle factory. The five helpers have no callers in either shipped package. The Site still obtains D1 through its runtime binding. Its authentication, connector context, migrations and schemas stay in place. Future channel adapters must use their own composition roots and preserve the relay’s single ingress route.
+
+## 2026-12-12. Check the complete source clock at admission
+
+SQLite normalized impossible times after 24:00. JavaScript and SQLite also disagreed on basic offsets. Validate the whole wall time, truncate valid fractions to milliseconds and apply the signed offset explicitly. Preserve JavaScript's two-digit offsets through 23:59 with minutes below 60. Keep the existing statement clock. The first inline expression exceeded D1's nesting budget in compiled Calendar follow-ups. Isolate parsing with one-row query boundaries to prevent repeated expansion.
+
+Use one partial index per student retention queue. A broad index would add entries for every message and a combined queue would scan one kind's backlog to clean the other. The new indexes add maintenance only for entries in each queue, plus checks of their kind predicates on writes. Keep cleanup and authorization decisions at their existing call sites.
+
 ## Settle a verified direct action before the web response
 
 The web action routes resumed linked workflows in the background, but a direct commitment stayed open until the scheduler ran. A background callback could still race the next chat turn. Await the bounded, action-specific settlement on the web path once the provider receipt is durable. Reuse the existing direct outcome contract and the sparse commitment recovery predicate. Keep the independent observation and workflow paths intact. A failed local settlement must preserve the successful receipt for scheduled repair.

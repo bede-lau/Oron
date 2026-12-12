@@ -1,0 +1,2 @@
+CREATE INDEX `records_student_expiry_memory` ON `records` (`updated_at`) WHERE kind='student-text-memory-review';--> statement-breakpoint
+CREATE INDEX `records_student_expiry_watch` ON `records` (`updated_at`) WHERE kind='student-public-page-watch-delete-tombstone';

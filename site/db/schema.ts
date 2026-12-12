@@ -14,6 +14,8 @@ export const records = sqliteTable('records', {
   updatedAt: integer('updated_at').notNull(),
 }, table => [
   index('records_owner_kind').on(table.owner,table.kind,table.updatedAt),
+  index('records_student_expiry_memory').on(table.updatedAt).where(sql.raw("kind='student-text-memory-review'")),
+  index('records_student_expiry_watch').on(table.updatedAt).where(sql.raw("kind='student-public-page-watch-delete-tombstone'")),
   index('records_retired_vault_source')
     .on(table.owner,table.kind,table.id)
     .where(sql.raw("kind='source' AND CASE WHEN json_valid(data) THEN data->>'$.vaultSyncRetired' END=1")),
