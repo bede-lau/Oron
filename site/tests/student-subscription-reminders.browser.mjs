@@ -2,13 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {env} from 'cloudflare:workers';
 import {studentFixture} from './student-workspace-fixture.ts';
-const require=createRequire(import.meta.url);
-let playwright;
-try{playwright=require('playwright');}catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 test('student subscription renewal reminders use reviewed London snapshots and recover safely',async t=>{
  const f=studentFixture();t.after(f.close);
@@ -29,7 +25,7 @@ test('student subscription renewal reminders use reviewed London snapshots and r
   load(id){if(id==='\0'+entry)return "import React from 'react';import {createRoot} from 'react-dom/client';import Panel from '/app/student-subscriptions.tsx';createRoot(document.querySelector('main')).render(React.createElement(Panel,{month:'2032-02'}));";},
  }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
  const script=(Array.isArray(out)?out[0]:out).output.find(chunk=>chunk.isEntry).code;
- const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
  const errors=[],confirmBodies=[],reviewBodies=[],requests=[];let firstConfirm=true,holdConfirm=false,confirmStarted,releaseConfirm;
  const confirmGate=new Promise(resolve=>{confirmStarted=resolve;});
  const confirmRelease=new Promise(resolve=>{releaseConfirm=resolve;});
@@ -67,7 +63,7 @@ test('student subscription renewal reminders use reviewed London snapshots and r
  const review=panel.getByRole('region',{name:'Review private renewal reminder'});
  await review.getByText(/Expected listed bill · Monthly service · 9\.99 GBP · 2032-02-29/).waitFor();
  await review.getByText(/Reminder · Subscription reminder: Monthly service · 2032-02-29 at 10:00 · Europe\/London/).waitFor();
- await review.getByText('This saves a private snapshot in your student workspace.').waitFor();
+ await review.getByText('This saves a private reminder under Study goals. Changing the forecast later won’t change this reminder.',{exact:true}).waitFor();
  assert.deepEqual(reviewBodies[0],{operation:'review-reminder',id:monthlyId,version:(await (await f.request('student-a',endpoint+'?month=2032-02')).json()).items.find(item=>item.id===monthlyId).version,occurrenceDate:'2032-02-29',date:'2032-02-29',time:'10:00'});
  await review.getByRole('button',{name:'Save private reminder'}).click();
  await review.getByRole('alert').getByText(/confirmation response is unclear/).waitFor();

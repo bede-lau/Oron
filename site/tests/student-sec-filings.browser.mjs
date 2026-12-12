@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createRequire} from 'node:module';
-import {join} from 'node:path';
+import {playwright} from './historical-ui-browser-fixture.mjs';
 import {env} from 'cloudflare:workers';
 import {build} from 'vite';
 import react from '@vitejs/plugin-react';
 import {studentFixture} from './student-workspace-fixture.ts';
 
-const require=createRequire(import.meta.url);
-let playwright;
-try{playwright=require('playwright');}
-catch{playwright=require(join(process.env.HOME,'.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));}
 
 const endpoint='/api/student-workspace/sec-filings';
 const issuers={AAPL:'0000320193',MSFT:'0000789019'};
@@ -48,7 +43,7 @@ test('two student sessions explicitly check SEC forms with verified dates, disti
     load(id){if(id==='\0student-sec-ui')return "import React from 'react';import {createRoot} from 'react-dom/client';import StudentJournal from '/app/student-journal.tsx';createRoot(document.querySelector('#root')).render(React.createElement(StudentJournal,{secFilings:document.body.dataset.enrolled==='true'}));";}
   }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
   const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(chunk=>chunk.isEntry).code;
-  const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+  const browser=await playwright.webkit.launch({headless:true});t.after(()=>browser.close());
   const lookups=[];
   let holdReply;
   async function open(actor){
@@ -100,7 +95,9 @@ test('two student sessions explicitly check SEC forms with verified dates, disti
   assert.match(await filingRow.innerText(),/Filed 31 Jul 2026/);
   assert.doesNotMatch(await filingRow.innerText(),/UTC|Accepted|[0-9]{2}:[0-9]{2}/i);
   assert.equal(await filingRow.locator('time').getAttribute('datetime'),filedDate);
-  assert.match(await result(a).innerText(),/Checked 26 Nov 2026, 15:20 UTC/);
+  // en-GB joins the date and time with a comma or “at” depending on the browser's ICU data.
+  assert.match(await result(a).innerText(),/Checked 26 Nov 2026(?:,| at) 15:20 UTC/);
+  assert.equal(await result(a).locator('p time').getAttribute('datetime'),'2026-11-26T15:20:00.000Z');
   assert.equal(await result(a).getByRole('link',{name:'SEC submissions data'}).getAttribute('href'),source('AAPL'));
   assert.equal(await result(b).count(),0);
   advance();

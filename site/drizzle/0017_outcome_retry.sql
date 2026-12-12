@@ -1,0 +1,1 @@
+CREATE INDEX `records_outcome_retry` ON `records` (`owner`,`kind`,`updated_at`) WHERE kind='outcome-outbox' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='retryable' ELSE 1 END;
