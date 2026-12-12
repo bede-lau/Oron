@@ -1240,3 +1240,7 @@ The direct local checks exercise the shared chat entry point with simulated mode
 | Bill delivery | Reuse the signed scheduler and existing receipt pipeline. The message omits the amount, category and bill name. | Separate synthetic private chats, signed repeated wakes, one generic alert, quiet hours and invalidation |
 
 The existing ledger cap, review lifetimes, source version checks and bounded scheduler remain in force. No storage migration is needed. The tests do not establish real account or device consent.
+
+## Web approval and the next commitment reply
+
+In `site/tests/calendar-evidence-preflight.test.ts`, the `web commitment readback` cases start with a linked Gmail commitment, prepare one Calendar draft and use the authenticated web action routes with simulated providers. Confirmation, separate execution and read-only reconciliation must return a verified action and make the next status reply include the original evidence and exact event receipt. Approval alone and a lost response leave the commitment active. A forced storage failure preserves the successful action, the scheduled pass repairs the linkage and a repeated confirmation writes no second event.

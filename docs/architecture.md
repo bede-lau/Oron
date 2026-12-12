@@ -948,3 +948,7 @@ The existing private review stores a parallel array of questions beside the owne
 The student workspace computes ledger availability from the signed grant. The existing panel stays closed until the student opens it. The shared ledger route delegates to the manual ledger, monthly target, subscription and bill modules. Each verifies the same current grant. Stable data uses the student's encrypted scope. Pending approvals additionally bind to the accepted invitation and grant generation. The SQL write checks the database clock, version and student authority together.
 
 Subscription renewals create workspace-only reminders. Generic Telegram bill alerts require an explicit destination, current pairing, a reviewed expense and a live source revision. The scheduler checks admission before claiming and before sending. No new bank connector, money movement, external subscription cancellation, investment model or provider setting is involved.
+
+## Immediate web commitment settlement
+
+The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.

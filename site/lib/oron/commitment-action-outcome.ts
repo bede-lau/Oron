@@ -1,3 +1,4 @@
+import { pendingCommitmentRecovery } from '../../db/action-recovery-sql';
 import { ownerActions } from './actions';
 import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
 import { commitmentSnapshotGuard, type CommitmentReplyPair, type CompletionDirectAction, type SavedCompletionDirectAction } from './commitment-outcome-store';
@@ -193,14 +194,16 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
 /** The signed approval and scheduled repair both use the same readback-only settlement. */
 export async function settleDirectCommitmentOutcomes(owner:string, now = Date.now(), actionId?:string) {
   const database = db();
+  // Unary + keeps the timestamp value but lets SQLite sort the sparse recovery
+  // set instead of walking every follow-up in the owner/time index.
   const result = await database.prepare(`SELECT f.id FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
     AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
-    WHERE f.owner=? AND f.kind='followup'
+    WHERE f.owner=? AND ${pendingCommitmentRecovery('f.kind','f.data')}
       AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.status') IN ('active','snoozed')
         AND json_extract(f.data,'$.commitment.completionPlan.target') IN (SELECT value FROM json_each(?))
         AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking' ELSE 0 END
       AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.status')='succeeded' ELSE 0 END
-      AND (? IS NULL OR a.id=?) ORDER BY f.updated_at,f.id LIMIT 4`)
+      AND (? IS NULL OR a.id=?) ORDER BY +f.updated_at,f.id LIMIT 4`)
     .bind(owner, JSON.stringify(actionEffectTargets), actionId??null, actionId??null).all<{id:string}>();
   for (const {id} of result.results ?? []) {
     const item = await get(owner, 'followup', id);
