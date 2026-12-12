@@ -216,12 +216,12 @@ export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:strin
  if(!studentCaptureGrantEnabled(grant)||!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student deadline capture unavailable.');
  const result=await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
   SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.data'),?,? FROM json_each(?)
-  WHERE (SELECT value FROM keys WHERE key=?)=? AND ?<? AND ?<?
+  WHERE (SELECT value FROM keys WHERE key=?)=? AND round(unixepoch('subsec')*1000) < min(?,?)
   AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?) + ? <= ?
   AND NOT EXISTS(SELECT 1 FROM records WHERE id=? AND (owner<>? OR kind<>'student-deadline-receipt'))
   AND NOT EXISTS(SELECT 1 FROM records WHERE id<>? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?)))${guard.sql}
   ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind='student-deadline-receipt' AND excluded.kind='student-deadline-receipt'`)
-  .bind(grant.scope,at,at,encoded,markerKey,revision,at,expires,at,Math.min(...rows.map(r=>r.nextDueAt)),grant.scope,KIND,rows.length,LIMIT,receipt,grant.scope,receipt,encoded,...guard.bindings).run();
+  .bind(grant.scope,at,at,encoded,markerKey,revision,expires,Math.min(...rows.map(r=>r.nextDueAt)),grant.scope,KIND,rows.length,LIMIT,receipt,grant.scope,receipt,encoded,...guard.bindings).run();
  if(result.meta.changes!==records.length){
   const saved=await get(grant.scope,'student-deadline-receipt',receipt);
   if(saved?.reviewId===reviewId&&(await Promise.all(rows.map(r=>get(grant.scope,KIND,r.id)))).every(r=>r?.appliedReview===reviewId))return rows.map(r=>r.id);

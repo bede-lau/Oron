@@ -53,6 +53,15 @@ test('invited attachment-only review is private, editable and retryable across a
  assert.equal((await f.post(alice,save(revised))).status,409,'an old receipt cannot bring back a forgotten source');
  assert.deepEqual(await list(alice),[]);
 });
+test('a review expiring during the first database write cannot leave a hidden reminder',async t=>{
+ let now=Date.parse('2026-12-10T10:00:00Z');t.mock.method(Date,'now',()=>now);
+ const f=await setup(t);
+ const review=await (await f.post(alice,f.file())).json() as CapturePreview;
+ f.onNext('INSERT INTO records(id,owner,kind,data,created_at,updated_at)',()=>{now=review.expires;});
+ assert.equal((await f.post(alice,save(review))).status,409);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM records WHERE kind IN ('student-study-goal','student-deadline-receipt')").get()?.n,0);
+});
+
 test('discard, all-day ambiguity, access loss and restoration invalidate an invited capture',async t=>{
  const f=await setup(t);
  const extract=async()=>await (await f.post(alice,f.file())).json() as CapturePreview;
