@@ -3145,7 +3145,9 @@ test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
  const id=result.actionIds[0],action=await ownerActions().get('owner',id);
  assert.equal(action.status,'draft');
  assert.deepEqual(action.payload,{kind:'task',taskListId:'@default',title:task,notes:'',due:saved().commitment.deadline});
- assert.equal(saved().commitment.completionPlan?.actionId,track?id:undefined);
+ assert.equal(saved().commitment.completionPlan.actionId,id);
+ assert.equal(saved().commitment.completionPlan.state,track?'tracking':'review');
+ assert.equal(!!saved().commitment.completionPlan.observation,track);
  if(mode==='duplicate'){
   const repeated=await draft();
   assert.deepEqual(repeated.actionIds,[id]);
@@ -3197,6 +3199,57 @@ test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
   const reply=await status();
   assert.deepEqual(new Set(reply.reply.sources.map((s:Data)=>s.url)),new Set([source,taskUrl]));
  }
+ assert.equal(f.telegram.length,0);
+});
+
+test('saved commitment to Google Task retries a failed review without duplicating the action',async t=>{
+ const {f,chat,saved}=await signedWebCommitment(t,false,true);
+ const prefs=await settings('owner');
+ await saveSettings('owner',{...prefs,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
+ const draft=()=>chat('Add it to Google Tasks pls','prepare_commitment_task',{trackCompletion:false});
+ f.sqlite.exec(`CREATE TEMP TRIGGER fail_task_review BEFORE UPDATE ON records
+  WHEN OLD.kind='followup' AND json_extract(NEW.data,'$.commitment.completionPlan.state')='review'
+  BEGIN SELECT RAISE(ABORT,'review storage failure'); END`);
+ await assert.rejects(draft());
+ assert.equal(saved().commitment.completionPlan,undefined);
+ const [pending]=await ownerActions().list('owner');
+ const {commitmentTaskExecutionGuard}=await import('../lib/oron/commitment-task.ts');
+ if(pending)assert.equal(await commitmentTaskExecutionGuard('owner',pending),null);
+ f.sqlite.exec('DROP TRIGGER fail_task_review');
+ const retry=await draft();
+ assert.equal(retry.actionIds.length,1,retry.reply.summary);
+ assert.equal(f.actionCount(),1);
+ if(pending)assert.equal(retry.actionIds[0],pending.id);
+ assert.equal(saved().commitment.completionPlan.state,'review');
+ assert.equal(f.telegram.length,0);
+});
+
+for (const initial of [true,false])for(const again of [true,false])
+test('saved commitment to Google Task after cancellation: '+initial+' to '+again,async t=>{
+ const {f,chat,saved,status,switchChat}=await signedWebCommitment(t,false,true);
+ const prefs=await settings('owner');
+ await saveSettings('owner',{...prefs,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
+ const draft=(track:boolean)=>chat(track?'Turn that into a Google Task and track it till it’s done':'Can you put that in Google Tasks?',
+  'prepare_commitment_task',{trackCompletion:track});
+ const first=await draft(initial);
+ assert.equal(first.actionIds.length,1);
+ const id=first.actionIds[0];
+ await switchChat('resume-task');
+ assert.match((await status()).reply.summary,/waiting for your approval/);
+ const review=()=>chat('Open its draft','read_owner_commitments',{operation:'selected_review',position:null,title:null});
+ assert.deepEqual((await review()).actionIds,[id]);
+ await ownerActions().cancel('owner',id);
+ assert.match((await status()).reply.summary,/stopped/);
+ const replacement=await draft(again);
+ assert.equal(replacement.actionIds.length,1,replacement.reply.summary);
+ const next=replacement.actionIds[0];
+ assert.notEqual(next,id);
+ assert.equal((await ownerActions().get('owner',id)).status,'cancelled');
+ assert.equal((await ownerActions().get('owner',next)).status,'draft');
+ assert.equal(saved().status,'active');
+ assert.equal(saved().commitment.completionPlan.actionId,next);
+ assert.equal(!!saved().commitment.completionPlan.observation,again);
+ assert.deepEqual((await review()).actionIds,[next]);
  assert.equal(f.telegram.length,0);
 });
 

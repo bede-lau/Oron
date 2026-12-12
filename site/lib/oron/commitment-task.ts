@@ -65,7 +65,20 @@ export async function prepareCommitmentTask(owner:string,turn:TurnFence,previous
   const item=await selectedCommitment(owner,choice);
   if(!item||item.updatedAt!==choice.updatedAt||!['active','snoozed'].includes(item.status))return {error:stale};
   const {deadline,reviewMessageId,conversationId:origin,completionPlan}=item.commitment;
-  if(completionPlan)return {error:'That commitment already has a linked action. Want to check it?'};
+  let retry=false;
+  if(completionPlan){
+    const linked='That commitment already has a linked action. Want to check it?';
+    if(completionPlan.target!=='google-task-complete'||completionPlan.privacyRevision!==await currentPrivacyRevision(owner))return {error:linked};
+    const previous=await ownerActions().directCompletionEvidence(owner,completionPlan.actionScope?.conversationId??origin,
+      completionPlan.actionId,completionPlan.target,completionPlan.payloadHash);
+    if(!previous||previous.action.commitmentTask?.id!==item.id||previous.action.commitmentTask.confirmationId!==choice.confirmationId
+      ||!await valid(previous.guard))return {error:linked};
+    // Only a never-executed cancellation frees the commitment for a fresh review.
+    // A retry of the same request reuses the draft without changing watch consent.
+    retry=previous.action.status==='draft'&&previous.action.conversationId===turn.conversationId
+      &&completionPlan.state===(args.trackCompletion?'tracking':'review');
+    if(!retry&&(previous.action.status!=='cancelled'||previous.action.executionId))return {error:linked};
+  }
   if(!reviewMessageId||!item.title?.trim()||item.title.length>200||redactCredentials(item.title)!==item.title)
     return {error:'I need a shorter, safe title for this task'};
   const current=await settings(owner);
@@ -106,19 +119,20 @@ export async function prepareCommitmentTask(owner:string,turn:TurnFence,previous
   if(action.status!=='draft')return {error:'There’s already a task for this commitment. Check its status first'};
   const crossChat=origin!==conversationId;
   const captureIds=[choice.confirmationId,reviewMessageId];
-  const plan:CompletionDirectAction|undefined=args.trackCompletion?{
+  if(retry&&action.id!==completionPlan.actionId)return {error:stale};
+  const plan:CompletionDirectAction|undefined=retry?undefined:{
     target:'google-task-complete',actionId:action.id,payloadHash:await actionHash(action.payload),commitmentTitle:item.title,
     privacyRevision:revision,evidenceMessageIds:crossChat?[previousId]:[...new Set([...captureIds,previousId])],
     ...(crossChat?{actionScope:{conversationId,commitmentMessageIds:captureIds}}:{}),
-    observation:{checkAfter:0,...(telegram?{telegram}:{})},
-  }:undefined;
+    ...(args.trackCompletion?{observation:{checkAfter:0,...(telegram?{telegram}:{})}}:{reviewOnly:true}),
+  };
   const details={
     actionIntent:actionIntentFor(message,'drafted',action.id),commitmentProofGuard:proof,commitmentSourcePair:telegram,
     actionGuards:[{id:action.id,revision:action.revision,status:action.status}],ownerCommitmentSelection:choice,
     ...(plan?{commitmentCompletionPlan:plan,commitmentSnapshot:{id:item.id,status:item.status,updatedAt:item.updatedAt,originConversationId:origin}}:{}),
   };
   return {details,actionId:action.id,guard:connection.guard,refs,sources:source.sources,
-    summary:plan?'Task drafted. After approval, I’ll check until Google Tasks shows it’s done':'Google Task drafted. Take a look before approving'};
+    summary:retry?'Here’s the existing task draft':args.trackCompletion?'Task drafted. After approval, I’ll check until Google Tasks shows it’s done':'Google Task drafted. Take a look before approving'};
 }
 
 /** Require the original promise, source and a committed draft before an external write. */
@@ -127,6 +141,7 @@ export async function commitmentTaskExecutionGuard(owner:string,action:ActionRec
   if(!ref||action.payload.kind!=='task'||action.payload.taskListId!=='@default'||action.payload.notes!==''||!action.conversationId)return null;
   const item=await selectedCommitment(owner,ref);
   if(!item||!['active','snoozed'].includes(item.status)||item.title!==action.payload.title
+    ||item.commitment.completionPlan?.actionId!==action.id
     ||(item.commitment.deadline??null)!==action.payload.due)return null;
   const source=await checkSource(owner,item);
   if(!source)return null;
