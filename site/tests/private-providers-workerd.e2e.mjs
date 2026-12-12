@@ -340,14 +340,17 @@ test('compiled student chat separates conversation, review and one private appro
  assert.deepEqual(await fixture.api(a,path),first);
  assert.deepEqual(await fixture.api(b,path),{messages:[],review:null});
  const agenda=await fixture.api(a,path,{...request,text:'Show my schedule for tomorrow',requestId:crypto.randomUUID()});
- assert.match(agenda.messages.at(-1).text,/Tomorrow · .*return the violet workbook/s);
+ assert.equal(agenda.attentionBrief.day,'tomorrow');
+ assert.deepEqual(agenda.attentionBrief.items,[{kind:'Reminder',title:'return the violet workbook',time:'16:00'}]);
+ assert.deepEqual(agenda.messages,first.messages,'the agenda is only in the temporary response');
+ assert.deepEqual(await fixture.api(a,path),first,'no schedule question or result was stored');
  assert.equal(calls.length,1,'local workspace reads do not use the provider');
  const chat=await fixture.api(a,path,{...request,text:'Can you help me plan a study session?',requestId:crypto.randomUUID()});
  assert.match(chat.messages.at(-1).text,/three short blocks/);
  assert.equal(calls.length,2);
  const sent=JSON.stringify(calls[1].input);
  assert.match(sent,/Can you help me plan/);
- assert.doesNotMatch(sent,/Tomorrow ·|Saved “return the violet workbook”/);
+ assert.doesNotMatch(sent,/Show my schedule for tomorrow|Tomorrow ·|Saved “return the violet workbook”/);
  assert.deepEqual(fixture.unexpected,[]);
 });
 

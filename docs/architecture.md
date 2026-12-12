@@ -1057,6 +1057,12 @@ The model selects a link with a literal commitment name and no plan title for â€
 
 The commitment policy checks the owner's full finish clause independently of the model's proposed plan name. Only verification of one reviewed plan can be represented by a plan binding. Additional requirements must leave the commitment unchanged, including when the owner explicitly names a plan in another chat. Provider dispatch and receipt checks use the existing interfaces.
 
+### F04 Â· Private day and Inbox questions
+
+The signed web chat delegates exact schedule and attention questions to a read-only adapter before any model request or history mutation. A dated refresh uses a separate strict operation with day, date, time zone and two explicit source selections. It cannot accept an actor, account, filter, email body, write instruction or provider token. Local records belong to the authenticated grant. The timeline shows scheduled items, and unresolved commitments past their deadlines appear separately.
+
+The adapter reuses primary Calendar reads and the recent Gmail metadata reader. Independent provider checks run concurrently. Each read supplies an exact connection version. A final check after the local snapshot suppresses withdrawn or changed connections. Failure of one provider does not discard the student's other sources. The response has source labels and check times, with no connection versions, record keys, attachment metadata, contact lists, provider links or action capabilities in the brief. A student who lacks a provider grant retains the local brief. The existing web preference for Your day and Telegram's provider review remain separate.
+
 ## Verify a finish condition at link time
 
 The outcome reader can return a verified binding within its private evidence guard. A direct effect requires an approved payload, exact target and verified provider receipt. A completed plan requires every action and its matching receipt, with the same transactional check used by scheduled settlement. The conversation transaction admits that proof and saves the reply, instruction and completion together. Pending results keep their existing recovery paths. A reply or Google Task completion always requires independent observation.

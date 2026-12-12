@@ -95,13 +95,14 @@ async function readInboxHeaders<T extends MailHeader>(grant:StudentGrant,version
  });
 }
 
-export async function studentGmailDayBrief(grant:StudentGrant):Promise<StudentGmailDayBrief>{
+export async function studentGmailDayBrief(grant:StudentGrant,expectedVersion?:string):Promise<StudentGmailDayBrief>{
  if(!studentGmailEnabled(grant.actor))return {state:'not-enabled'};
  const gmail={...grant,readService:'gmail' as const};
  try{
   const status=await studentGoogleStatus(gmail);
   if(status.phase==='stale')return {state:'unavailable'};
   if(status.phase!=='connected')return {state:'disconnected'};
+  if(expectedVersion!==undefined&&status.version!==expectedVersion)return {state:'unavailable'};
   const result=await readInboxHeaders(grant,status.version,null,3,row=>row.header);
   const current=await studentGoogleStatus(gmail);
   if(!studentGmailEnabled(grant.actor))return {state:'not-enabled'};

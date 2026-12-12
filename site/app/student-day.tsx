@@ -197,8 +197,8 @@ export default function StudentDay({telegram,googleCalendar=false,gmail=false}:{
   {googleCalendar&&brief?.date&&<StudentAgendaCalendar key={[day,brief.date,zone].join('|')} day={day} date={brief.date} zone={zone} refreshBrief={read} onBrief={includeCalendar} onReset={resetCalendar} sourceState={brief.googleCalendar?.state}/>}
   {gmail&&<StudentAgendaInbox/>}
   {telegram&&<StudentDailyAgenda timeZone={zone} googleCalendar={googleCalendar}/>}
-  <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={read}/>
-  <StudentPublicDeadline onSaved={()=>{void read();}}/>
+  <StudentCalendarImport zone={zone} version={brief?.calendarVersion??null} onSaved={()=>{window.dispatchEvent(new Event('oron-student-calendar-changed'));return read();}}/>
+  <StudentPublicDeadline onSaved={()=>{window.dispatchEvent(new Event('oron-day-commitment-changed'));void read();}}/>
   {telegram&&<section aria-label="Telegram voice commitment" className="space-y-2">
    <p>In your linked Telegram chat, send “voice commitment” and then one voice note within 10 minutes. OpenAI transcribes it. Review and save it here.</p>
    <Button type="button" variant="outline" disabled={busy||voiceLoading||composerHasDraft} onClick={()=>void loadVoiceCommitment()}>{voiceLoading?'Loading voice transcript…':'Bring voice note into composer'}</Button>

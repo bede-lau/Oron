@@ -5,7 +5,7 @@ import {studentFixture} from './student-workspace-fixture.ts';
 const owner='private-owner',endpoint='/api/student-invitations',resolve='/api/student-workspace/invitation';
 const access='/api/student-workspace-access',self='/api/student-workspace/self-access';
 type Invitation={id:string;email:string;status:string;expiresAt:number};
-type Reply={invitation?:Invitation;invitations?:Invitation[];code?:string;status?:string;features?:string[];consentVersion?:string;generation?:string|null;nonce?:string;review?:unknown;messages?:{id:string;role:string;text:string}[];participants?:{actor:string;active:boolean;generation:string|null;canRestore?:boolean}[]};
+type Reply={invitation?:Invitation;invitations?:Invitation[];code?:string;status?:string;features?:string[];consentVersion?:string;generation?:string|null;nonce?:string;review?:unknown;attentionBrief?:{day:string};messages?:{id:string;role:string;text:string}[];participants?:{actor:string;active:boolean;generation:string|null;canRestore?:boolean}[]};
 
 function setup(t:{after:(fn:()=>void)=>void}){
  const f=studentFixture();t.after(f.close);
@@ -138,6 +138,13 @@ test('a student can rejoin after voluntary leave with a fresh invitation on the 
   operation:'send',requestId:crypto.randomUUID(),text:'Show me my schedule for tomorrow',timeZone:'Europe/London',
  });
  assert.equal(chatWrite.data?.review,null);
+ assert.equal(chatWrite.data?.attentionBrief?.day,'tomorrow');
+ assert.deepEqual(chatWrite.data?.messages,[],'the private schedule question stays out of history');
+ const former=await call('returning','/api/student-workspace/chat','POST',{
+  operation:'send',requestId:crypto.randomUUID(),text:'Remind me to finish the previous report',timeZone:'Europe/London',
+ });
+ assert.equal(former.data?.messages?.length,2);
+ assert.ok(former.data?.review);
 
  const leaveReview=await call('returning',self,'POST',{operation:'review'});
  await call('returning',self,'POST',{operation:'leave',token:(leaveReview.data as unknown as {token:string}).token});
@@ -164,8 +171,16 @@ test('a student can rejoin after voluntary leave with a fresh invitation on the 
   operation:'send',requestId:crypto.randomUUID(),text:'Show me my schedule for tomorrow',timeZone:'Europe/London',
  });
  assert.equal(newChat.data?.review,null);
+ assert.equal(newChat.data?.attentionBrief?.day,'tomorrow');
+ assert.deepEqual(newChat.data?.messages,[],'prior chat and the temporary brief are both absent after renewed consent');
+ const newNote='Remind me to prepare for the new seminar';
+ await call('returning','/api/student-workspace/chat','POST',{
+  operation:'send',requestId:crypto.randomUUID(),text:newNote,timeZone:'Europe/London',
+ });
  const transcript=await call('returning','/api/student-workspace/chat');
  assert.equal(transcript.data?.messages?.length,2,'a fresh private chat can be started after renewed consent');
+ assert.equal(transcript.data?.messages?.[0]?.text,newNote);
+ assert.equal(transcript.data?.attentionBrief,undefined);
  await call('returning','/api/student-workspace/google-calendar','GET',undefined,404);
  assert.equal((await call('returning','/api/student-workspace/telegram')).data?.status,'off','a renewed invitation starts with Telegram disconnected');
  await call('returning',resolve,'POST',{operation:'preview',code:oldCode},409);
