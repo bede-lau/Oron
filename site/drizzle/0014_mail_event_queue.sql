@@ -1,0 +1,1 @@
+CREATE INDEX keys_mail_event_queue ON keys (substr(key,1,instr(key,':event:')+6), CASE WHEN json_valid(value) THEN json_extract(value,'$.status') END, updated_at, key) WHERE key GLOB 'proactive-email:*:event:*';

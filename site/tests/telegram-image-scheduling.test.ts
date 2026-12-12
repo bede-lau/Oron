@@ -715,6 +715,8 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
 
 const mixedDestinations = [
  'Add this & reserve it on my calendar',
+ ...['standby list','class roster','guest register','reserve list','priority queue','enrolment roll'].map(place =>
+  'Add my name to the '+place+' and the event to my calendar'),
  ...['RSVP','signup','sign-up','sign up','enrolment','enrollment'].map(kind =>
   'Add my name to the '+kind+' list and the event to my calendar'),
 ];
@@ -1235,4 +1237,31 @@ test('joint event names, quoted verbs and URL parameters stay distinct from a se
   assert.equal(calendar.retainUnresolvedAttachmentReview(prior,[text]),null,text);
  }
  assert.equal(calendar.requestsAttachmentEvent('Add the seminar to my calendar https://example.org/event?id=1&register=1'),true);
+});
+
+test('person plus provider destination remains separate from calendar event titles',()=>{
+ for(const who of ['my name','me','us','our names']){
+  for(const place of ['standby list','class roster','guest register','reserve list','priority queue','enrolment roll']){
+   const phrase='Add '+who+' to the '+place+' and the workshop to my calendar';
+   assert.equal(calendar.attachmentBookingIntent(phrase),'external_booking',phrase);
+  }
+ }
+ for(const title of ['Class Roster Review','Guest Register Workshop','Reserve List Discussion','Priority Queue Seminar']){
+  assert.equal(calendar.attachmentBookingIntent('Add '+title+' to my calendar'),'calendar_copy',title);
+ }
+});
+
+for(const offersBooking of [false,true])test('two dated sessions preserve the distinction between a timetable and an offered slot '+offersBooking,async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const selected={...EVENT,offersBooking,start:'2026-12-15T14:00:00+00:00',end:'2026-12-15T15:00:00+00:00'};
+ const clarification='Which session, 10 December at 09:00 or 15 December at 14:00?';
+ f.model.events.push({...selected,start:null,end:null,clarification},selected);
+ await f.deliver(f.photo('timetable',{caption:SCHEDULE}));
+ if(offersBooking)assert.match(f.lastSent(),/Nothing is booked/);
+ else assert.ok(f.lastSent().includes(clarification));
+ await f.deliver(f.text('Calendar detail: The afternoon session on Tuesday 15 December at 2 pm London time'));
+ if(offersBooking)assert.match(f.lastSent(),/Nothing is booked/);
+ else assert.match(f.lastSent(),/15 Dec.*2pm to 3pm/);
+ assert.equal(f.model.extractions.length,offersBooking?1:2);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
 });

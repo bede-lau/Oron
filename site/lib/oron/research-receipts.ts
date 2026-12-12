@@ -1,3 +1,4 @@
+import { sourceExpiryIsCurrent } from './source-expiry';
 import type { TrustedLinkSeed } from './link-exploration';
 import { legacyResearchResourceUrls, selectPriorResearchLinks } from './research-input';
 
@@ -25,44 +26,43 @@ export type ResearchReceiptLookup = {
   now?: number;
 };
 
+// One fixed metadata allowlist. No request data or document body can add a column.
+const sources = ['SourceIds', 'SourceRevisions'] as const;
+const context = ['MemoryIds', 'WikiIds', 'AttachmentIds', 'ContextSourceIds'] as const;
+const fields = {
+  message: ['ConversationId', 'TaskCaptureId', ...sources, 'GmailMessageIds', 'ResearchResourceUrls', 'Completion', ...context],
+  outcome: ['ConversationId', 'TaskCaptureId', 'Result', ...sources, 'Completion', 'ObservableMessageId', 'Trace', ...context],
+  capture: ['ConversationId', ...sources, ...context],
+} as const;
+type Participant = keyof typeof fields;
 type Row = {
+  [P in Participant as `${P}${typeof fields[P][number]}`]: string | null;
+} & Record<`${Participant}UnscopedContext`, number | null> & {
   messageId: string;
   messageCreatedAt: number;
-  messageConversationId: string | null;
-  messageTaskCaptureId: string | null;
-  messageSourceIds: string | null;
-  messageSourceRevisions: string | null;
-  messageGmailMessageIds: string | null;
-  messageResearchResourceUrls: string | null;
-  messageCompletion: string | null;
-  messageMemoryIds: string | null;
-  messageWikiIds: string | null;
-  messageAttachmentIds: string | null;
-  messageContextSourceIds: string | null;
-  messageUnscopedContext: number | null;
   outcomeId: string;
-  outcomeConversationId: string | null;
-  outcomeTaskCaptureId: string | null;
-  outcomeResult: string | null;
-  outcomeSourceIds: string | null;
-  outcomeSourceRevisions: string | null;
-  outcomeCompletion: string | null;
-  outcomeObservableMessageId: string | null;
-  outcomeTrace: string | null;
-  outcomeMemoryIds: string | null;
-  outcomeWikiIds: string | null;
-  outcomeAttachmentIds: string | null;
-  outcomeContextSourceIds: string | null;
-  outcomeUnscopedContext: number | null;
-  captureConversationId: string | null;
-  captureSourceIds: string | null;
-  captureSourceRevisions: string | null;
-  captureMemoryIds: string | null;
-  captureWikiIds: string | null;
-  captureAttachmentIds: string | null;
-  captureContextSourceIds: string | null;
-  captureUnscopedContext: number | null;
 };
+
+function columns(part: Participant) {
+  const table = { message: 'm', outcome: 'o', capture: 'capture' }[part];
+  return [...fields[part], 'UnscopedContext'].map(field => {
+    const key = field === 'ObservableMessageId' ? 'observableResult.messageId'
+      : field === 'Trace' ? 'exploration.trace' : field[0].toLowerCase() + field.slice(1);
+    // Keep JSON containers encoded so invalid strings and nulls cannot look like absent lists.
+    const scalar = ['ConversationId', 'TaskCaptureId', 'Result', 'ObservableMessageId', 'UnscopedContext'].includes(field);
+    return `${table}.data ${scalar ? '->>' : '->'} '$.${key}' AS ${part}${field}`;
+  }).join(',\n    ');
+}
+
+function provenance(row: Row, part: Participant) {
+  return {
+    conversationId: row[`${part}ConversationId`],
+    sourceIds: json(row[`${part}SourceIds`]), sourceRevisions: json(row[`${part}SourceRevisions`]),
+    memoryIds: json(row[`${part}MemoryIds`]), wikiIds: json(row[`${part}WikiIds`]),
+    attachmentIds: json(row[`${part}AttachmentIds`]), contextSourceIds: json(row[`${part}ContextSourceIds`]),
+    unscopedContext: row[`${part}UnscopedContext`],
+  };
+}
 
 type Data = Record<string, unknown>;
 
@@ -80,21 +80,14 @@ function sameSet(actual: readonly string[], expected: readonly string[]): boolea
   return actual.length === actualSet.size && expected.length === expectedSet.size && actualSet.size === expectedSet.size && [...actualSet].every(id => expectedSet.has(id));
 }
 
-function timestamp(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') { const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : null; }
-  return null;
-}
-
 function sourceRevision(source: ResearchReceiptSource): string | number | undefined {
   return source.revision ?? source.syncedAt ?? source.updatedAt;
 }
 
 function sourceIsCurrent(source: ResearchReceiptSource, now: number): boolean {
-  const expiresAt = timestamp(source.expiresAt);
   return source.provider === 'gmail' && (source.status === 'ready' || source.status === 'stale') &&
     !['revoked', 'denied', 'disconnected', 'forgotten'].includes(source.accessStatus ?? '') &&
-    (expiresAt === null || expiresAt > now) && sourceRevision(source) !== undefined;
+    sourceExpiryIsCurrent(source.expiresAt, now) && sourceRevision(source) !== undefined;
 }
 
 function requestedConfiguration(value: unknown): boolean {
@@ -107,7 +100,8 @@ function requestedConfiguration(value: unknown): boolean {
 /** Reject a row with other source, memory, wiki, attachment, or unscoped dependencies.
  * This deliberately makes cross-conversation URL receipts Gmail-only. */
 function gmailOnlyProvenance(record: Data, source: ResearchReceiptSource, now: number): boolean {
-  if (record.unscopedContext === true || record.unscopedContext === 1) return false;
+  // SQLite returns JSON false as 0. Reject malformed non-null flags as well as true.
+  if (record.unscopedContext != null && record.unscopedContext !== 0) return false;
   for (const value of [record.memoryIds, record.wikiIds, record.attachmentIds]) {
     if (value !== undefined && (!Array.isArray(value) || value.length !== 0)) return false;
   }
@@ -118,8 +112,8 @@ function gmailOnlyProvenance(record: Data, source: ResearchReceiptSource, now: n
   const current = sourceRevision(source);
   return revisions.every(ref => {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return false;
-    const data = ref as Data, expiresAt = timestamp(data.expiresAt);
-    return data.id === source.id && data.revision === current && (expiresAt === null || expiresAt > now);
+    const data = ref as Data;
+    return data.id === source.id && data.revision === current && sourceExpiryIsCurrent(data.expiresAt, now);
   });
 }
 
@@ -145,6 +139,42 @@ function receiptUrls(message: Data, outcome: Data): string[] {
   return [...verified];
 }
 
+const receiptQuery = `SELECT
+    m.id AS messageId,m.created_at AS messageCreatedAt,
+    ${columns('message')},
+    o.id AS outcomeId,
+    ${columns('outcome')},
+    ${columns('capture')}
+    FROM (SELECT id,owner,data,created_at FROM records
+      WHERE owner=? AND kind='message' AND json_extract(data,'$.role')='assistant'
+        AND created_at>=?
+        AND json_array_length(data,'$.sourceIds')=1 AND json_extract(data,'$.sourceIds[0]')=?
+        AND json_array_length(data,'$.gmailMessageIds')=json_array_length(?)
+        AND NOT EXISTS (SELECT 1 FROM json_each(?) current
+          WHERE current.value NOT IN (SELECT prior.value FROM json_each(data,'$.gmailMessageIds') prior))
+        AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.gmailMessageIds') prior
+          WHERE prior.type<>'text' OR prior.value NOT IN (SELECT current.value FROM json_each(?) current))
+        AND ((json_array_length(data,'$.researchResourceUrls')>0
+          AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.researchResourceUrls') url WHERE url.type<>'text'))
+          OR (json_type(data,'$.researchResourceUrls') IS NULL AND EXISTS (
+            SELECT 1 FROM records candidate_outcome
+            WHERE candidate_outcome.owner=records.owner AND candidate_outcome.kind='task-outcome'
+              AND json_extract(candidate_outcome.data,'$.observableResult.messageId')=records.id
+              AND json_extract(candidate_outcome.data,'$.result')='answered'
+              AND EXISTS (SELECT 1 FROM json_each(candidate_outcome.data,'$.completion.checks') completion_check
+                WHERE CASE WHEN completion_check.type='object' THEN
+                  json_extract(completion_check.value,'$.id')='requested_configuration'
+                  AND json_extract(completion_check.value,'$.status')='satisfied' END))))
+      ORDER BY created_at DESC,id DESC LIMIT 8) m
+    JOIN records conversation ON conversation.owner=m.owner AND conversation.kind='conversation'
+      AND conversation.id=json_extract(m.data,'$.conversationId')
+    JOIN records capture ON capture.owner=m.owner AND capture.kind='task-capture'
+      AND capture.id=json_extract(m.data,'$.taskCaptureId')
+    JOIN records o ON o.owner=m.owner AND o.kind='task-outcome'
+      AND json_extract(o.data,'$.taskCaptureId')=capture.id
+      AND json_extract(o.data,'$.observableResult.messageId')=m.id
+    ORDER BY m.created_at DESC,m.id DESC`;
+
 /**
  * Finds only fresh-read URL pointers. It intentionally projects no message or
  * email content, and it returns no old factual evidence for synthesis.
@@ -156,90 +186,23 @@ export async function lookupResearchReceiptLinks(input: ResearchReceiptLookup): 
   const source = input.currentSources.find(candidate => candidate.id === input.gmailSourceId);
   if (!source || !sourceIsCurrent(source, now)) return [];
 
-  const rows = (await input.database.prepare(`SELECT
-    m.id AS messageId,m.created_at AS messageCreatedAt,
-    json_extract(m.data,'$.conversationId') AS messageConversationId,
-    json_extract(m.data,'$.taskCaptureId') AS messageTaskCaptureId,
-    json_extract(m.data,'$.sourceIds') AS messageSourceIds,
-    json_extract(m.data,'$.sourceRevisions') AS messageSourceRevisions,
-    json_extract(m.data,'$.gmailMessageIds') AS messageGmailMessageIds,
-    json_extract(m.data,'$.researchResourceUrls') AS messageResearchResourceUrls,
-    json_extract(m.data,'$.completion') AS messageCompletion,
-    json_extract(m.data,'$.memoryIds') AS messageMemoryIds,
-    json_extract(m.data,'$.wikiIds') AS messageWikiIds,
-    json_extract(m.data,'$.attachmentIds') AS messageAttachmentIds,
-    json_extract(m.data,'$.contextSourceIds') AS messageContextSourceIds,
-    json_extract(m.data,'$.unscopedContext') AS messageUnscopedContext,
-    o.id AS outcomeId,
-    json_extract(o.data,'$.conversationId') AS outcomeConversationId,
-    json_extract(o.data,'$.taskCaptureId') AS outcomeTaskCaptureId,
-    json_extract(o.data,'$.result') AS outcomeResult,
-    json_extract(o.data,'$.sourceIds') AS outcomeSourceIds,
-    json_extract(o.data,'$.sourceRevisions') AS outcomeSourceRevisions,
-    json_extract(o.data,'$.completion') AS outcomeCompletion,
-    json_extract(o.data,'$.observableResult.messageId') AS outcomeObservableMessageId,
-    json_extract(o.data,'$.exploration.trace') AS outcomeTrace,
-    json_extract(o.data,'$.memoryIds') AS outcomeMemoryIds,
-    json_extract(o.data,'$.wikiIds') AS outcomeWikiIds,
-    json_extract(o.data,'$.attachmentIds') AS outcomeAttachmentIds,
-    json_extract(o.data,'$.contextSourceIds') AS outcomeContextSourceIds,
-    json_extract(o.data,'$.unscopedContext') AS outcomeUnscopedContext,
-    json_extract(capture.data,'$.conversationId') AS captureConversationId,
-    json_extract(capture.data,'$.sourceIds') AS captureSourceIds,
-    json_extract(capture.data,'$.sourceRevisions') AS captureSourceRevisions,
-    json_extract(capture.data,'$.memoryIds') AS captureMemoryIds,
-    json_extract(capture.data,'$.wikiIds') AS captureWikiIds,
-    json_extract(capture.data,'$.attachmentIds') AS captureAttachmentIds,
-    json_extract(capture.data,'$.contextSourceIds') AS captureContextSourceIds,
-    json_extract(capture.data,'$.unscopedContext') AS captureUnscopedContext
-    FROM (SELECT id,owner,data,created_at FROM records
-      WHERE owner=? AND kind='message' AND json_extract(data,'$.role')='assistant'
-        AND created_at>=?
-        AND EXISTS (SELECT 1 FROM json_each(data,'$.sourceIds') source WHERE source.value=?)
-        AND json_array_length(json_extract(data,'$.gmailMessageIds'))=json_array_length(?)
-        AND NOT EXISTS (SELECT 1 FROM json_each(?) current
-          WHERE current.value NOT IN (SELECT prior.value FROM json_each(data,'$.gmailMessageIds') prior))
-        AND NOT EXISTS (SELECT 1 FROM json_each(data,'$.gmailMessageIds') prior
-          WHERE prior.value NOT IN (SELECT current.value FROM json_each(?) current))
-        AND (json_array_length(json_extract(data,'$.researchResourceUrls'))>0 OR EXISTS (
-          SELECT 1 FROM records candidate_outcome
-          WHERE candidate_outcome.owner=records.owner AND candidate_outcome.kind='task-outcome'
-            AND json_extract(candidate_outcome.data,'$.observableResult.messageId')=records.id
-            AND json_extract(candidate_outcome.data,'$.result')='answered'
-            AND EXISTS (SELECT 1 FROM json_each(candidate_outcome.data,'$.completion.checks') completion_check
-              WHERE json_extract(completion_check.value,'$.id')='requested_configuration'
-                AND json_extract(completion_check.value,'$.status')='satisfied')))
-      ORDER BY created_at DESC,id DESC LIMIT 8) m
-    JOIN records conversation ON conversation.owner=m.owner AND conversation.kind='conversation'
-      AND conversation.id=json_extract(m.data,'$.conversationId')
-    JOIN records capture ON capture.owner=m.owner AND capture.kind='task-capture'
-      AND capture.id=json_extract(m.data,'$.taskCaptureId')
-    JOIN records o ON o.owner=m.owner AND o.kind='task-outcome'
-      AND json_extract(o.data,'$.taskCaptureId')=capture.id
-      AND json_extract(o.data,'$.observableResult.messageId')=m.id
-    ORDER BY m.created_at DESC,m.id DESC`).bind(input.owner, now - 24 * 60 * 60 * 1000,
+  const rows = (await input.database.prepare(receiptQuery).bind(input.owner, now - 24 * 60 * 60 * 1000,
       input.gmailSourceId, JSON.stringify(messageIds), JSON.stringify(messageIds), JSON.stringify(messageIds)).all<Row>()).results ?? [];
 
   for (const row of rows) {
     const message: Data = {
-      id: row.messageId, conversationId: row.messageConversationId, taskCaptureId: row.messageTaskCaptureId,
-      sourceIds: json(row.messageSourceIds), sourceRevisions: json(row.messageSourceRevisions),
+      id: row.messageId, taskCaptureId: row.messageTaskCaptureId,
+      ...provenance(row, 'message'),
       gmailMessageIds: json(row.messageGmailMessageIds), researchResourceUrls: json(row.messageResearchResourceUrls),
-      completion: json(row.messageCompletion), memoryIds: json(row.messageMemoryIds), wikiIds: json(row.messageWikiIds),
-      attachmentIds: json(row.messageAttachmentIds), contextSourceIds: json(row.messageContextSourceIds), unscopedContext: row.messageUnscopedContext,
+      completion: json(row.messageCompletion),
     };
     const outcome: Data = {
-      id: row.outcomeId, conversationId: row.outcomeConversationId, taskCaptureId: row.outcomeTaskCaptureId,
-      result: row.outcomeResult, sourceIds: json(row.outcomeSourceIds), sourceRevisions: json(row.outcomeSourceRevisions),
+      id: row.outcomeId, taskCaptureId: row.outcomeTaskCaptureId,
+      result: row.outcomeResult, ...provenance(row, 'outcome'),
       completion: json(row.outcomeCompletion), observableResult: {messageId: row.outcomeObservableMessageId},
-      exploration: {trace: json(row.outcomeTrace)}, memoryIds: json(row.outcomeMemoryIds), wikiIds: json(row.outcomeWikiIds),
-      attachmentIds: json(row.outcomeAttachmentIds), contextSourceIds: json(row.outcomeContextSourceIds), unscopedContext: row.outcomeUnscopedContext,
+      exploration: {trace: json(row.outcomeTrace)},
     };
-    const capture = {
-      conversationId: row.captureConversationId, sourceIds: json(row.captureSourceIds), sourceRevisions: json(row.captureSourceRevisions),
-      memoryIds: json(row.captureMemoryIds), wikiIds: json(row.captureWikiIds), attachmentIds: json(row.captureAttachmentIds),
-      contextSourceIds: json(row.captureContextSourceIds), unscopedContext: row.captureUnscopedContext,
-    };
+    const capture = provenance(row, 'capture');
     const gmailIds = strings(message.gmailMessageIds);
     if (!gmailIds || !sameSet(gmailIds, messageIds) || message.conversationId !== outcome.conversationId ||
       message.conversationId !== capture.conversationId || message.taskCaptureId !== outcome.taskCaptureId ||

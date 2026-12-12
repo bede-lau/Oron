@@ -748,3 +748,17 @@ for (const corruptedKind of ['followup', 'workflow-run'] as const) {
   });
  }
 }
+
+test('an overload after the email lease is claimed reaches the signed scheduler breaker',async t=>{
+ const {telegram}=fixture(t);
+ const seen=logStatements(t);
+ let fired=false;
+ const restore=throwWhen((sql,binds)=>!fired&&binds.includes('proactive-email:owner:state')&&/^INSERT INTO keys/.test(sql)&&(fired=true));
+ t.after(restore);
+ const response=await signedTick();
+ assert.equal(response.status,503);
+ assert.equal(response.headers.get('Retry-After'),'120');
+ assert.deepEqual(response.body.degraded,{segment:'proactive-email',category:'database_overload',retryAfterMs:120000,skippedRemaining:true});
+ assert.ok(!seen.some(sql=>/kind='watch'|workflow-run/.test(sql)));
+ assert.deepEqual(telegram,[]);
+});
