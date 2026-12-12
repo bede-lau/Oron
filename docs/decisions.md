@@ -1368,3 +1368,9 @@ Use the existing web and Telegram participant lists independently. An active inv
 ### 12 December · Preserve the supplied audio container for transcription
 
 The reader labeled every clip as MP3. Sending the repository’s synthetic M4A through the real transcription endpoint returned HTTP 400. Using the same bytes with an M4A filename and audio/mp4 type produced HTTP 200 and the expected spoken content. Match known audio signatures before creating the multipart upload. Retain the original MP3 default for existing relay responses. Do not trust an arbitrary upstream filename, alter model selection or retry an ambiguous request. If transcription is unavailable, keep speech out of the summary sections and show the limitation.
+
+### 12 December · Qualify the appointment adapter on a separate runner
+
+Docker Desktop failed a bounded engine check and a direct socket ping. Keep Oron's pinned [Easy!Appointments](https://github.com/alextselegidis/easyappointments) harness and run it on a [GitHub Ubuntu runner](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md). [Testcontainers](https://github.com/testcontainers/testcontainers-node) can provision temporary services, but replacing the harness would also require rebuilding its private network, synthetic identity checks and deliberate lost replies.
+
+Run only on relevant pull requests or manual dispatch. The job needs read-only checkout, no hosted secrets and no deployed provider. Leave the laptop's Docker state alone. Exercise test bookings and a move without requesting a cancellation.

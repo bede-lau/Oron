@@ -521,3 +521,7 @@ Students with the relevant channel enabled can paste an Instagram, Facebook, X o
 Two signed fixture students exercised channel permissions, expiry, revocation, retries and isolation. Local checks on the v408 and #297 combination passed 691 tests with ten optional tests skipped, the production build, types and five compiled Worker checks. Targeted lint reported two existing unused imports and no errors. The new WebKit interaction test awaits hosted CI. No Chrome or live Telegram test.
 
 A controlled test sent a synthetic image and speech through signed local student chat with a simulated social reader and real OpenAI transcription and Responses calls. M4A originally returned HTTP 400. The same bytes with the matching filename and type returned 200. After the fix both M4A and Ogg returned 200 for both calls, separated visible and spoken evidence and left no history or repeat read. Real post availability, student channel settings, external media extraction and recipient readback remain independent checks. No roster or provider settings changed.
+
+### 12 December · F05 appointment test infrastructure
+
+The local Docker engine and socket timed out. Both pinned image manifests include the hosted runner architecture. A focused read-only GitHub job now requests the existing appointment and reschedule test against an isolated Easy!Appointments service. Hosted verification is pending. This is synthetic data. A real provider and live student approval are separate requirements.

@@ -1,0 +1,46 @@
+name: Student appointment sandbox
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/student-appointments.yml'
+      - 'site/scripts/test-appointment-provider.mjs'
+      - 'site/lib/oron/*appointment*.ts'
+      - 'site/tests/student-appointment*.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  appointments:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install locked dependencies
+        run: npm run install:ci
+      - name: Prepare the two pinned images before starting the isolated network
+        run: |
+          set -euo pipefail
+          for image in \
+            mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b \
+            alextselegidis/easyappointments:1.6.1@sha256:6d3a927dc16db11827018bcbc708e6ee7d4be7f577e5d0967e90a1b08b71e2e0
+          do
+            grep -Fq "'$image'" scripts/test-appointment-provider.mjs
+            docker pull "$image"
+          done
+      - name: Verify two bookings, one reschedule and recovery from lost replies
+        run: |
+          set -euo pipefail
+          node scripts/test-appointment-provider.mjs --students --reschedule --preserve-fixture | tee "$RUNNER_TEMP/appointments.log"
+          grep -Eq 'pass 1$' "$RUNNER_TEMP/appointments.log"
+          grep -Eq 'skipped 0$' "$RUNNER_TEMP/appointments.log"

@@ -998,3 +998,7 @@ The model chooses whether the owner is asking for a status refresh or to see the
 Student chat recognizes supported social URLs before conversation storage and model dispatch. A one-time question uses the existing web social review contract. The reply carries an ephemeral review only to the submitting session. Confirmation goes to the social endpoint and only the approved source can reach the reader. Audio multipart metadata follows known M4A or Ogg signatures with the existing MP3 fallback. Media and transcript processing stay in the social reader.
 
 Student admission combines static and active invited access. The existing STUDENT_WEB_SOCIAL_READ_PARTICIPANTS and STUDENT_SOCIAL_READ_PARTICIPANTS settings grant independent channel access. Telegram requires an active private link. Bind each invited approval to current admission and generation. Recheck that grant when consuming and before external work. A review grants neither persistent monitoring nor general chat memory.
+
+### F05 isolated provider qualification
+
+The appointment workflow runs the existing signed student tests on a clean Ubuntu runner. Pull the MySQL and Easy!Appointments images by digest before constructing the internal Docker network. The current harness exposes only the loopback bridge with the test instance identity. No new app permission, connector, dependency or deployed service.
