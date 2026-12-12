@@ -1263,6 +1263,10 @@ Build the student release on the exact published v401 source (Desktop 5fb91a58, 
 
 Include the Calendar correction from aa083209. A short answer can complete the previous unexpired question about a selected source. Provider offers retain their separate booking limits, and answering never approves a Calendar write. Local response checks use Node, SQLite and the compiled Worker. The existing hosted UI fixtures use headless WebKit to keep Chrome out of this test path.
 
+### 12 December · One restaurant reminder per signed plan
+
+The v401 review and the earlier scoped handoff use different fields for the original plan identifier. Derive the current student-specific identifier and both older aliases from that original plan. Validate the signed destination before looking up a receipt. The write checks all aliases and removal markers, so a retry cannot recreate a removed reminder or mix two students’ plans.
+
 ## 12 December · Keep the invited student ledger manual and private
 
 [Actual Budget](https://github.com/actualbudget/actual) focuses on local-first budgeting. [Firefly III](https://github.com/firefly-iii/firefly-iii) manages distinct budgets and transactions. Oron already has a private ledger, so extend its grant policy instead of creating a second financial store. The panel opens on demand. It covers entries, reviewed CSV rows, monthly targets, subscriptions and optional bill notices. It grants no bank, payment, merchant or market-data access. A budget estimate does not establish an account balance.

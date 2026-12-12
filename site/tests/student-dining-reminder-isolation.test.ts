@@ -145,3 +145,22 @@ test('rotating access invalidates old approvals but preserves same-scope reminde
  assert.equal(f.sqlite.prepare('SELECT kind,data FROM records WHERE id=?').get(removed.id)!.kind,'student-study-goal-removed');
  assert.equal(f.sqlite.prepare("SELECT count(*) AS count FROM records WHERE owner=? AND kind='student-study-goal'").get(existing.grant.scope)!.count,1);
 });
+
+test('an earlier scoped handoff and a v401 review share one reminder and reject mismatched proof IDs',async t=>{
+ const f=fixture(t),legacy=await legacyProof(actorA,plan()),{seal,unseal}=await services();
+ const aad=JSON.stringify(['student-dining-v1',legacy.grant.scope,legacy.grant.generation]);
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode((env as {TOKEN_ENCRYPTION_KEY:string}).TOKEN_ENCRYPTION_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const mac=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(['student-dining-follow-up-v2',legacy.grant.scope,legacy.id])));
+ const scopedId='student-dining-follow-up:'+Buffer.from(mac).toString('hex');
+ const earlier=await seal(JSON.stringify({kind:'handoff',id:scopedId,legacyId:legacy.id,name:legacy.name,expires:Date.now()+600000}),aad);
+ const review=(token:string)=>post(f,actorA,dining,{operation:'reviewFollowUp',token,date:legacy.date,time:legacy.time,timeZone:zone});
+ const [a,b]=await Promise.all([review(earlier),review(legacy.handoffToken)]);
+ assert.equal(a.status,200);assert.equal(b.status,200);
+ const first=await post(f,actorA,dining,confirm(a.data.token));
+ const second=await post(f,actorA,dining,confirm(b.data.token));
+ assert.equal(first.status,200);assert.deepEqual(second,first);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='student-study-goal'").get()!.n,1);
+ const proof=JSON.parse(await unseal(b.data.token,aad));
+ const altered=await seal(JSON.stringify({...proof,id:scopedId}),aad);
+ assert.equal((await post(f,actorA,dining,status(altered))).status,409);
+});
