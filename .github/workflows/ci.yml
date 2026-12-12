@@ -45,6 +45,9 @@ jobs:
             tests/historical-workspace-status.browser.mjs \
             tests/historical-workspace-controls.browser.mjs \
             tests/historical-student-ui-properties.browser.mjs
+          node --experimental-loader ./tests/node-loader.mjs --test --test-concurrency=1 \
+            tests/student-open-commitments.browser.mjs \
+            tests/student-notice-commitment.browser.mjs
       - name: Unattended student check-ins and page watches (fixture transports)
         run: node --experimental-loader ./tests/node-loader.mjs --test --test-concurrency=2 ../scheduler-service/tests/*.integration.mjs
       - name: Evaluations (fixture providers)

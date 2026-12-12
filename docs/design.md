@@ -1350,3 +1350,10 @@ Use the isolated owner web turns in workflow-chat.test.ts. Put different pending
 | Your day | Read the selected version before focusing. If the row changed, clear the snapshot and explain. | Reuse the existing confirmation contract. | Signed WebKit test covers saving, opening, completing and querying again. |
 
 For the additional local integration check from site, run `node --experimental-loader ./tests/node-loader.mjs --test tests/student-open-commitments.browser.mjs` with Playwright WebKit available. Every HTTP response comes from isolated Oron routes. A question alone cannot change a record.
+
+### F03 · Notice review and verification
+
+1. Selecting one readable notice yields an editable suggestion. Missing dates, conflicting times, an unresolved person or an invalid zone need correction. Evidence and external instructions never authorize an action.
+2. Reviewing exact fields rotates the source revision. A competing review cannot also win. The approval expires at the earliest of five minutes, source expiry, due time and the optional follow-up. Going back rotates again. A saved event ID blocks later cancellation, including after a lost response.
+3. Saving accepts only the approval and explicit consent. A lost receipt is retried with the same token. A new document, a different actor, an old revision or a revoked invitation cannot authorize a save. There is no Calendar, Gmail or Telegram write.
+4. Check signed private routes with two students, an injected late change and exact retries. Upload a real XLSX fixture to the compiled Worker, check the selected row in D1 and confirm chat omits provenance. In WebKit, paste a notice with an unsent message, edit the task, drop a successful save response and recover one receipt. Exercise PDF and image extraction separately using synthetic documents and the configured model.

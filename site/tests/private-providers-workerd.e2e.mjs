@@ -57,9 +57,10 @@ async function openWorker(t,handle,allowCancellation=false){
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('owner',owner,Date.now()).run();
  await db.prepare('INSERT INTO keys VALUES(?,?,?)').bind('settings:'+owner,JSON.stringify({telegramTransport:'webhook',telegramWebhookUrl:webhook,telegramChatId:'901',telegramUserId:'901'}),Date.now()).run();
  async function api(actor,path,input,status=200){
+  const multipart=input instanceof FormData?new Response(input):null;
   const res=await worker.dispatchFetch(origin+path,{method:input?'POST':'GET',
-   headers:{origin,'content-type':'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
-   ...(input?{body:JSON.stringify(input)}:{})});
+   headers:{origin,'content-type':multipart?.headers.get('content-type')??'application/json','oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'},
+   ...(input?{body:multipart?new Uint8Array(await multipart.arrayBuffer()):JSON.stringify(input)}:{})});
   const body=await res.json();
   assert.equal(res.status,status,JSON.stringify({status:res.status,error:body.error}));
   return body;
@@ -1882,5 +1883,41 @@ test('compiled dining preserves legacy receipts, upgrades pending reviews and re
  await confirm(b,modernB.token,409);
  const pending=await f.db.prepare("SELECT id,kind FROM records WHERE id IN (?,?) ORDER BY id").bind(planId,scopedB).all();
  assert.deepEqual(pending.results,[{id:planId,kind:'student-study-goal-removed'},{id:scopedB,kind:'student-study-goal-removed'}]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled invited notice turns just one selected row into one reviewed workspace commitment',{timeout:35_000},async t=>{
+ const f=await openWorker(t,async()=>undefined);
+ const actor='notice-owner',peer='notice-peer';
+ const route='/api/student-workspace/calendar-capture',day='/api/student-workspace/day?day=tomorrow&zone=UTC';
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
+ const form=new FormData();
+ form.set('consent','inspect-workbook');
+ form.set('file',new File([bytes],'coursework.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ const inspection=await f.api(actor,route,form);
+ const selected=await f.api(actor,route,{operation:'selectRow',token:inspection.rows[2].token});
+ assert.equal(selected.commitmentDraft.task,'Materials seminar');
+ const fields={...selected.commitmentDraft,task:'Email Maya my slides',person:'Maya',personState:'named',
+  date:new Date(Date.now()+86_400_000).toISOString().slice(0,10),time:'14:00',timeZone:'UTC'};
+ const review=await f.api(actor,route,{operation:'reviewNoticeCommitment',token:selected.token,fields});
+ assert.deepEqual(review.source,{name:'coursework.xlsx',fingerprint:createHash('sha256').update(bytes).digest('hex'),sheet:'London',row:3});
+ assert.deepEqual((await f.api(actor,day)).commitments,[]);
+ const confirm={operation:'confirmNoticeCommitment',token:review.token,approved:true};
+ await f.api(peer,route,confirm,409);
+ const saved=await f.api(actor,route,confirm);
+ assert.equal(saved.phase,'saved');
+ await f.api(actor,route,{operation:'cancelNoticeCommitment',token:review.token},409);
+ assert.deepEqual(await f.api(actor,route,confirm),saved);
+ const items=(await f.api(actor,day)).commitments;
+ assert.equal(items.length,1);assert.equal(items[0].id,saved.id);
+ assert.deepEqual(items[0].noticeSource,review.source);assert.deepEqual(items[0].fields,fields);
+ assert.deepEqual((await f.api(peer,day)).commitments,[]);
+ const chat=await f.api(actor,'/api/student-workspace/chat',{operation:'send',text:'What do I owe Maya?',timeZone:'UTC',requestId:crypto.randomUUID()});
+ assert.deepEqual(chat.messages,[]);assert.equal(chat.openCommitments.items[0].id,saved.id);
+ assert.doesNotMatch(JSON.stringify(chat),/coursework\.xlsx|fingerprint|noticeSource/);
  assert.deepEqual(f.unexpected,[]);
 });

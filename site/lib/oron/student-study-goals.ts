@@ -209,7 +209,7 @@ export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date
  return studyGoalView(grant,row,now);
 }
 // Persist an explicitly reviewed private batch in one conditional statement.
-export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:string,revision:string,markerKey:string,expires:number,rows:{id:string;fields:Fields;nextDueAt:number;source:DeadlineSource}[]){
+export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:string,revision:string,markerKey:string,expires:number,rows:{id:string;fields:Fields;nextDueAt:number;source:DeadlineSource;commitment?:PrivateCommitment}[]){
  requireGoalAccess(grant);
  const receipt='student-deadline-receipt:'+grant.scope,now=Date.now(),guard=mutationGuard(grant);
  const old=await get(grant.scope,'student-deadline-receipt',receipt);
@@ -219,7 +219,7 @@ export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:strin
   throw new HttpError(409,'This deadline batch changed. Review it again.');
  }
  if(expires<=now||rows.some(r=>r.nextDueAt<=now))throw new HttpError(409,'A deadline or review has passed. Review it again.');
- const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,workspaceOnly:true,payload:await seal(JSON.stringify({...row.fields,workspaceOnly:true,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
+ const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,workspaceOnly:true,payload:await seal(JSON.stringify({...row.fields,workspaceOnly:true,deadlineSource:row.source,...(row.commitment?{commitment:row.commitment}:{}),nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
  records.push({id:receipt,kind:'student-deadline-receipt',data:JSON.stringify({reviewId,count:rows.length})});
  const encoded=JSON.stringify(records),at=Date.now();
  if(!studentCaptureGrantEnabled(grant)||!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student deadline capture unavailable.');
