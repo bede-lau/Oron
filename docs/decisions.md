@@ -1358,3 +1358,13 @@ Keep the calculation and explanation separate. Use the saved target, month, curr
 ## Resume the commitment just shown
 
 After a status reply, asking to open its draft previously required repeating a title or list number. Extend the read-only owner inventory tool with two references to the most recent selection. Reusing the last list position would confuse a named result with an earlier numbered entry. Instead, the assistant message stores the exact confirmation and commitment IDs, record revision and a fixed expiry. The selector receives a boolean. A review still resolves through the existing approval contract.
+
+### 12 December · One reviewed social read from student chat
+
+A social link sent in a student conversation could reach the general model before a student chose to share it with a reader. Start the existing one-use review from the server instead. Only an explicit confirmation of that canonical post may call the reader. Never save the link, question, approval or summary in the conversation. A fresh conversation read cannot resume the approval. Keep private task review independent. A monitoring request must not silently become a one-time read.
+
+Use the existing web and Telegram participant lists independently. An active invitation satisfies student admission only. A student also needs a selected channel permission, plus an active private link for Telegram. Preserve static grants. Bind invited approvals to the exact admission, recheck access and expiry at the write, and keep unsupported media and missing evidence explicit. No new provider, model, scheduler or account access.
+
+### 12 December · Preserve the supplied audio container for transcription
+
+The reader labeled every clip as MP3. Sending the repository’s synthetic M4A through the real transcription endpoint returned HTTP 400. Using the same bytes with an M4A filename and audio/mp4 type produced HTTP 200 and the expected spoken content. Match known audio signatures before creating the multipart upload. Retain the original MP3 default for existing relay responses. Do not trust an arbitrary upstream filename, alter model selection or retry an ambiguous request. If transcription is unavailable, keep speech out of the summary sections and show the limitation.

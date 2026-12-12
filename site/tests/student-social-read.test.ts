@@ -80,3 +80,25 @@ test('confirmed inaccessible exact post produces a bounded original-source reply
  const f=await setup(t);const code=await f.propose(101,ig);f.deny();
  const text=await f.send(101,'confirm read '+code);assert.match(text,/may require sign-in/);assert.ok(text.endsWith(ig));assert.deepEqual(f.providers,['/v1/read']);
 });
+
+test('accepted invited Telegram grants require the social channel roster and fence expiry or revocation at the first write',async t=>{
+ const f=await setup(t),actor='social-invited';let now=Date.now();t.mock.method(Date,'now',()=>now);
+ const issued=await f.request('private-owner','/api/student-invitations','POST',{operation:'create',email:actor+'@example.test'});
+ assert.equal(issued.status,200);const {code}=await issued.json() as {code:string};
+ assert.equal((await f.request(actor,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'})).status,200);
+ await f.link(actor,303);
+ f.allow([]);assert.doesNotMatch(await f.send(303,'help'),/one-time read/);assert.match(await f.send(303,yt),/unavailable/);assert.deepEqual(f.providers,[]);
+ f.allow([actor]);assert.match(await f.send(303,'help'),/one-time read/);
+ let review=await f.propose(303,yt);
+ f.onNext('UPDATE keys SET value=?',()=>{now+=600_001;});
+ assert.match(await f.send(303,'confirm read '+review),/unavailable/);assert.deepEqual(f.providers,[],'expiry at SQLite write time prevents a provider call');
+ now-=600_001;review=await f.propose(303,yt);await f.send(303,'confirm read '+review);
+ const consumed=String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-social-read:*'").get()?.value),sentBefore=f.sends.length,providersBefore=f.providers.length;
+ await f.send(303,yt,1);
+ assert.equal(f.sends.length,sentBefore,'an older Telegram update cannot replace the consumed invitation marker');
+ assert.equal(String(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-social-read:*'").get()?.value),consumed);
+ assert.equal(f.providers.length,providersBefore);
+ review=await f.propose(303,yt);
+ const access=await f.request('private-owner','/api/student-workspace-access','POST',{actor,active:false,generation:null});assert.equal(access.status,200);
+ const sent=f.sends.length,providers=f.providers.length;await f.send(303,'confirm read '+review);assert.equal(f.sends.length,sent,'revocation sends no stale preview or provider reply');assert.equal(f.providers.length,providers,'revocation fences an invitation-scoped review');
+});

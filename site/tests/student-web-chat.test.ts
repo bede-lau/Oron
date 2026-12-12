@@ -155,3 +155,52 @@ test('revoking access while the model is responding returns 404 and persists no 
  assert.deepEqual((await get(f,'student-b')).messages,[]);
  assert.equal(f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-web-chat:*'").get(),undefined);
 });
+
+test('pasting a social post in student chat opens a separate one-use review without disclosing it to chat history',async t=>{
+ const {f,calls}=fixture(t);
+ Object.assign(env,{STUDENT_WEB_SOCIAL_READ_PARTICIPANTS:JSON.stringify(['student-a','student-b'])});
+ const a='student-a',b='student-b',route='/api/student-workspace/social-read';
+ const note='Remind me to return a library book tomorrow at 16:00';
+ const draft=await post(f,a,send(note));
+ assert.equal(draft.review?.stage,'draft');
+ const postUrl='https://www.instagram.com/reel/Qwerty123/';
+ const link=await post(f,a,send('What was said in '+postUrl+'?igsh=private')) as Chat&{socialReview:{token:string;url:string;status:string;prompt:string}};
+ assert.equal(calls.length,0);
+ assert.equal(link.socialReview.status,'review');
+ assert.equal(link.socialReview.url,postUrl);
+ assert.equal(link.socialReview.prompt,'What was said in');
+ assert.deepEqual(link.review,draft.review);
+ assert.deepEqual(link.messages,draft.messages);
+ assert.deepEqual(await get(f,a),draft);
+ const op=(actor:string,operation:string)=>f.request(actor,route,'POST',{operation,token:link.socialReview.token});
+ assert.equal((await op(b,'confirm')).status,409);
+ assert.equal((await op(a,'cancel')).status,200);
+ assert.equal((await op(a,'confirm')).status,409);
+ assert.equal(calls.length,0);
+ await post(f,a,send('Help me plan my week'));
+ assert.equal(calls.length,1);
+ assert.doesNotMatch(JSON.stringify(calls),/Qwerty123|igsh|What was said/);
+ assert.equal(goalCount(f),0);
+});
+
+test('student chat blocks disabled, unsupported and ambiguous post reads before any model request',async t=>{
+ const {f,calls}=fixture(t),a='student-a';
+ const x='https://x.com/artist/status/123456789';
+ await post(f,a,send(x),400);
+ Object.assign(env,{STUDENT_WEB_SOCIAL_READ_PARTICIPANTS:JSON.stringify([a])});
+ for(const text of ['Do not read '+x,'Monitor '+x+' every hour',x+' https://youtu.be/jNQXAC9IVRw','https://www.instagram.com/accounts/login/','https://www.tiktok.com/@artist/video/12345678','https://x.com:8443/artist/status/123456789']){
+  await post(f,a,send(text),400);
+ }
+ assert.deepEqual(calls,[]);
+ assert.deepEqual(await get(f,a),{messages:[],review:null});
+ for(const question of ['What track is playing here?', 'tldr pls', 'Can u sum this up?']){
+  const answer=await post(f,a,send(question+' '+x)) as Chat&{socialReview?:{url:string}};
+  assert.equal(answer.socialReview?.url,x);
+ }
+ assert.equal(calls.length,0);
+ const reminder=await post(f,a,send('Remind me to watch '+x+' tomorrow at 14:00'));
+ assert.equal(reminder.review?.stage,'draft');
+ assert.equal(calls.length,0);
+ await post(f,a,send('Help me study'));
+ assert.doesNotMatch(JSON.stringify(calls),/artist|123456789/);
+});

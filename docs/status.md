@@ -505,3 +505,19 @@ In a selected ledger month, open “How to read this budget” under a saved pri
 The first run exposed a fully allocated set-aside with zero expenses being called empty. After correction all 33 focused checks passed, including scope, currency precision, signed ledger, subscriptions and bills. TypeScript and lint passed. A hosted WebKit check covers switching category, editing without saving and switching to a currency with no target. Hosted build and release evidence are tracked separately.
 
 The F00–F04 pilot still needs independent student accounts and device observations, delivery receipts and separately granted provider access. F05 needs provider-specific confirmations for actual bookings. F06 needs participant privacy and usability feedback, with Watch work deferred. F07 bank sandbox and licensed data are unverified. F08 remains opt-in with real group acceptance pending.
+
+### 12 December · Oron v407 published and verified
+
+[Production](https://oron-assistant-260929.bedelau59.chatgpt.site) published at 20:36:09 UTC. [#295](https://github.com/bede-lau/Oron/pull/295) merged at ad144605 and [#296](https://github.com/bede-lau/Oron/pull/296) at e1ef5c6526e666a051ffed57c37ee17e2de7a98b. Both include the web action readback from v406. The app tree f0793435e9c231fc198a9520d9a879720bc9296c matches GitHub and the clean Desktop checkouts. Sites reports a successful deployment from a7b3fa8850cdddd3e92ed71de604065d906d356c. No settings, audience, student roster or provider access changes were made.
+
+Both [day planning CI](https://github.com/bede-lau/Oron/actions/runs/49020258358) and [budget guidance CI](https://github.com/bede-lau/Oron/actions/runs/49021129629) passed, including WebKit UI, scheduler, relay, compiled Worker and backend checks. The combined local build passed six additional compiled tests for day planning, rail, private delivery and money. The monthly budget disclosure needed one read and no draft write. The public-source and model checks above used isolated data. No Chrome, live Telegram sends, purchases or bank transactions.
+
+Production configuration reported Google, Notion, GitHub and Telegram connected. The webhook was confirmed and a scheduler wake arrived at 20:36:56 UTC after release. The wake verifies scheduler activity only. Live recipient readback, independently signed student accounts, health and group feedback, additional Google permissions, appointment test service and financial and booking provider credentials remain separate acceptance items. Apple Watch remains deferred.
+
+### 12 December · F01 reviewed social posts in student chat
+
+Students with the relevant channel enabled can paste an Instagram, Facebook, X or YouTube post directly into web chat. Review the post before sharing it for a single read. Closing the review leaves a separate task draft alone. Invited students need the same explicit channel grant as roster students. Telegram also requires a private pairing.
+
+Two signed fixture students exercised channel permissions, expiry, revocation, retries and isolation. Local checks on the v408 and #297 combination passed 691 tests with ten optional tests skipped, the production build, types and five compiled Worker checks. Targeted lint reported two existing unused imports and no errors. The new WebKit interaction test awaits hosted CI. No Chrome or live Telegram test.
+
+A controlled test sent a synthetic image and speech through signed local student chat with a simulated social reader and real OpenAI transcription and Responses calls. M4A originally returned HTTP 400. The same bytes with the matching filename and type returned 200. After the fix both M4A and Ogg returned 200 for both calls, separated visible and spoken evidence and left no history or repeat read. Real post availability, student channel settings, external media extraction and recipient readback remain independent checks. No roster or provider settings changed.

@@ -1301,3 +1301,9 @@ Check exact equality, scope filters, mixed currency scales and category privacy 
 ## Verify short commitment follow-ups
 
 The signed web fixture in calendar-evidence-preflight.test.ts covers status by name, position and local commitment, a status refresh followed by a review, a conflicting title or number, negation, expired and interrupted context, another chat, removed confirmation and changed commitment. A valid review must return the original action ID. A refresh keeps the original expiry. A separate signed approval can complete the action and a later status refresh must show the result without offering a second approval. The selector sees availability flags, without the private selection record.
+
+### Student post review lifecycle and checks
+
+Paste one supported post and optionally a question. Show a focused review below the composer. Confirm once to read the post, or cancel to release the review. Closing a result, refreshing chat or unmounting must not restore a usable approval. Keep pending task text independent. Describe only available evidence and make missing video, speech or text clear.
+
+Verify with signed web and Telegram fixtures for independent channel grants, two invited identities, access withdrawal, duplicate updates, deadline and private history. Compiled Worker cases cover all four platforms with simulated sources. In WebKit check focus, cancel, confirm, close and draft preservation. Check M4A, Ogg and MP3 filenames, MIME types and unchanged bytes. Verify real model output separately from media availability.

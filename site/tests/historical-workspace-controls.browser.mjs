@@ -63,6 +63,49 @@ test('Calendar capture clears the local notice after the workspace access is rem
   assert.deepEqual(unexpected, []);
 });
 
+test('a post pasted in chat requires a separate confirmation and preserves unsaved task edits', async t => {
+  const chat='/api/student-workspace/chat',reader='/api/student-workspace/social-read';
+  const post='https://www.instagram.com/reel/AbCd1234/',calls=[];
+  const draft={id:'task',stage:'draft',expiresAt:Date.now()+600_000,fields:{task:'Original',person:'',personState:'none',date:'2027-05-03',time:'10:00',timeZone:'Europe/London'}};
+  const {page,unexpected}=await mountComponent(t,'student-web-chat.tsx',(request,url)=>{
+    if(url.pathname===chat){
+      const payload={messages:[],review:draft};
+      if(request.method()==='GET')return {json:payload};
+      calls.push('review');
+      assert.equal(request.postDataJSON().text,'What was said? '+post);
+      return {json:{...payload,socialReview:{status:'review',url:post,platform:'Instagram',prompt:'What was said',token:'fixture-token-'+calls.length,expires:Date.now()+600_000}}};
+    }
+    if(url.pathname!==reader)return;
+    const body=request.postDataJSON();
+    calls.push(body.operation);
+    if(body.operation==='cancel')return {json:{status:'cancelled'}};
+    assert.equal(body.operation,'confirm');
+    return {json:{status:'complete',reply:{summary:'The event starts at noon',sections:[{title:'What’s said',items:['Doors at midday']}],sources:[{url:post,title:'Original post'}]},limitations:[]}};
+  },{socialRead:true});
+  const task=page.getByLabel('Task',{exact:true});
+  await task.fill('My unsaved edit');
+  const paste=async()=>{
+    await page.getByLabel('Message',{exact:true}).fill('What was said? '+post);
+    await page.getByRole('button',{name:'Send message'}).click();
+    await page.getByRole('region',{name:'Review public post'}).waitFor();
+  };
+  await paste();
+  assert.deepEqual(calls,['review']);
+  const cancelled=page.waitForResponse(response=>new URL(response.url()).pathname===reader);
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await cancelled;
+  await page.getByRole('region',{name:'Review public post'}).waitFor({state:'detached'});
+  await paste();
+  await page.getByRole('button',{name:'Confirm read'}).click();
+  await page.getByText('Doors at midday').waitFor();
+  assert.equal(await page.getByRole('link',{name:'Original post'}).getAttribute('href'),post);
+  assert.deepEqual(calls,['review','cancel','review','confirm']);
+  assert.equal(await task.inputValue(),'My unsaved edit');
+  await page.getByRole('button',{name:'Close summary'}).click();
+  assert.equal(await page.getByText('Doors at midday').count(),0);
+  assert.deepEqual(unexpected,[]);
+});
+
 test('the optional budget explanation stays with the saved selection and never posts a draft', async t => {
   const month = '2027-05';
   const targets = ['', 'Travel'].map((category, index) => ({

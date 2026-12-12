@@ -36,6 +36,8 @@ async function openWorker(t,handle,allowCancellation=false){
    STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_APPOINTMENT_PARTICIPANTS:roster,STUDENT_APPOINTMENT_SANDBOX:JSON.stringify({...bridge,...(allowCancellation?{allowCancellation:true}:{})}),
    STUDENT_STUDY_GOAL_PARTICIPANTS:roster,STUDENT_TELEGRAM_PARTICIPANTS:roster,STUDENT_GROCERY_PARTICIPANTS:roster,
    STUDENT_DINING_PARTICIPANTS:roster,STUDENT_LEDGER_PARTICIPANTS:roster,STUDENT_RAIL_JOURNEY_PARTICIPANTS:JSON.stringify([a,b,'day-student']),
+   STUDENT_WEB_SOCIAL_READ_PARTICIPANTS:JSON.stringify(['post-reader','post-peer']),
+   ORON_SOCIAL_SERVICE_URL:'https://synthetic-post-fixture.up.railway.app',ORON_SOCIAL_SERVICE_TOKEN:'fixture-only',
    TELEGRAM_BOT_TOKEN:bot,TELEGRAM_WEBHOOK_URL:webhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret,
    SCHEDULER_SECRET:schedulerSecret,SERVICE_TICKS_ENABLED:'true',
    OPENAI_API_KEY:voiceCredential,PLAID_SANDBOX_CLIENT_ID:'synthetic-id',PLAID_SANDBOX_SECRET:'synthetic-secret'},
@@ -87,6 +89,39 @@ async function openWorker(t,handle,allowCancellation=false){
  }
  return {api,db,update,hook,link,tick,unexpected};
 }
+
+test('compiled invited chat routes a public post to one private review before fetching any media',{timeout:30_000},async t=>{
+ const actor='post-reader',peer='post-peer',chat='/api/student-workspace/chat',read='/api/student-workspace/social-read';
+ const requests=[],posts=['https://www.instagram.com/reel/AbCd1234/','https://www.facebook.com/reel/123456789/','https://x.com/artist/status/123456789','https://youtu.be/jNQXAC9IVRw'];
+ const f=await openWorker(t,async(req,url)=>{
+  if(url.href!=='https://synthetic-post-fixture.up.railway.app/v1/read')return;
+  const body=await req.json();
+  requests.push(body);
+  return Response.json({titleOnly:true,caption:'Campus concert title',author:'Test venue'});
+ });
+ for(const who of [actor,peer]){
+  const invite=await f.api(owner,'/api/student-invitations',{operation:'create',email:who+'@example.invalid'});
+  await f.api(who,'/api/student-workspace/invitation',{operation:'accept',code:invite.code,consentVersion:'student-workspace-consent-v1'});
+ }
+ for(const [index,url] of posts.entries()){
+  const text='What is shown and said here? '+url+'?share=private';
+  const turn=await f.api(actor,chat,{operation:'send',text,timeZone:'Europe/London',requestId:crypto.randomUUID()});
+  assert.equal(turn.socialReview.url,url);
+  assert.deepEqual(turn.messages,[]);
+  const confirm={operation:'confirm',token:turn.socialReview.token};
+  await f.api(peer,read,confirm,409);
+  assert.equal(requests.length,index);
+  const reply=await f.api(actor,read,confirm);
+  assert.equal(reply.reply.sources[0].url,url);
+  assert.match(reply.reply.summary,/metadata only/);
+  assert.deepEqual(reply.reply.sections.map(section=>section.title),['Post title']);
+  await f.api(actor,read,confirm,409);
+  assert.deepEqual(requests[index],{url});
+ }
+ assert.equal(requests.length,posts.length);
+ assert.deepEqual(await f.api(actor,chat),{messages:[],review:null});
+ assert.deepEqual(f.unexpected,[]);
+});
 
 test('compiled invited Your day keeps the timetable, unfinished work and journal steps private across restore',{timeout:35_000},async t=>{
  const f=await openWorker(t,async()=>undefined);

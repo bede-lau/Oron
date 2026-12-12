@@ -992,3 +992,9 @@ The presentation module reads the existing StudentBudgetComparison only. The exi
 ## Owner commitment selection across turns
 
 The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.
+
+### Student social review from chat
+
+Student chat recognizes supported social URLs before conversation storage and model dispatch. A one-time question uses the existing web social review contract. The reply carries an ephemeral review only to the submitting session. Confirmation goes to the social endpoint and only the approved source can reach the reader. Audio multipart metadata follows known M4A or Ogg signatures with the existing MP3 fallback. Media and transcript processing stay in the social reader.
+
+Student admission combines static and active invited access. The existing STUDENT_WEB_SOCIAL_READ_PARTICIPANTS and STUDENT_SOCIAL_READ_PARTICIPANTS settings grant independent channel access. Telegram requires an active private link. Bind each invited approval to current admission and generation. Recheck that grant when consuming and before external work. A review grants neither persistent monitoring nor general chat memory.

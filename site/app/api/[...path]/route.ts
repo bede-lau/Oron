@@ -181,7 +181,7 @@ const studentPostRoutes: ReadonlyMap<string, StudentPostRoute> = new Map([
   load: async () => (await import('@/lib/oron/student-shoe-comparison')).studentShoeComparison,
  }],
  ['student-workspace/social-read', {
-  feature: 'studentWebSocialReadEnabled',
+  feature: 'studentWebSocialReadGrantEnabled',
   unavailable: 'Student social reading is unavailable.',
   wrongMethod: 'Use the social read controls.',
   recheckOnError: true,
