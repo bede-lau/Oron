@@ -888,3 +888,7 @@ The ordered defaults merge in `site/components/ui/render-slot.ts` owns only clas
 ## History recall within selected sources
 
 The conversation store owns lexical candidate selection. A single projected body per message serves every term in a multi-term query. Selection and immediate-neighbor reads share the source membership and private-calculation checks. A missing source list, a non-string member or unreadable attachment IDs cannot establish selected-source provenance. Unrestricted owner search remains available.
+
+## Scheduler response boundary
+
+The standalone sender validates signed wake responses independently of provider delivery. It owns no outgoing notifications. Both lanes use one byte-bounded reader and independent timers, cursors and failure counters. An acknowledgement says the Site accepted the wake. It makes no claim about messages sent.

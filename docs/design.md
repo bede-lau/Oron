@@ -1127,3 +1127,12 @@ Run `node --test tests/ui-slot-contract.browser.mjs` from `site` with Playwright
 | Selected sources | Nonempty string references must all be selected. Invalid records do not interrupt valid results. The closest ineligible counterpart leaves an empty adjacent result. |
 | Exclude private calculations | Both message roles, including old nonboolean flags, follow JavaScript truthiness before ranking. |
 | Student image and notice fixtures | Headless WebKit sends multipart bytes to an ephemeral loopback handler. Off-origin requests fail. Each test closes the server and browser. |
+
+## Scheduler response checks
+
+| Case | Required observation |
+| --- | --- |
+| Ordinary acknowledgement | Only literal true with a successful HTTP response qualifies. Duplicate must be a boolean when supplied. A duplicate cannot have a degraded segment. |
+| Invalid success body | Return invalid_response and count a failed tick. Unknown degradation categories reduce to unknown before logging or restart. |
+| Throttle or failed persistence | Honor bounded Retry-After even when writing local status fails. Never shorten the configured interval. |
+| Transport | Exercise both byte limits at 4,000 and 4,001 bytes across UTF-8 boundaries. Oversized bodies get cancelled. |

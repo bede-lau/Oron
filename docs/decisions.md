@@ -1112,3 +1112,9 @@ The same class merge and prop forwarding appeared in 18 more wrappers. Use a pur
 Project SQLite text in a one-row subquery to avoid repeated JSON decoding for multi-term queries. This keeps current rows authoritative after deletion, import and row ID changes. A persistent posting index would require write and restore coordination. Bytewise matching could return false positives for UTF-16 text.
 
 A null array member can escape a SQL exclusion through three-valued logic. Require text source IDs and validate attachment ID shape before accepting a selected-source match. Share the same private calculation test for both roles, even for nonboolean legacy values. Test file uploads over loopback because intercepted WebKit multipart messages can omit the file bytes.
+
+## Validate scheduler receipts before reporting success
+
+The Site returns a boolean acknowledgement and an optional boolean duplicate marker. A string containing false must never reset retry counters. Require a successful HTTP response and literal true before the ordinary wake accepts a receipt. Treat a simultaneous duplicate and degradation as inconsistent because a collapsed request executes no segments. Map unknown categories to a fixed label before recording health.
+
+The two lanes share one bounded response reader and transport error classifier. Keep the paths, request bodies, timers, overlap guards and backoff independent. The ordinary lane still reads overload advice on errors. The student-topic lane cancels unsuccessful response bodies without interpreting them.

@@ -54,7 +54,16 @@ export function readConfig(env=process.env){
  return {enabled,siteUrl,secret,siteAccessToken,caller:configuredCaller(env,problems),interval,studentTopicWatchWorker,stateFile:String(env.ORON_STATE_FILE||'./state/scheduler-state.json'),port:Number(env.PORT)||8787,problems};
 }
 
-export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:String(parsed.lastStatus||'never'),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
+const categories = /^(?:database_(?:overload|json|schema|limit|other)|http_[1-5][0-9]{2}|parse|slow|unknown)$/;
+function safeCategory(value){
+ return typeof value==='string'&&categories.test(value)?value:'unknown';
+}
+function restoredStatus(value){
+ if(typeof value!=='string')return 'never';
+ if(value.startsWith('degraded:'))return 'degraded:'+safeCategory(value.slice(9));
+ return /^(?:never|ok|duplicate|failed:(?:[1-5][0-9]{2}|invalid_response|timeout|unreachable))$/.test(value)?value:'never';
+}
+export async function loadState(file){try{const parsed=JSON.parse(await readFile(file,'utf8'));return {ticks:Number(parsed.ticks)||0,lastTickAt:Number(parsed.lastTickAt)||null,lastStatus:restoredStatus(parsed.lastStatus),failures:Number(parsed.failures)||0,startedRuns:Number(parsed.startedRuns)||0};}catch{return {ticks:0,lastTickAt:null,lastStatus:'never',failures:0,startedRuns:0};}}
 export async function saveState(file,state){
  await mkdir(dirname(file),{recursive:true});
  const pendingFile = file + '.' + process.pid + '.tmp';
@@ -82,48 +91,69 @@ function unhintedFailureDelay(interval,previousBackoff){
  return Math.max(interval,Math.min(LIMITS.backoffMaxMs,(previousBackoff||interval)*2));
 }
 
-/** One signed tick. Returns a content-free summary; the Site's response body is bounded and never logged verbatim. */
-export async function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
- const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.requestTimeoutMs);
- let httpStatus=0,headerDelay=0,phase='request';
- try{
-  const response=await fetchImpl(config.siteUrl+TICK_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now,config.caller),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'{}',redirect:'error',signal:controller.signal});
-  httpStatus=response.status;headerDelay=headerRetryDelay(response,now);phase='body';
-  const reader=response.body?.getReader();let text='';let size=0;const decoder=new TextDecoder();
-  try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars){phase='body_limit';throw new Error('oversized');}text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
-  let body=null;try{body=JSON.parse(text);}catch{body=null;}
-  const degraded=body&&typeof body.degraded==='object'&&body.degraded?{segment:String(body.degraded.segment||'unknown'),category:String(body.degraded.category||'unknown')}:null;
-  const bodyDelay=Number((body&&body.degraded&&body.degraded.retryAfterMs)||(body&&body.retryAfterMs)||0);
-  const retryAfterMs=Math.max(headerDelay,Number.isFinite(bodyDelay)?bodyDelay:0);
-  return {ok:response.ok,status:response.status,accepted:!!(body&&body.ok),duplicate:!!(body&&body.duplicate),at:now,...(degraded?{degraded}:{}),...(Number.isFinite(retryAfterMs)&&retryAfterMs>0?{retryAfterMs:Math.min(LIMITS.backoffMaxMs,retryAfterMs)}:{})};
- }catch(error){
-  const timedOut=controller.signal.aborted;
-  const category=timedOut?'deadline':phase==='body_limit'?'size_limit':failureCategories.get(error?.cause?.code??error?.code)??'unknown';
-  return {ok:false,status:httpStatus,accepted:false,duplicate:false,at:now,error:timedOut?'timeout':'unreachable',failure:{phase,category},
-   ...(headerDelay>0?{retryAfterMs:Math.min(LIMITS.backoffMaxMs,headerDelay)}:{})};
- }
- finally{clearTimeout(timer);}
+const counts = ['checked','changes','sent','failed'];
+function tickReceipt(result,body){
+ const issue=body?.degraded;
+ const delay=issue?.retryAfterMs ?? body?.retryAfterMs;
+ if(Number.isFinite(delay)&&delay>0)result.retryAfterMs=Math.max(result.retryAfterMs||0,Math.min(LIMITS.backoffMaxMs,delay));
+ if(issue&&typeof issue==='object'&&!Array.isArray(issue))result.degraded={
+  category:safeCategory(issue.category),
+  segment:typeof issue.segment==='string'&&/^[a-z][a-z0-9-]{0,63}$/.test(issue.segment)?issue.segment:'unknown',
+ };
+ if(!result.ok)return result;
+ if(body?.ok!==true || (body.duplicate!==undefined&&typeof body.duplicate!=='boolean') ||
+    (issue!==undefined && (!issue||typeof issue!=='object'||Array.isArray(issue)||body.duplicate)))
+  return {...result,ok:false,error:'invalid_response'};
+ return {...result,accepted:true,duplicate:body.duplicate===true};
 }
 
-/** One separately authenticated, empty student-topic wake. Its response is reduced to aggregate counts only. */
-export async function sendStudentTopicWatchWake(config,fetchImpl=globalThis.fetch,now=Date.now()){
- const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),LIMITS.studentTopicWatchTimeoutMs);
- let httpStatus=0,phase='request';
+function topicReceipt(result,body){
+ if(body?.ok!==true||counts.some(key=>!Number.isSafeInteger(body[key])||body[key]<0))
+  return {...result,ok:false,error:'invalid_response'};
+ return {...result,accepted:true,counts:Object.fromEntries(counts.map(key=>[key,body[key]]))};
+}
+
+async function wake(config,fetchImpl,now,path,timeout,requestBody,receipt){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
+ const ordinary=path===TICK_PATH;
+ const result={ok:false,status:0,accepted:false,at:now,...(ordinary?{duplicate:false}:{})};
+ let phase='request';
  try{
-  const response=await fetchImpl(config.siteUrl+STUDENT_TOPIC_WATCH_PATH,{method:'POST',headers:{...tickHeaders(config.secret,now,config.caller,STUDENT_TOPIC_WATCH_PATH),...(config.siteAccessToken?{'OAI-Sites-Authorization':`Bearer ${config.siteAccessToken}`}:{})},body:'',redirect:'error',signal:controller.signal});
-  httpStatus=response.status;
-  if(!response.ok){const retryAfterMs=headerRetryDelay(response,now);await response.body?.cancel().catch(()=>{});return {ok:false,accepted:false,status:httpStatus,at:now,...(retryAfterMs>0?{retryAfterMs}:{})};}
-  phase='body';let text='';let size=0;const reader=response.body?.getReader(),decoder=new TextDecoder();
-  try{while(reader){const part=await reader.read();if(part.done){text+=decoder.decode();break;}size+=part.value.byteLength;if(size>LIMITS.maxBodyChars){phase='body_limit';throw new Error('oversized');}text+=decoder.decode(part.value,{stream:true});}}finally{await reader?.cancel().catch(()=>{});}
-  let body;try{body=JSON.parse(text);}catch{return {ok:false,accepted:false,status:httpStatus,at:now,error:'invalid_response'};}
-  const counts=['checked','changes','sent','failed'];
-  if(!body||body.ok!==true||counts.some(key=>!Number.isSafeInteger(body[key])||body[key]<0))return {ok:false,accepted:false,status:httpStatus,at:now,error:'invalid_response'};
-  return {ok:true,accepted:true,status:httpStatus,at:now,counts:Object.fromEntries(counts.map(key=>[key,body[key]]))};
+  const headers=tickHeaders(config.secret,now,config.caller,path);
+  if(config.siteAccessToken)headers['OAI-Sites-Authorization']='Bearer '+config.siteAccessToken;
+  const response=await fetchImpl(config.siteUrl+path,{method:'POST',headers,body:requestBody,redirect:'error',signal:controller.signal});
+  result.status=response.status;
+  const delay=headerRetryDelay(response,now);
+  if(delay>0)result.retryAfterMs=delay;
+  if(!response.ok&&!ordinary){await response.body?.cancel().catch(()=>{});return result;}
+  phase='body';
+  const reader=response.body?.getReader(),decoder=new TextDecoder();
+  let text='',size=0;
+  try{
+   while(reader){
+    const part=await reader.read();
+    if(part.done){text+=decoder.decode();break;}
+    size+=part.value.byteLength;
+    if(size>LIMITS.maxBodyChars){phase='body_limit';throw new Error('oversized');}
+    text+=decoder.decode(part.value,{stream:true});
+   }
+  }finally{await reader?.cancel().catch(()=>{});}
+  let body;
+  try{body=JSON.parse(text);}catch{/* The receipt validator rejects missing JSON. */}
+  return receipt({...result,ok:response.ok},body);
  }catch(error){
   const timedOut=controller.signal.aborted;
   const category=timedOut?'deadline':phase==='body_limit'?'size_limit':failureCategories.get(error?.cause?.code??error?.code)??'unknown';
-  return {ok:false,accepted:false,status:httpStatus,at:now,error:timedOut?'timeout':'unreachable',failure:{phase,category}};
+  return {...result,error:timedOut?'timeout':'unreachable',failure:{phase,category}};
  }finally{clearTimeout(timer);}
+}
+
+export function sendTick(config,fetchImpl=globalThis.fetch,now=Date.now()){
+ return wake(config,fetchImpl,now,TICK_PATH,LIMITS.requestTimeoutMs,'{}',tickReceipt);
+}
+
+export function sendStudentTopicWatchWake(config,fetchImpl=globalThis.fetch,now=Date.now()){
+ return wake(config,fetchImpl,now,STUDENT_TOPIC_WATCH_PATH,LIMITS.studentTopicWatchTimeoutMs,'',topicReceipt);
 }
 
 export function createService(config,{fetchImpl=globalThis.fetch,log=console.log,now=Date.now}={}){
@@ -140,8 +170,9 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   const failureStatus=result.status>=400?result.status:result.error||result.status;
   state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=healthy?(result.duplicate?'duplicate':result.degraded?`degraded:${result.degraded.category}`:'ok'):`failed:${failureStatus}`;
   state.failures=healthy?0:state.failures+1;
-  await saveState(config.stateFile,state);
   backoff=result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):healthy?0:unhintedFailureDelay(config.interval,backoff);
+  // A failed state write must not erase the Site's retry window.
+  await saveState(config.stateFile,state);
   log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks,durationMs,httpStatus:result.status||null,
    ...(result.failure?{failurePhase:result.failure.phase,failureCategory:result.failure.category}:{})}));
   return result;

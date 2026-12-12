@@ -222,3 +222,126 @@ test('an unhinted failure cannot accelerate either autonomous lane below a long 
   assert.deepEqual(nextWakes, [['tick', 2 * config.interval], ['topic', 2 * config.interval]]);
   await service.stop();
 });
+
+test('ordinary wake only accepts an explicit successful acknowledgement on a successful response', async () => {
+  const config = { siteUrl: origin, secret };
+  const mismatches = [];
+  for (const status of [200, 202, 400, 429, 503]) {
+    for (const ok of [true, false, undefined, null, 0, 1, 'true', 'false', [], {}]) {
+      for (const duplicate of [undefined, true, false, 1, 'false', [], null]) {
+        const result = await sendTick(config, async () => Response.json({ ok, duplicate }, { status }), epoch);
+        const accepted = status < 300 && ok === true && (duplicate === undefined || typeof duplicate === 'boolean');
+        if (result.accepted !== accepted || result.duplicate !== (accepted && duplicate === true))
+          mismatches.push({ status, ok, duplicate });
+      }
+    }
+  }
+  assert.equal(mismatches.length, 0, JSON.stringify(mismatches.slice(0, 3)));
+});
+
+test('invalid acknowledgements advance backoff and never persist a healthy tick', async t => {
+  const config = await stateFixture(t);
+  const replies = [{ok:'false'}, {ok:true,duplicate:'false'}, {ok:true,degraded:'not-an-object'},
+    {ok:true,duplicate:true,degraded:{category:'parse'}}, {ok:true}];
+  const service = createService(config, {log: () => {}, fetchImpl: async () => Response.json(replies.shift())});
+  await service.start();
+  await service.stop();
+  for (let i = 1; i <= 4; i++) {
+    const result = await service.tickOnce();
+    assert.equal(result.accepted, false);
+    assert.equal(result.error, 'invalid_response');
+    assert.equal(service.health().failures, i);
+    assert.equal(service.health().nextDelayMs, config.interval * 2 ** i);
+    assert.equal(JSON.parse(await readFile(config.stateFile, 'utf8')).lastStatus, 'failed:invalid_response');
+  }
+  await service.tickOnce();
+  assert.equal(service.health().failures, 0);
+  assert.equal(service.health().nextDelayMs, config.interval);
+});
+
+test('only known degradation categories reach logs, health and restart state', async t => {
+  const config = await stateFixture(t);
+  const logs = [];
+  let category;
+  const service = createService(config, {log: line => logs.push(line), fetchImpl: async () =>
+    Response.json({ok:true, degraded:{segment:'delivery',category}})});
+  await service.start();
+  await service.stop();
+  for (const input of ['database_json','database_schema','database_limit','database_other','http_429','parse','unknown',
+    'fixture-private','unexpected response text', ['fixture-private'], {detail:'fixture-private'}, 'http_799']) {
+    category = input;
+    const result = await service.tickOnce();
+    const expected = typeof input === 'string' && /^(database_|parse|http_429|unknown)/.test(input) ? input : 'unknown';
+    assert.equal(result.degraded.category, expected);
+    assert.equal(service.health().lastStatus, 'degraded:' + expected);
+    assert.equal(JSON.parse(await readFile(config.stateFile, 'utf8')).lastStatus, 'degraded:' + expected);
+    assert.equal(JSON.parse(logs.at(-1)).status, 'degraded:' + expected);
+  }
+});
+
+test('both response readers enforce byte limits across arbitrary splits and cancel oversized bodies', async () => {
+  const config = { siteUrl: origin, secret };
+  const data = { ok:true, checked:2, changes:1, sent:1, failed:0, text:'✓' };
+  const payload = Buffer.from(JSON.stringify(data));
+  for (const send of [sendTick,sendStudentTopicWatchWake]) {
+    for (const size of [LIMITS.maxBodyChars, LIMITS.maxBodyChars+1]) {
+      const bytes = Buffer.concat([payload, Buffer.alloc(size-payload.length, 32)]);
+      for (const split of [1, payload.indexOf(0xe2)+1, payload.length, size-1]) {
+        let cancelled = false;
+        const result = await send(config, async () => new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.subarray(0,split));
+            controller.enqueue(bytes.subarray(split));
+            if (size === LIMITS.maxBodyChars) controller.close();
+          },
+          cancel(){cancelled=true;},
+        })), epoch);
+        assert.equal(result.accepted, size === LIMITS.maxBodyChars);
+        assert.equal(cancelled, size > LIMITS.maxBodyChars);
+        if (cancelled) assert.deepEqual(result.failure, {phase:'body_limit',category:'size_limit'});
+      }
+    }
+  }
+});
+
+test('restart redacts previously persisted unrecognized degradation categories before the first dispatch', async t => {
+  const config = await stateFixture(t);
+  const {writeFile} = await import('node:fs/promises');
+  for (const category of ['database_schema','parse','http_409','fixture-private-notice']) {
+    await writeFile(config.stateFile, JSON.stringify({ticks:7, lastStatus:'degraded:'+category}));
+    const service = createService(config, {log: () => {}});
+    await service.start();
+    await service.stop();
+    const expected = category.startsWith('fixture') ? 'degraded:unknown' : 'degraded:'+category;
+    assert.equal(service.health().lastStatus, expected);
+    assert.equal(JSON.parse(await readFile(config.stateFile,'utf8')).lastStatus, expected);
+    assert.equal(service.health().ticks, 7);
+  }
+});
+
+test('an overload receipt preserves its safe classification on HTTP failure', async () => {
+  const degraded = {segment:'delivery', category:'database_overload'};
+  const result = await sendTick({siteUrl:origin, secret}, async () =>
+    Response.json({ok:false, duplicate:false, degraded:{...degraded, retryAfterMs:120000}},
+      {status:503, headers:{'Retry-After':'60'}}));
+  assert.equal(result.accepted, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.retryAfterMs, 120000);
+  assert.deepEqual(result.degraded, degraded);
+});
+
+test('failure to persist a tick cannot discard a received retry window', async t => {
+  const config = await stateFixture(t);
+  const service = createService(config, {log: () => {}, fetchImpl:async () =>
+    new Response(null, {status:503,headers:{'Retry-After':'120'}})});
+  await service.start();
+  await service.stop();
+  const file = config.stateFile;
+  config.stateFile = join(file,'cannot-write');
+  await assert.rejects(service.tickOnce(), { code: /^(?:EEXIST|ENOTDIR)$/ });
+  assert.equal(service.health().nextDelayMs, 120000);
+  config.stateFile = file;
+  const result = await service.tickOnce();
+  assert.equal(result.status, 503);
+  assert.equal(JSON.parse(await readFile(file,'utf8')).ticks, 2);
+});

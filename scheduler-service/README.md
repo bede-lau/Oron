@@ -31,3 +31,7 @@ Tick logs include elapsed milliseconds and the HTTP status when received. Transp
 Run: `npm start`. Deploy anywhere Node 20+ runs (one process, no dependencies); a `Dockerfile` is included. The service only calls out to the Site; it exposes no ingress other than the health endpoint.
 
 Rollback: stop the service. The Site behaves exactly as before (no scheduled wakeups).
+
+### Acknowledgements and restart state
+
+An ordinary wake requires a successful HTTP status and a JSON boolean `ok` set to true. If present, `duplicate` must be boolean. Duplicate and degraded outcomes cannot both apply. Unknown degradation categories appear as `unknown` in logs and restart state. A successful wake alone cannot confirm any downstream delivery. A failed local status write does not shorten a retry delay received from the Site.
