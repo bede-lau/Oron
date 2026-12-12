@@ -175,9 +175,10 @@ export async function checkLumaSignups(
     }
     const connection=await signupGmailGuard(owner,row.value.connection);
     if(!await replaceSignup(owner,row,next,now,connection?[context,connection]:[context])||!connection)return;
-    const proof=await observeLumaSignup(owner,row.value.slug,row.value.reviewedAt).catch(()=>null);
-    if(!proof||proof.connection.field!==row.value.connection.field||proof.connection.fingerprint!==row.value.connection.fingerprint)return;
     const latest={...row,raw:JSON.stringify(next),value:next};
+    const stillApproved=()=>eligible([context,connection,currentSignupGuard(owner,latest)]);
+    const proof=await observeLumaSignup(owner,next.slug,next.reviewedAt,next.connection,stillApproved).catch(()=>null);
+    if(!proof)return;
     if(next.proof&&next.proof.at>proof.at)return;
     await replaceSignup(owner,latest,{...next,state:proof.status,proof},now,[context,connection]);
   }));

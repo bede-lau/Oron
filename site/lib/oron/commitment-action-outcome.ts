@@ -1,6 +1,6 @@
 import { ownerActions } from './actions';
 import { directActionContract, directActionTargets, isDirectActionTarget, type DirectActionTarget } from './commitment-action-contract';
-import type { CommitmentReplyPair, CompletionDirectAction, SavedCompletionDirectAction } from './commitment-outcome-store';
+import { commitmentSnapshotGuard, type CommitmentReplyPair, type CompletionDirectAction, type SavedCompletionDirectAction } from './commitment-outcome-store';
 import { approvedObservationConnectionGuard, commitmentObservers } from './commitment-action-observers';
 import { forgottenContextGuard } from './private-context-guard';
 import { sourceContextGuard } from './source-context-guard';
@@ -33,6 +33,11 @@ function planGuard(owner: string, item: RecordItem, plan: SavedCompletionDirectA
       AND json_extract(data,'$.status') IN (${statusSql}) AND json_extract(data,'$.commitment.completionPlan')=json(?)`,
     bindings: [owner,item.id,item.updatedAt,JSON.stringify(plan)],
   };
+}
+
+function authorizeObservation(owner:string, conversationId:string, item:RecordItem, evidence:ProofGuard) {
+  const snapshot = commitmentSnapshotGuard(owner, conversationId, {id:item.id,updatedAt:item.updatedAt,status:String(item.status)});
+  return async (connection: ProofGuard) => !!await eligible(combined(snapshot, connection, evidence));
 }
 
 async function reviewedActions(owner: string, conversationId: string, target: DirectActionTarget, name: string) {
@@ -163,7 +168,8 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
   const observedProof = confirmed && observer ? plan.observation?.proof : undefined;
   let connectionGuard = observedProof ? await approvedObservationConnectionGuard(owner, action, observedProof.connection) : null;
   if (observer && observedProof && connectionGuard && !observer.verified(observedProof)) {
-    const refreshed = await observer.read(owner, action).catch(() => null);
+    const authorize = authorizeObservation(owner, conversationId, item, guard);
+    const refreshed = await observer.read(owner, action, authorize).catch(() => null);
     connectionGuard = refreshed?.id === observedProof.id && observer.verified(refreshed)
       ? await approvedObservationConnectionGuard(owner, action, refreshed.connection) : null;
   }
@@ -258,12 +264,14 @@ export async function settleObservedCommitmentOutcomes(owner: string, now: numbe
       + where.sql + evidence.guard.sql + ' RETURNING updated_at')
       .bind(JSON.stringify(claimedPlan), now, ...where.bindings, ...evidence.guard.bindings).first<{ updated_at: number }>();
     if (!claim) return;
+    const claimedItem = { ...item, updatedAt:claim.updated_at };
+    const current = planGuard(owner, claimedItem, claimedPlan, "'active','snoozed'");
     // Failed reads and services with no reply remain due on a later tick.
-    const proof = await commitmentObservers[observation].read(owner, evidence.action).catch(() => null);
+    const authorize = authorizeObservation(owner, conversationId, claimedItem, evidence.guard);
+    const proof = await commitmentObservers[observation].read(owner, evidence.action, authorize).catch(() => null);
     if (!proof || !commitmentObservers[observation].verified(proof)) return;
     const connection = await approvedObservationConnectionGuard(owner, evidence.action, proof.connection);
     if (!connection) return;
-    const current = planGuard(owner, { ...item, updatedAt:claim.updated_at }, claimedPlan, "'active','snoozed'");
     const completed = { ...claimedPlan, state:'verified', observation:{ ...claimedPlan.observation, proof } };
     await database.prepare("UPDATE records SET data=json_set(data,'$.status','completed','$.completedAt',?,'$.commitment.completionPlan',json(?)),updated_at=MAX(updated_at+1,?)"
       + current.sql + evidence.guard.sql + connection.sql)
