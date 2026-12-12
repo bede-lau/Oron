@@ -64,9 +64,18 @@ export function currentPlanSelection(value: unknown, now = Date.now()): PlanSele
       && (ref.review.kind === 'approval' || ref.review.kind === 'receipt')) ? ref : null;
 }
 
+export type PreviousPlan = {id:string; runId:string; selection:PlanSelection|null};
+
 /** Re-resolve the saved run and its message pair. A selection never grants execution authority. */
+export async function selectedReviewedRuns(owner:string, conversationId:string, selected:PlanSelection) {
+  const matches = await committedReviewedRuns(owner, selected.conversationId, null, false, false, {
+    id:selected.id, anchorId:selected.anchorId, originId:selected.originId, crossChat:selected.conversationId!==conversationId,
+  });
+  return matches.filter(({run}) => run.planHash === selected.planHash && run.planRevision === selected.planRevision);
+}
+
 export async function readWorkflowProgress(owner: string, conversationId: string, message: string, args: Data,
-  allowCrossChat = false, previous?: {id:string; runId:string; selection:PlanSelection|null}) {
+  allowCrossChat = false, previous?: PreviousPlan) {
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 180) : null;
   if (!['status', 'review'].includes(args.operation) || !['latest', 'named', 'unspecified', 'selected'].includes(args.target)) return { reply: reply(unavailable) };
   if (args.target === 'named' && (!title || title.length < 3 || redactCredentials(title) !== title || !message.toLowerCase().includes(title.toLowerCase()))) {
@@ -89,9 +98,7 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     return { reply: reply('Which plan do you mean? Send its name') };
   }
   const candidates = selected
-    ? await committedReviewedRuns(owner, selected.conversationId, null, false, false, {
-      id:selected.id, anchorId:selected.anchorId, originId:selected.originId, crossChat:selected.conversationId!==conversationId,
-    })
+    ? await selectedReviewedRuns(owner, conversationId, selected)
     : await committedReviewedRuns(owner, exact ? null : conversationId, args.target === 'named' ? title : null, !!exact);
   if (localStatus && (candidates.length !== 1 || candidates[0].run.id !== previous?.runId)) {
     return { reply:reply('Which plan do you mean? Send its name') };
@@ -102,7 +109,7 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     ? 'I found more than one plan with that name. Open its original chat and ask for the latest plan'
     : 'I found more than one plan. Which one? You can also say “latest”') };
   const { run, anchorId, originId } = candidates[0];
-  if (selected && (run.planHash !== selected.planHash || run.planRevision !== selected.planRevision)) return { reply: reply(unavailable) };
+  if (selected && previous?.runId !== selected.id) return { reply: reply(unavailable) };
   if (!(await lineageCurrent(owner, run)) || run.status === 'stale') return { reply: reply(unavailable) };
   const lineage = run.lineage;
   const guard = await connectionGuardFor(owner, lineage);

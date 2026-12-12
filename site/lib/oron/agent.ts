@@ -1650,7 +1650,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  }
  if(dispatch?.tool==='track_commitment_outcome'){
   const {commitmentOutcomeForTurn}=await import('./commitment-outcome');
-  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair,inventoryAllowed);
+  const outcome=await commitmentOutcomeForTurn(owner,conversation.id,message,dispatch.arguments,!!options.turn,options.telegramCommitmentPair,inventoryAllowed,previousPlan);
   if(inventoryAllowed&&'ownerStatusTitle' in outcome&&outcome.ownerStatusTitle){
    const {commitmentInventoryRequest}=await import('./commitment-inventory');
    const named=commitmentInventoryRequest(message,{operation:'named_status',position:null,title:outcome.ownerStatusTitle});
@@ -1662,6 +1662,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   return await saveDeterministicAnswer({reply:outcome.reply,
    completion:{status:outcome.snapshot?'evidence_ready':'needs_input',checks:[],limitations:[]},reason:'commitment_outcome',
    details:{commitmentSnapshot:outcome.snapshot,commitmentCompletionPlan:'plan' in outcome?outcome.plan:undefined,commitmentProofGuard:outcome.proofGuard,
+    ...('selection' in outcome&&outcome.selection?{workflowRunId:run?.id,ownerPlanSelection:outcome.selection}:{}),
     ...(inventoryAllowed&&'confirmationId' in outcome&&outcome.confirmationId&&outcome.snapshot
      ?{ownerCommitmentSelection:{id:outcome.snapshot.id,confirmationId:outcome.confirmationId,updatedAt:outcome.snapshot.updatedAt,expiresAt:Date.now()+15*60_000}}:{}),
     commitmentSourcePair:outcome.proofGuard||'plan' in outcome?options.telegramCommitmentPair:undefined,

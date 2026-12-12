@@ -13,6 +13,7 @@ export type CompletionPlan = CompletionContext & {
   runId: string;
   planHash: string;
   planScope?: { conversationId: string; messageIds: string[] };
+  selectionMessage?: { id: string; conversationId: string };
 };
 export type CommitmentReplyPair = { chatId: string; userId: string };
 type CompletionObservation = {

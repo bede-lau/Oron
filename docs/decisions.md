@@ -1398,3 +1398,7 @@ Run only on relevant pull requests or manual dispatch. The job needs read-only c
 ## Preserve the selected plan across short follow-ups
 
 A named status from another conversation could be followed by a review of the newest local plan. Store a short-lived reference on the status reply and resolve the original run directly, even when newer plans exist. Repeating a title can be ambiguous and exposing private history to the selector is unnecessary. If the draft or check changed, request a fresh review. Execution still requires separate approval.
+
+## Respect the selected plan when linking a promise
+
+Local discovery could silently attach an unrelated plan after the owner viewed one from another chat. Resolve an immediate reference against the selected run and ask for a name if that evidence has expired or changed. Keep an explicit new title authoritative. Linking grants no execution rights, renews no review window and cannot discard an additional finish condition.

@@ -1028,3 +1028,7 @@ The appointment workflow runs the existing signed student tests on a clean Ubunt
 ## Resume a reviewed plan from its status
 
 A direct owner turn can refer to the immediately preceding plan status or review. The router sees an availability flag and a private placeholder. The server resolves the run, source conversation, original message pair, plan hash and revision from the saved reply. Every read checks current privacy, lineage, account and action state. A review also checks the displayed action, revision and kind. A receipt check cannot replace an approval. The original 15-minute deadline survives status refreshes. After expiry, a status request may freshly resolve a single plan in the current conversation. The preceding run ID can only veto a mismatch. An expired reference cannot reopen an approval or search a different conversation.
+
+## Tie a commitment to the plan in view
+
+The model selects a link with a literal commitment name and no plan title for “that plan”. The owner turn passes the preceding private selection to the same run resolver used by plan status. It checks the stored run, original request and receipt, plan hash, revision, and owner scope. A successful link records the status message in its own conversation alongside the plan and commitment evidence. The review reference keeps its original expiry. Settlement checks the saved evidence independently of that short window.

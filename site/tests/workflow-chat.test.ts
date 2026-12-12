@@ -2245,7 +2245,24 @@ test('Telegram closes a captured commitment only after both separately approved 
  assert.deepEqual([progressCalls,plannerCalls,calendar.length,tasks.length],[5,3,1,1]);
 });
 
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin'] as const)
+const promiseTitle='coordinate Maya’s expo';
+const capturePromise='Can you keep track of my promise to '+promiseTitle+'?';
+const linkPromise='Mark my commitment “'+promiseTitle+'” done once that plan is verified.';
+function selectPromise(body:Data) {
+ if(!body?.tools?.length)return;
+ const message=JSON.parse(body.input).message;
+ const call=(name:string,args:Data)=>{
+  assert.ok(body.tools.some((t:Data)=>t.name===name),name);
+  return Response.json({output:[{type:'function_call',name,arguments:JSON.stringify(args)}]});
+ };
+ if(message===capturePromise)return call('capture_personal_commitment',{task:promiseTitle,person:'Maya',
+  deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
+ if(message==='confirm commitment')return call('review_personal_commitment',{});
+ if(message?.includes(promiseTitle))return call('track_commitment_outcome',{operation:'link',commitmentTitle:promiseTitle,
+  planTitle:message.includes('the plan “Second Expo”')?'Second Expo':null});
+}
+
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition'] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
@@ -2257,7 +2274,7 @@ test('owner web plan selection: '+mode,async t=>{
  const request='Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.';
  const original=await ask('owner',request,false,undefined,'source-chat');
  globalThis.fetch=captureFetch(counters,'Second Expo');
- const other=await ask('owner',request.replace('“Example Expo”','the Second Expo'),false,undefined,'current');
+ const other=await ask('owner',request.replace('“Example Expo”',mode.startsWith('link ')?'“Second Expo”':'the Second Expo'),false,undefined,'current');
  const run=original.workflow?.runId;
  assert.ok(run&&original.actionIds.length===1&&other.actionIds.length===1);
  assert.notEqual(other.actionIds[0],original.actionIds[0]);
@@ -2272,6 +2289,8 @@ test('owner web plan selection: '+mode,async t=>{
   globalThis.fetch=async(input,init)=>{
    if(String(input).startsWith('https://api.openai.com/')){
     const body=JSON.parse(String(init?.body));
+    const promise=selectPromise(body);
+    if(promise)return promise;
     if(body.tools?.some((tool:Data)=>tool.name==='read_workflow_progress')){
      const tool=body.tools.find((tool:Data)=>tool.name==='read_workflow_progress');
      assert.ok(tool.parameters.properties.target.enum.includes('selected'));
@@ -2290,9 +2309,30 @@ test('owner web plan selection: '+mode,async t=>{
   assert.equal(turn.kind,'completed');
   return turn.result;
  }
+ if(mode.startsWith('link ')){
+  await chats.create('owner','promises');
+  await say(capturePromise,'','','promises');
+  await say('confirm commitment','','','promises');
+  assert.equal(f.rows('followup')[0]?.status,'active');
+ }
  const first=await say('How’s my plan “Example Expo” going?','named','status',mode==='expired review in origin'?'source-chat':'current');
  assert.match(first.reply.summary,/waiting for your approval/);
  assert.deepEqual(first.actionIds,[]);
+ if(mode.startsWith('link ')){
+  if(mode==='link expired')t.mock.timers.tick(16*60000);
+  if(mode==='link missing')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);
+  if(mode==='link changed')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
+  const message=mode==='link named'?linkPromise.replace('that plan','the plan “Second Expo”'):
+   mode==='link conflicting'?linkPromise.replace('that plan','that plan “Second Expo”'):
+   mode==='link extra condition'?linkPromise.slice(0,-1)+' and Maya replies.':
+   mode==='link negated'?'Do not '+linkPromise:linkPromise;
+  const result=await say(message,'');
+  const saved=f.rows('followup')[0].commitment.completionPlan;
+  assert.equal(saved?.runId,mode==='link selected'?run:mode==='link named'?other.workflow?.runId:undefined,result.reply.summary);
+  assert.deepEqual(result.actionIds,[]);
+  assert.deepEqual(counters,before);
+  return;
+ }
  if(mode==='expired status'||mode==='expired review in origin'){
   t.mock.timers.tick(32*60000);
   const stale=mode==='expired status'?await say('Did that plan finish?','latest','status'):
@@ -2361,7 +2401,8 @@ test('owner web plan selection: '+mode,async t=>{
  assert.deepEqual(f.rows('action'),snapshots,'reading a plan must not change any action');
 });
 
-for(const fault of ['none','calendar','email','both','delayed local status'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+for(const fault of ['none','calendar','email','both','delayed local status','linked plan','removed selection'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+ const linked=fault==='linked plan'||fault==='removed selection';
  const delayed=fault==='delayed local status';
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t),counters={planner:0,writes:0,gmail:0};
@@ -2378,6 +2419,10 @@ for(const fault of ['none','calendar','email','both','delayed local status'])tes
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input)),method=init?.method??'GET';
   const body=typeof init?.body==='string'?JSON.parse(init.body):null;
+  if(linked&&url.hostname==='api.openai.com'){
+   const selected=selectPromise(body);
+   if(selected)return selected;
+  }
   if(url.hostname==='api.openai.com'&&body?.tools?.some((t:Data)=>t.name==='read_workflow_progress')){
    if(JSON.parse(body.input).message===planRequest)return outWorkflowSelection([{kind:'calendar',instruction:'add it to my calendar'},{kind:'email',instruction:'email the summary to friend@example.test'}]);
    const args={operation,target,title:target==='named'?'Example Expo':null};
@@ -2422,8 +2467,24 @@ for(const fault of ['none','calendar','email','both','delayed local status'])tes
   return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
  }
  const launch=await chat(planRequest,'','','current');
+ if(linked){
+  await store.create('owner','promises');
+  await chat(capturePromise,'','','promises');
+  await chat('confirm commitment','','','promises');
+  assert.equal(f.rows('followup')[0]?.status,'active');
+ }
  const progress=await chat('Is my plan “Example Expo” ready?','status','named');
  assert.match(progress.reply.summary,/approval/);
+ if(linked){
+  const link=await chat(linkPromise,'','');
+  assert.deepEqual(link.actionIds,[]);
+  const plan=f.rows('followup')[0].commitment.completionPlan;
+  assert.equal(plan.runId,f.rows('action')[0].workflowRunId);
+  assert.deepEqual(plan.selectionMessage,{id:progress.id,conversationId:'review'});
+  assert.equal(plan.state,'tracking');
+  const selection=(id:string)=>f.rows('message').find(item=>item.id===id).ownerPlanSelection;
+  assert.deepEqual(selection(link.id),selection(progress.id));
+ }
  let review=await chat('Show its next approval','review','selected');
  assert.equal(review.actionIds.length,1);assert.deepEqual(launch.actionIds,review.actionIds);
  for (const kind of ['calendar','email']){
@@ -2433,10 +2494,12 @@ for(const fault of ['none','calendar','email','both','delayed local status'])tes
   if(kind==='email')assert.equal(action.payload.body,'https://calendar.google.com/event?eid='+calendar[0].id);
   const path='actions/'+id+'/';
   const inspected=await post(path+'inspect',{revision:action.revision});
-  lost=fault===kind||fault==='both';
+  if(fault==='removed selection'&&kind==='email')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(progress.id);
+  lost=fault===kind||fault==='both'||linked;
   let result=await post(path+'confirm',{revision:inspected.revision});
   if(lost){
     assert.equal(result.status,'unknown');
+    if(linked)assert.equal(f.rows('followup')[0].status,'active');
     const status=await chat('Is it done?','status','selected');
     assert.match(status.reply.summary,/verified result/);
     assert.equal(mail.length,kind==="calendar"?0:1);
@@ -2448,6 +2511,12 @@ for(const fault of ['none','calendar','email','both','delayed local status'])tes
   assert.equal(result.status,'succeeded');assert.ok(result.receipt.verified);
   const repeated=await post(path+'confirm',{revision:inspected.revision});
   assert.equal(repeated.status,'succeeded');
+  if(linked){
+   const saved=f.rows('followup')[0];
+   const complete=kind==='email'&&fault==='linked plan';
+   assert.equal(saved.status,complete?'completed':'active');
+   assert.equal(saved.commitment.completionPlan.state,complete?'verified':kind==='email'?'unavailable':'tracking');
+  }
   const late=delayed&&kind==='email';
   if(late)t.mock.timers.tick(32*60_000);
   const status=late?await chat('Did that plan finish? Include the receipt links','status','latest'):
