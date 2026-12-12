@@ -581,13 +581,22 @@ export function conversationStore(database: D1Database) {
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [])].slice(0, 12);
     if (!terms.length) return { matches: [] };
     const strict = options.selectedSourceIds !== undefined;
-    const strictSearchClause = `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT ${earlierAttachmentExists}) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(${storedMessageAttachment('m.data')},0)=0 AND COALESCE(json_array_length(json_extract(m.data,'$.attachmentIds')),0)=0 AND json_array_length(json_extract(m.data,'$.sourceIds'))>0 AND NOT EXISTS
-        (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.value NOT IN (SELECT value FROM json_each(?)))`;
+    const strictSearchClause = `AND (json_type(m.data,'$.unscopedContext') IS NOT NULL OR NOT ${earlierAttachmentExists}) AND COALESCE(json_extract(m.data,'$.unscopedContext'),0)<>1 AND COALESCE(${storedMessageAttachment('m.data')},0)=0 AND CASE json_type(m.data,'$.attachmentIds')
+        WHEN 'array' THEN json_array_length(m.data,'$.attachmentIds')=0
+        WHEN 'text' THEN CASE WHEN json_valid(json_extract(m.data,'$.attachmentIds')) THEN json(json_extract(m.data,'$.attachmentIds'))='[]' ELSE 0 END
+        ELSE json_type(m.data,'$.attachmentIds') IS NULL OR json_type(m.data,'$.attachmentIds')='null' END
+      AND json_array_length(m.data,'$.sourceIds')>0 AND NOT EXISTS
+        (SELECT 1 FROM json_each(m.data,'$.sourceIds') ref WHERE ref.type<>'text' OR ref.value='' OR ref.value NOT IN (SELECT value FROM json_each(?) WHERE type='text'))`;
+    // LIMIT keeps SQLite from flattening the one-row projection into a
+    // separate JSON extraction and case fold for every term.
+    const body = "lower(json_extract(m.data,'$.content'))";
+    const match = terms.length === 1 ? `instr(${body},?)>0`
+      : `EXISTS (SELECT 1 FROM (SELECT ${body} AS folded LIMIT 1) WHERE ${terms.map(() => 'instr(folded,?)>0').join(' OR ')})`;
     const rows = (await database.prepare(`SELECT m.* FROM records m
       WHERE m.owner=? AND m.kind='message'
       ${options.excludePrivateCalculations ? "AND COALESCE(json_extract(m.data,'$.privateCalculation'),0)<>1" : ""}
+      AND ${match}
       AND EXISTS (SELECT 1 FROM records c WHERE c.owner=m.owner AND c.kind='conversation' AND c.id=m.data ->> '$.conversationId')
-      AND (${terms.map(() => "instr(lower(json_extract(m.data,'$.content')),?)>0").join(" OR ")})
       ${options.excludeConversationId ? "AND m.data ->> '$.conversationId'<>?" : ""}
       ${options.onlyConversationId ? "AND m.data ->> '$.conversationId'=? AND m.id NOT IN (SELECT value FROM json_each(?))" : ""}
       ${strict ? strictSearchClause : ""}
