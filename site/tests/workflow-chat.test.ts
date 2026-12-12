@@ -2353,6 +2353,105 @@ test('owner web plan selection: '+mode,async t=>{
  assert.deepEqual(f.rows('action'),snapshots,'reading a plan must not change any action');
 });
 
+for(const fault of ['none','calendar','email','both'])test('web plan approval and independent readback across chats, lost response: '+fault,async t=>{
+ const f=await captureFixture(t),counters={planner:0,writes:0,gmail:0};
+ const prior=environment.MODEL_FIRST_ROUTER;
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;delete environment.webUser;delete environment.webBackground;});
+ environment.MODEL_FIRST_ROUTER='true';environment.webUser={userId:'owner'};environment.webBackground=[];
+ const {keySet}=await import('../lib/oron/store.ts');
+ await keySet('owner','owner');
+ const store=conversationStore(environment.DB);await store.create('owner','review');
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ const network=captureFetch(counters),calendar:Data[]=[],mail:Data[]=[];
+ let lost=false,operation='',target='',calGets=0,mailGets=0;
+ const planRequest='Find “Example Expo” in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input)),method=init?.method??'GET';
+  const body=typeof init?.body==='string'?JSON.parse(init.body):null;
+  if(url.hostname==='api.openai.com'&&body?.tools?.some((t:Data)=>t.name==='read_workflow_progress')){
+   if(JSON.parse(body.input).message===planRequest)return outWorkflowSelection([{kind:'calendar',instruction:'add it to my calendar'},{kind:'email',instruction:'email the summary to friend@example.test'}]);
+   const args={operation,target,title:target==='named'?'Example Expo':null};
+   return Response.json({output:[{type:'function_call',name:'read_workflow_progress',arguments:JSON.stringify(args)}]});
+  }
+  const events='/calendar/v3/calendars/primary/events';
+  if(url.hostname==='www.googleapis.com'&&url.pathname===events&&method==='POST'){
+   calendar.push(body);
+   if(lost)throw new Error('Calendar acknowledgement lost');
+   return Response.json({id:body.id});
+  }
+  if(calendar.length&&url.hostname==='www.googleapis.com'&&url.pathname===events+'/'+calendar[0].id&&method==='GET'){
+   if(lost)return new Response("{}",{status:404});
+   calGets++;
+   return Response.json({...calendar[0],status:'confirmed',htmlLink:'https://calendar.google.com/event?eid='+calendar[0].id});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/send')&&method==='POST'){
+   const [headers,plain]=Buffer.from(body.raw,'base64url').toString('utf8').split('\r\n\r\n');
+   mail.push({headers:headers.split('\r\n').map(line=>({name:line.split(': ')[0],value:line.slice(line.indexOf(': ')+2)})),body:{data:Buffer.from(plain).toString('base64url')},mimeType:'text/plain'});
+   if(lost)throw new Error('Gmail acknowledgement lost');
+   return Response.json({id:'sent-expo'});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages')&&url.searchParams.get('q')?.startsWith('rfc822msgid:')){
+   return Response.json({messages:lost?[]:[{id:'sent-expo'}]});
+  }
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/sent-expo')){
+   mailGets++;return Response.json({id:'sent-expo',labelIds:['SENT'],payload:mail[0]});
+  }
+  return network(input,init);
+ };
+ async function post(path:string,body:Data){
+  const response=await POST(new Request('https://oron.example.test/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://oron.example.test'},body:JSON.stringify(body)}));
+  const data=await response.json() as Data;
+  assert.equal(response.status,200,JSON.stringify(data).slice(0,220));
+  while(environment.webBackground.length)await Promise.all(environment.webBackground.splice(0));
+
+  return data;
+ }
+ async function chat(message:string,op:string,tgt:string,conversationId='review'){
+  operation=op;target=tgt;
+  return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
+ }
+ const launch=await chat(planRequest,'','','current');
+ const progress=await chat('Is my plan “Example Expo” ready?','status','named');
+ assert.match(progress.reply.summary,/approval/);
+ let review=await chat('Show its next approval','review','selected');
+ assert.equal(review.actionIds.length,1);assert.deepEqual(launch.actionIds,review.actionIds);
+ for (const kind of ['calendar','email']){
+  const id=review.actionIds[0],action=f.rows('action').find(a=>a.id===id);
+  assert.equal(action.payload.kind,kind);assert.equal(action.status,'draft');
+  assert.equal(calendar.length,kind==='calendar'?0:1);assert.equal(mail.length,0);
+  if(kind==='email')assert.equal(action.payload.body,'https://calendar.google.com/event?eid='+calendar[0].id);
+  const path='actions/'+id+'/';
+  const inspected=await post(path+'inspect',{revision:action.revision});
+  lost=fault===kind||fault==='both';
+  let result=await post(path+'confirm',{revision:inspected.revision});
+  if(lost){
+    assert.equal(result.status,'unknown');
+    const status=await chat('Is it done?','status','selected');
+    assert.match(status.reply.summary,/verified result/);
+    assert.equal(mail.length,kind==="calendar"?0:1);
+    const check=await chat('Show me the check','review','selected');assert.deepEqual(check.actionIds,[id]);
+    const saved=f.rows('message').find(record=>record.id===check.id);
+    assert.equal(saved.workflowReceiptCheck.id,id);
+    lost=false;result=await post(path+'reconcile',{});
+  }
+  assert.equal(result.status,'succeeded');assert.ok(result.receipt.verified);
+  const repeated=await post(path+'confirm',{revision:inspected.revision});
+  assert.equal(repeated.status,'succeeded');
+  const status=await chat('How’s that going?','status','selected');
+  if(kind==='calendar'){
+   assert.match(status.reply.summary,/email draft/);assert.deepEqual(status.actionIds,[]);
+   review=await chat('Show its next approval','review','selected');
+  }else{
+   assert.match(status.reply.summary,/verified each action/);
+   assert.deepEqual(status.reply.sources.map((source:Data)=>source.url),[
+    'https://calendar.google.com/event?eid='+calendar[0].id,
+    'https://mail.google.com/mail/u/0/#all/sent-expo',
+   ]);
+  }
+ }
+ assert.deepEqual([calendar.length,mail.length,calGets,mailGets,counters.planner,counters.writes],[1,1,1,1,1,0]);
+});
+
 test('workflow progress keeps the original chat and evidence boundaries across replies',async t=>{
  const f=await captureFixture(t);
  globalThis.fetch=captureFetch({planner:0,writes:0,gmail:0});
