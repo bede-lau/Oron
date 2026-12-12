@@ -1377,3 +1377,10 @@ Use the isolated web cases in workflow-chat.test.ts. Capture the promise in one 
 ## Compound commitment conditions
 
 Vary a named plan's verification clause through the signed owner web turn with two reviewed plans and a third conversation holding the commitment. Ordinary punctuation and a polite ending must preserve the exact named run. A second subject, a second verification, an alternative, a dependent event, a separate line or a receipt requirement must trigger clarification with no saved binding, action or provider call.
+
+### F04 · Brief request, display and invalidation
+
+- A schedule question selects the current or next civil day in the student's time zone. Generic questions stay local. Naming a source or pressing its clearly labelled button requests that source once. Selecting both rechecks both. A definition question, quoted request or proposed write never grants source access.
+- Keep a separate ephemeral result outside the conversation. Display scheduled items in time order, unresolved overdue work and at most three recent Inbox headers. Render source text literally. Mark limited results and state when each source was checked. No claim of availability follows from an empty or incomplete calendar.
+- An edited task and unsent message survive these independent reads. Clear the snapshot on close, replacement, data change, account change, tab hide, page exit or five minutes. Reject a refresh after midnight. A late reply cannot repopulate a cleared snapshot.
+- Verify signed reads for two students, no model or durable history writes, local-only requests, exact provider selection, partial data, account replacement, outages, midnight rollover and revoked grants. Exercise a dropped source in WebKit at 375 pixels and both provider states in the compiled Worker. Use fixture accounts for these checks.

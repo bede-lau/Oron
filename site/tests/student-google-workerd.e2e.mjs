@@ -1043,6 +1043,54 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
  assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled student chat keeps a private attention brief local and reads named Calendar and Gmail sources once',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),chat=base+'/chat',day=base+'/day';
+ const tomorrow=new Date(Date.now()+86_400_000).toISOString().slice(0,10);
+ const capture=await f.request(a,day,{text:'I promised Maya I would return the attention briefing notes tomorrow at 16:00',timeZone:'UTC'});
+ const fields={task:'Return the attention briefing notes',person:'Maya',personState:'named',date:tomorrow,time:'16:00',timeZone:'UTC',followUp:null};
+ const reviewed=await f.request(a,day,{operation:'review-commitment',version:capture.version,fields});
+ assert.equal((await f.request(a,day,{text:'confirm reminder',version:reviewed.version})).stage,'saved');
+ const send=(actor,text)=>f.request(actor,chat,{operation:'send',text,timeZone:'UTC',requestId:crypto.randomUUID()});
+ const local=await send(a,'What needs my attention tomorrow?');
+ assert.deepEqual(local.messages,[]);assert.equal(local.review,null);
+ assert.equal(local.attentionBrief.day,'tomorrow');assert.equal(local.attentionBrief.date,tomorrow);assert.equal(local.attentionBrief.timeZone,'UTC');assert.ok(Number.isFinite(local.attentionBrief.checkedAt));
+ assert.deepEqual(local.attentionBrief.items,[{time:'16:00',title:'Return the attention briefing notes',kind:'Commitment deadline'}]);
+ assert.deepEqual(local.attentionBrief.overdue,[]);
+ assert.deepEqual(local.attentionBrief.googleCalendar,{state:'not-requested'});
+ assert.deepEqual(local.attentionBrief.gmail,{state:'not-requested'});
+ assert.equal(f.calls.filter(call=>call==='calendar'||call==='gmail').length,0,'a local attention question does not read providers');
+ assert.deepEqual(f.modelRequests,[]);
+ assert.deepEqual(await f.request(a,chat),{messages:[],review:null});
+
+ const calendarA=await f.connect(a,lanes.calendar),gmailA=await f.connect(a,lanes.gmail);
+ await f.connect(b,lanes.calendar);await f.connect(b,lanes.gmail);
+ const detailed=await send(a,'Show my schedule tomorrow with Google Calendar and Gmail');
+ assert.deepEqual(detailed.messages,[]);assert.equal(detailed.review,null);
+ assert.equal(detailed.attentionBrief.day,'tomorrow');assert.equal(detailed.attentionBrief.date,tomorrow);assert.equal(detailed.attentionBrief.timeZone,'UTC');assert.ok(Number.isFinite(detailed.attentionBrief.checkedAt));
+ assert.deepEqual(detailed.attentionBrief.items,local.attentionBrief.items);assert.deepEqual(detailed.attentionBrief.overdue,[]);
+ assert.equal(detailed.attentionBrief.googleCalendar.state,'checked');assert.ok(Number.isFinite(detailed.attentionBrief.googleCalendar.checkedAt));assert.equal(detailed.attentionBrief.googleCalendar.partial,false);
+ assert.deepEqual(detailed.attentionBrief.googleCalendar.events,[{title:'Seminar '+a,time:'00:00'}]);
+ assert.equal(detailed.attentionBrief.gmail.state,'checked');assert.ok(Number.isFinite(detailed.attentionBrief.gmail.checkedAt));assert.equal(detailed.attentionBrief.gmail.partial,false);
+ assert.deepEqual(detailed.attentionBrief.gmail.headers,[{subject:'Header '+a,from:'example@example.invalid',received:f.receivedAt}]);
+ assert.deepEqual(f.modelRequests,[]);assert.equal(f.events.size,0,'an attention brief creates no Calendar event');
+ assert.deepEqual(await f.request(a,chat),{messages:[],review:null});
+
+ const peer=await send(b,'Show my schedule tomorrow with Google Calendar and Gmail');
+ assert.deepEqual(peer.attentionBrief.items,[]);assert.deepEqual(peer.attentionBrief.overdue,[]);
+ assert.deepEqual(peer.attentionBrief.googleCalendar.events,[{title:'Seminar '+b,time:'00:00'}]);
+ assert.deepEqual(peer.attentionBrief.gmail.headers,[{subject:'Header '+b,from:'example@example.invalid',received:f.receivedAt}]);
+ assert.doesNotMatch(JSON.stringify(peer.attentionBrief),/student-a|attention briefing notes|Maya/);
+
+ await f.request(a,lanes.calendar.path,{operation:'disconnect',version:calendarA});
+ await f.request(a,lanes.gmail.path,{operation:'disconnect',version:gmailA});
+ const disconnected=await send(a,'Show my schedule tomorrow with Google Calendar and Gmail');
+ assert.deepEqual(disconnected.attentionBrief.googleCalendar,{state:'disconnected'});
+ assert.deepEqual(disconnected.attentionBrief.gmail,{state:'disconnected'});
+ assert.deepEqual(disconnected.attentionBrief.items,local.attentionBrief.items);assert.deepEqual(disconnected.attentionBrief.overdue,[]);
+ assert.deepEqual(await f.request(a,chat),{messages:[],review:null});
+ assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled Calendar day brief requires a current opt-in and drops a response after opt-out',{timeout:45_000},async t=>{
  const f=await setup(t,{study:true}),dayPath=base+'/day',calendarPath=lanes.calendar.path;
  const version=await f.connect(a,lanes.calendar);
