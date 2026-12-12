@@ -14,8 +14,7 @@
 .agents-identity i { width:6px; height:6px; border-radius:50%; background:var(--workspace-border); }.agents-identity i.is-ready { background:var(--workspace-control); }
 .agents-columns { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,320px); gap:32px; align-items:start; }
 .agents-main,.agents-aside { min-width:0; }.agents-aside { display:grid; gap:22px; }
-.agents-page .exact-tasks,.agents-page .exact-thinking { width:100%; max-width:none; }
-.agents-aside .exact-insights,.agents-aside .exact-recommendation,.agents-aside .exact-question { width:100%; max-width:none; }
+.agents-page .exact-tasks,.agents-page .exact-thinking, .agents-aside .exact-insights,.agents-aside .exact-recommendation,.agents-aside .exact-question { width:100%; max-width:none; }
 .agents-aside .exact-recommendation__footer { flex-wrap:wrap; }
 .agents-section+.agents-section { margin-top:38px; }
 .agents-section__heading { margin-bottom:16px; }.agents-section__heading h2 { margin:0; font-size:15px; font-weight:600; }.agents-section__heading>span { font-size:12px; color:var(--workspace-secondary); }

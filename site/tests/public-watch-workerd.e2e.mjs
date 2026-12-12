@@ -472,6 +472,23 @@ test('compiled topic discovery starts an exact reviewed watch only after explici
  assert.doesNotMatch(JSON.stringify(rows.results),/undergraduate student finance overview|Public education news/);
 });
 
+test('student discovery deduplicates the verified GOV.UK overview alias without rewriting distinct pages',{timeout:20_000},async t=>{
+ const gov='https://www.gov.uk/student-finance',alias=gov+'/overview',apply=gov+'/apply';
+ const urls=[alias+'?utm_source=search',gov,apply,gov+'/overview?edition=2','https://www.gov.wales/student-finance/overview'];
+ const f=await openWorker(t,()=>{throw new Error('Discovery must not fetch candidate pages.');},[],()=>Response.json({
+  status:'completed',output:[
+   {type:'web_search_call',action:{sources:urls.map(url=>({url}))}},
+   {type:'message',content:[{type:'output_text',text:'Official pages',annotations:urls.map((url,i)=>({type:'url_citation',url,title:'Guide '+i}))}]},
+  ],
+ }));
+ const found=await f.api(a,discoveryPath,{query:'Student finance overview',consent:'search-public'});
+ assert.deepEqual(found.results.map(({url,title,watchable})=>[url,title,watchable]),[
+  [gov,'Guide 0',true],[apply,'Guide 2',true],[urls[3],'Guide 3',false],[urls[4],'Guide 4',true],
+ ]);
+ assert.deepEqual(f.unexpected,[]);
+ assert.deepEqual(f.sends,[]);
+});
+
 test('compiled student topic discovery uses real OpenAI and verifies a GOV.UK baseline',{
  timeout:45_000,skip:process.env.ORON_VERIFY_STUDENT_TOPIC_LIVE!=='1',
 },async t=>{

@@ -2,7 +2,7 @@ import type {SchedulerCaller} from './scheduler-ingress';
 import {db,get,keyGet,list,put,runtime,settings,type Data,type RecordItem} from './store';
 import {HttpError} from './auth';
 import {sendPlainText,sendReply,TelegramDeliveryError} from './telegram';
-import {addLocalDays,isQuietTime,localDateTime,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
+import {addLocalDays,isQuietTime,localDateTime,quietHoursEnd,validClockTime,validTimeZone,zonedTimeToUtc,type QuietHours} from './schedule-time';
 import {emitEvent,eventId,readEvent} from './events';
 import {dismissNotice,noticeId} from './event-consumer';
 
@@ -59,13 +59,6 @@ function normalizeQuietHours(value:unknown):QuietHours{
  const hours=value&&typeof value==='object'?value as Record<string,unknown>:{};
  return {start:validClockTime(hours.start)?hours.start:'22:00',end:validClockTime(hours.end)?hours.end:'07:00'};
 }
-function quietHoursEnd(timestamp:number,timeZone:string,hours:QuietHours):number{
- const current=localDateTime(timestamp,timeZone);
- const date=hours.start>hours.end&&current.time>=hours.start?addLocalDays(current.date,1):current.date;
- return zonedTimeToUtc(date,hours.end,timeZone);
-}
-
-
 /** json_set with JSON-encoded values, so a null keeps the key and clears it (a merge patch would drop it). */
 function jsonSet(patch:Data){const keys=Object.keys(patch);return {sql:`json_set(data${keys.map(key=>`,'$.${key}',json(?)`).join('')})`,values:keys.map(key=>JSON.stringify(patch[key]??null))};}
 
@@ -79,7 +72,12 @@ export function validateJobInput(input:JobInput,fallbackZone:string):Pick<Job,'t
  const schedule=input.schedule as Data|null;
  if(!schedule||typeof schedule!=='object'||!validClockTime(schedule.time))throw new HttpError(400,'Choose a valid schedule time (HH:MM).');
  let parsed:JobSchedule;
- if(schedule.type==='once'){if(typeof schedule.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(schedule.date)||Number.isNaN(Date.parse(`${schedule.date}T00:00:00Z`)))throw new HttpError(400,'Choose a valid date (YYYY-MM-DD).');parsed={type:'once',date:schedule.date,time:schedule.time};}
+ if(schedule.type==='once'){
+  const date=schedule.date;
+  const midnight=typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)?Date.parse(`${date}T00:00:00Z`):NaN;
+  if(!Number.isFinite(midnight)||new Date(midnight).toISOString().slice(0,10)!==date)throw new HttpError(400,'Choose a valid date (YYYY-MM-DD).');
+  parsed={type:'once',date,time:schedule.time};
+ }
  else if(schedule.type==='daily')parsed={type:'daily',time:schedule.time};
  else if(schedule.type==='weekly'){if(!Number.isInteger(schedule.weekday)||schedule.weekday<0||schedule.weekday>6)throw new HttpError(400,'Choose a weekday from 0 (Sunday) to 6 (Saturday).');parsed={type:'weekly',weekday:schedule.weekday,time:schedule.time};}
  else throw new HttpError(400,'Choose a once, daily or weekly schedule.');

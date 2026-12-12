@@ -12,6 +12,8 @@ The student journal accepts one exact week-ending date up to the student’s loc
 
 Gmail issues a purpose-specific commitment proof only for an explicitly opened body. It binds the verified header and body digest, the exact message selection, both read connection revisions and the current student grant. The draft and review use opaque, expiring proofs and keep their proposed fields in the open browser view. Approval repeats the exact body check and confirms one private commitment with the current Gmail and workspace guards. The stored source reference comes from the same verified Inbox message and can reopen its header. An exact repeated approval reads the recorded receipt without another body read. [Gmail body proof](../site/lib/oron/student-gmail-content.ts) · [Commitment review and save](../site/lib/oron/student-gmail-commitment.ts)
 
+Gmail-backed Calendar capture and private commitment reviews use one verifier for signed source claims and exact message readback. Each product keeps its own signing purpose and feature policy. Opening a signed claim stays local. Only a separate verification step rereads the selected message and compares its original header and body digest.
+
 ## Watch Premier League kickoff changes
 
 The fixture source shares OpenLigaDB transport and roster verification with final scores. The watch registry names the source explicitly, and the signed review records the exact club and season. A fixture observation uses the current and next matchweeks and returns a distinct baseline, current upcoming evidence and any changes. The shared cache holds public schedule fields, matchweek markers and observation time. If a marker changes, the observer reloads that matchweek. Private watch state keeps the stable match ID and prior kickoff. A delayed alert can send only after a current source check verifies the exact fixture and a future kickoff. [Source registry](../site/lib/oron/student-watch-feeds.ts) · [Football provider](../site/lib/oron/student-premier-league.ts) · [Watch delivery](../site/lib/oron/student-public-watch.ts)
@@ -378,6 +380,8 @@ A lease has a `control` state: `model` (default) or `human`. The contract reserv
 
 ## Tracked Telegram calendar commitments
 
+The owner invitation path shares the Calendar evidence preflight and reviewed action store across web chat and Telegram. The preflight binds Gmail and Calendar reads to the current account and can verify an existing event or provide evidence for a single review. A provider write requires the exact owner approval and an independently verified receipt settles it. [Reachability and retirement verification](oron-engineering-20261203/invitation-workflow-retirement.md)
+
 An ordinary owner commitment can start in typed, unscoped chat in Telegram or on the web. The shared model router selects `capture_personal_commitment` and proposes literal fields from that turn. The handler checks those fields, resolves a single local day and one-off reminder time, and uses the existing private review in chat. An exact confirmation can resume the latest review after a detour. The follow-up write checks that the review still exists, matches the proposal, and is current. It records that review message as evidence. A reminder is optional and delivery leaves the commitment unfinished. The provider-backed invitation path below uses its own evidence and approval rules.
 
 The `track_commitment_outcome` tool resolves a saved commitment by exact name in the same chat. A plan is named explicitly or referred to as “this plan” when only one reviewed plan matches. Marking a commitment done after verified completion is an explicit finish condition. Oron saves its link atomically with the owner instruction and reply. When exactly one saved commitment matches a name quoted by the owner, the shared model selector receives that name as verified context, even after the original confirmation rolls out of recent history. The existing workflow advances through its own approvals and readbacks. Only the original plan's verified receipts can complete the follow-up. Until then, it remains open. A scheduled pass recovers a terminal update missed by the workflow runner. Commitment status reads the latest linked actions and can include the original provider receipts when requested in Telegram.
@@ -414,7 +418,7 @@ Gmail preflight can link Luma registration notices delivered in separate threads
 
 An existing entry found by preflight is a verified outcome without a linked action. Status replies use that distinction to say the event was already on the calendar. They use the original Calendar and Gmail references for evidence.
 
-WhatsApp-sourced meetings and the earlier invitation advisory use the same Calendar action store and one-use Telegram review callback. Replying with a time checks availability and creates a draft. It binds the exact payload to the private source revision and hash. The execution claim checks both and, for retained WhatsApp evidence, the connected account generation. Forgetting the retained message revokes the evidence even after the draft has discarded the message ciphertext. Owner-supplied text has its own source type and label. An exact Telegram approval also arms a private outcome watcher. The scheduled worker claims each due watch before calling the existing read-only action reconciliation path. The action record remains the authoritative receipt. A verified notice returns to the original linked Telegram pair.
+WhatsApp-sourced meetings and the earlier invitation advisory use the same Calendar action store and one-use Telegram review callback. Replying with a time checks availability and creates a draft. It binds the exact payload to the private source revision and hash. The execution claim checks both and, for retained WhatsApp evidence, the connected account generation. Forgetting the retained message revokes the evidence even after the draft has discarded the message ciphertext. Owner-supplied text has its own source type and label. Both private prompt types share the atomic claim and completion checks, keyed by their existing prompt namespace and linked Telegram identity. Meeting clarification refuses a forwarded reply. The prompt for owner-supplied evidence permits bounded forwarded text directly from the linked owner. An exact Telegram approval also arms a private outcome watcher. The scheduled worker claims each due watch before calling the existing read-only action reconciliation path. The action record remains the authoritative receipt. A verified notice returns to the original linked Telegram pair.
 
 ## Scoped venue and provider turns
 
@@ -591,7 +595,7 @@ Retry and lifetime. The request hash is keyed by the image message, and a turn t
 
 The provider verbs book, reserve, register, enrol, RSVP, sign up and tickets ask for the provider's outcome. They are a calendar request only with an explicit calendar destination ("to my calendar") in the same instruction. "Reserve the court and put it on my calendar" still asks for the booking. A verified calendar copy whose evidence is only uploaded files replies "Added to your calendar". Other verified calendar receipts keep "Booked". On a typed "Prepare calendar draft", "Cancel calendar draft" or "Calendar detail: ..." for an active review, the model selects the sourced review tool or asks a question. The selector sees the current message, without prior text, the file or the saved draft. The handler checks expiry and original evidence and applies only the owner’s literal instruction. A slot only on offer stays unresolved until the owner explicitly asks for a calendar copy.
 
-`attachmentBookingIntent` in `attachment-calendar.ts` limits the capabilities offered to the model. A request for a provider booking from an attachment can select only an explanation of the limit or a clarification. This path doesn't read file contents or draft a calendar copy. The extraction for an ordinary “schedule this” request still checks whether the slot is only on offer before there is a payload.
+`attachmentBookingIntent` in `attachment-calendar.ts` limits the capabilities offered to the model. For an explicit provider booking with an accepted upload, either valid selection produces the same truthful limit and offers a separately requested Calendar review. A temporary failure in this scoped routing call also returns the known limit and records the failed model stage. Ordinary “schedule this” requests still extract the event and check whether the slot is only on offer before preparing a payload.
 
 ## Track direct action outcomes across the owner’s private chats
 
@@ -643,6 +647,18 @@ The signed Your day route reads one supported public page under the shared provi
 
 An encrypted, grant-bound source token carries the bounded evidence. A short-lived compare-and-set cursor identifies the current read and approval. Reviewing another selection replaces the old approval. Confirming uses the existing private commitment write with the approval cursor in its write guard. A retry identifies the same commitment. A confirmed row carries only the selected quotation, publisher URL and check time alongside the student's edited fields. A follow-up uses the existing private workspace schedule when independently selected.
 
+## Durable turn ordering and local scheduling
+
+A conversation's durable queue holds open turns and terminal receipts together. An atomic claim grants the worker the fence and conversation identity from that same write. Only a queued turn with no pending or earlier queued sibling can claim. Completion preserves the existing fenced message-and-receipt batch. The storage engine indexes open conversation states and all turn sequences. Receipt formats and request identities stay compatible with existing rows. [Turn queue](../site/lib/oron/turns.ts) · [Migration](../site/drizzle/0004_turn_queue_indexes.sql)
+
+Calendar and scheduler operations share conversion from wall time to an instant. A nonexistent local minute resolves to the first valid minute after a forward clock change. Ordinary exact-time conversion preserves its established choice for a repeated wall time. An active quiet-hours window defers delivery to the next occurrence of its configured end. [Scheduling time](../site/lib/oron/schedule-time.ts)
+
+New one-shot jobs check that the declared civil date exists in the Gregorian calendar before scheduling. Calendar readbacks attach both UTC offsets when a forward interval appears to end at or before its start in the same local hour. The persisted instants stay authoritative.
+
+The scheduler applies one bound to both numeric and HTTP-date retry guidance. Workout labels derive from the same absolute occurrence timestamp used by delivery and recording. A nominal previous-day slot can match that timestamp after a skipped local date. An exact slot on the effective local day retains priority.
+
+An explicit request referencing an accepted Calendar attachment and a scoped review continuation each carry their verified binding to the router. The local handler retains the source, event fields and required authority. Calendar availability preserves explicit zero offers and incomplete results across turns so a booking follow-up cannot inherit an unverified requested time.
+
 ## Private ride handoff outcome
 
 After explicit route review, the prepared link shares approved pins only when the rider opens it. The assistant message stores a local handoff ID, reviewed place labels and a report state. The existing private-message tag excludes this content from memory and model context. For a status or report turn, the workspace model sees a neutral description and selects read, record or clarify. The exact text, ID, outcome and reviewed places stay in the local handler. It reads the latest handoff only if the model choice matches the signed typed command.
@@ -653,7 +669,9 @@ The signed turn retains the exact source message lineage and requires that outco
 
 The bridge's saved, owner-scoped Markdown captures form the input to linked retrieval. The Obsidian adapter resolves wiki paths, unique aliases, and declared evidence in a request-local index. Oron's existing source ranking finds starting notes. A bounded traversal supplies related passages and original evidence through the ordinary private context and citation path. Added source IDs and evidence dependencies participate in the existing revision and forgetting guards. The bridge, query runner, citation layer and storage contracts keep their existing roles. [Linked vault adapter](../site/lib/oron/linked-vault.ts) · [Plan](planning/LINKED_VAULT_RETRIEVAL.md)
 
-An explicit request referencing an accepted Calendar attachment and a scoped review continuation each carry their verified binding to the router. Evidence, event fields and authorization stay with the handler.
+## Browse loaded sources
+
+The source picker is a static, two-level chooser over the already loaded private source list. The app owns provider names, filtering and the selected article. Base UI supplies combobox semantics. The chooser retains the active source focus and uses the existing scrolling boundary for the listed sources.
 
 ## Resolve a YouTube video to its upload channel
 
@@ -665,19 +683,99 @@ The student web panel explicitly chooses a channel-upload watch. Both chat surfa
 
 The public API route implements only Google's callback challenge and notification transport on an opaque channel capability. The WebSub protocol adapter verifies signature and exact public channel/video evidence. The D1 lease and local inbox adapter returns the same publisher snapshot used by the polling adapters. Watch ownership, relevance, snoozing, quiet hours, approved destinations and delivery receipts remain in the owner and student watch runners. The callback has no path to a recipient or messaging transport. It stores bounded public event evidence for an eligible saved watch. The main scheduler processes at most one due provider maintenance action per invocation and reuses the existing signed scheduler budget.
 
+## Workspace history lookup
+
+Workspace history loads the legacy attachment context boundary once for the current owner and conversation. A sparse message index supports the earliest attachment lookup. Explicit context flags and the persisted message payload stay authoritative.
+
+## Scope stored attachments consistently across history entry points
+
+Workspace paging and history recall use one stored attachment predicate for the owner and exact conversation. Existing explicit scope keeps its meaning. An inferred boundary applies from the first upload timestamp inclusively, and strict search still checks sources and rejects attached rows. The partial index follows the stored predicate. The same typed ordering finds the immediate neighbor before applying scope. Ranked recall rechecks parent conversations with one owner-scoped positional read per bounded group. A strict adjacent read checks the chosen row in the same database snapshot as its lookup. Recall still applies current lineage guards before model input and at the dependent write. [Conversation store](../site/lib/oron/conversations.ts) · [Indexed recall verification](oron-engineering-20261203/indexed-recall-invariants.md)
+
+## Share admission for student HTTP reads
+
+The guarded student JSON dispatcher keeps each path's feature predicate and provider boundary. Each route retains its method order, error wording and existing session recheck policy. The shared initial grant lookup also serves mixed-method routes whose later checks stay local. [API handler](../site/app/api/[...path]/route.ts)
+
+## Settle the exact reviewed provider attempt
+
+Provider execution is bound to the saved approval and its exact destination. A late result may settle the same execution while it is unresolved. A verified result remains terminal. Calendar failure and reservation release share one transaction. A new approved draft can recover the exact reservation from an owner-matched cancelled draft with no execution identity. [Reviewed action invariants](oron-engineering-20261203/reviewed-action-invariants.md)
+
+## Retrieve saved documents through their exact source parent
+
+The stored-document readers join only current owner-selected source revisions and sync markers. A partial index narrows the selected parents while the bounded output keeps current capture order. The same index supports stale-generation removal, which retains exact raw source equality and current parent guards. [Saved-source invariants](oron-engineering-20261203/source-parent-index-invariants.md)
+
+## Bound student reads and retry abandoned uploads
+
+Student travel adapters share signed ticket and read mechanics while provider policies and the six client panels retain their exact contracts. Complete-response readers share byte-budget handling while each provider still defines how to decode and report its body. Attachment cleanup preserves whole-conversation and exact-file scopes, handles malformed records without widening them, and schedules unsuccessful disposal behind the current cohort. [Read consolidation](oron-engineering-20261203/student-read-and-stream-consolidation.md) · [Attachment invariants](oron-engineering-20261203/attachment-cleanup-invariants.md)
+
+## Index saved commitment confirmation evidence
+
+Commitment inventory, exact named lookup and ordinal reads keep owner, conversation and receipt binding. A sparse index lets the lookup read only the possible confirmation messages for each matching followup. The reader retains explicit legacy ordering and honors saved ordinal IDs. [Commitment confirmation proof](oron-engineering-20261203/commitment-confirmation-index-invariants.md)
+
+## Recover durable workflow draft acknowledgements
+
+An external-step workflow prepares a keyed local draft under its current claim. A transport or storage error without a conclusive rejection preserves the prepared step for a later exact-key lookup. A verified missing row may use its remaining preparation budget. Explicit receipt, approval, lineage and cancellation authorities stay separate. [Workflow transition proof](oron-engineering-20261203/workflow-draft-acknowledgement-invariants.md)
+
+## Reuse identical receipt transitions across owner watches
+
+Mastodon and Bluesky share the guarded owner lifecycle. Publisher and Search share only delivery and receipt mechanics with matching state semantics. Source matching, timing floors and output remain specific to each provider. [Parity evidence](oron-engineering-20261203/owner-watch-lifecycle-parity.md)
+
+## Bounded private lineage and reviewed receipts
+
+The shared private-context guard follows the stored owner, kind and exact JSON provenance. Recall uses a sparse index to find exact forget targets. A positive combined check uses batches of sixteen message roots, and an independent persistence guard rechecks at write time. A provider readback can settle the same unresolved owner and action execution under its current checked connection. A verified result is stored once and reused by later reads. [Recall proof](oron-engineering-20261203/private-lineage-recall.md) · [Receipt proof](oron-engineering-20261203/verified-action-readback-invariants.md)
+
+Signed learning reads use the same owner privacy revision checks as workspace state. The correction anchor first checks the stored outcome. If it is missing, the existing bounded outbox path may recover an observation. The response then comes from a fresh guarded read of the exact committed outcome.
+
+Public workflow detail checks the owner’s privacy revision and the run’s exact stored origin message and conversation pairs before releasing its fields. The writer for a conversation erase records every reachable cross-chat workflow answer ID on the existing tombstone before removing its original messages. It follows only saved same-owner message pairs and visits each reached message and host once. In that transaction it removes the proved dependent answers and associated source proofs, and updates each affected host count and preview. The host chats, their independent answers and internal workflow execution state stay available.
+
+Owner-wide history search can traverse a partial message index in descending creation and ID order. SQLite applies the existing owner, conversation and evidence checks while it seeks the newest 200 candidates. The stored ordering key contains only owner, timestamp and record ID. The partial predicate limits the index to messages. The existing ranking and final privacy checks consume the same candidate set.
+
+Source, memory and wiki predicates use the same chat-message erase batch. Each caller supplies only its code-owned dependency predicate. The shared batch prepares attachment cleanup, checks the current source generation when one applies, and preserves the existing private receipt, Telegram retirement, epoch and conversation recount rules.
+
+A source-fenced dependency erase retires waiting Telegram image references under the same source ID, connection generation, revision and revoking state as the queued media and epoch change. The database checks those facts in the reference deletion itself.
+
+## Reuse the exact Calendar replacement claim
+
+When a verified Calendar removal permits a replacement, concurrent requests for one approval may race to transfer the prior hold. A losing transfer reads and verifies the already transferred holder before execution. The existing exact action claim still binds approval, provenance, connection and hold. A new approval can recover the exact legacy held-before-dispatch row after confirming there is no approval, execution or receipt on that row. The Calendar adapter contract stays unchanged. [Verified replacement](oron-engineering-20261203/reviewed-action-invariants.md#duplicate-approvals-after-verified-calendar-removal)
+
+### Indexed follow-up due selection
+
+The normal signed scheduler reads an owner-scoped due range from the sparse follow-up delivery index. The shared storage expression matches every preexisting status, numeric time and delivery eligibility rule. Confirmation, Telegram pair and the atomic delivery claim remain with the scheduler. [Selector equivalence](oron-engineering-20261203/followup-delivery-index-invariants.md)
+
 ### Student commitments in the agenda
 
 The private Day projection reads confirmed workspace commitments through the existing commitment lifecycle. It renders separately scheduled follow-ups and deadlines from the saved timestamps. A coincident deadline and follow-up yields one row. The on-demand Telegram brief still omits these private rows.
 
 The recurring Telegram agenda can explicitly include an aggregate. Its local reader scans one bounded set of the student's existing goal and commitment records, applies the selected civil day, and returns a count or an unavailable status. The signed scheduler owns rechecking, quiet hours, the same verified chat, repeated-dispatch suppression and the dated receipt. Calendar metadata and the commitment aggregate remain independent sources.
 
-## Telegram temporary image authority
+## Share the social watch request envelope
 
-Exact replies look up the retained message identity directly with owner, current pairing, privacy revision and expiry guards. Implicit reuse tests eligibility before determining uniqueness. Time-of-claim and cleanup apply the current database state. Disconnect fences its provider dispatch and local settlement against the original pairing revision.
+Bluesky and Mastodon adapt their exact public hosts, request paths, content decoding and error policy to the shared transport. Robots admission, total and per-request limits, bounded reads, and content hashing have one implementation. The watch lifecycle and provider request order are retained. The student watch list uses the same sequenced load for initial render and refresh. [Transport differential](../site/tests/social-watch-transport-differential.mjs)
+
+## Resolve a retained Telegram image by exact identity
+
+Explicit replies use the existing image record ID, the current owner and chat, saved privacy revision and retention. Implicit selection checks eligibility before taking up to two rows. Two matches suffice to require a reply with the named image. Reads, claims and cleanup use the current durable Telegram pair in the SQL statement. [Image selection and cleanup invariants](oron-engineering-20261203/telegram-image-selection-invariants.md)
+
+## Share model response reads and index recovery discovery
+
+The workflow planner and behavior classifier share the existing bounded, traced structured response transport. They keep their own prompts, schemas, parsing and failure decisions. Student Gmail adapters share model response I/O while keeping their different stream and decoding checks. A guarded SQL helper retains the existing student extraction quota and exact grant proofs. Scheduler recovery seeks its sparse action and linked-commitment predicates, then uses the existing current approval, receipt, privacy and Telegram delivery guards. [Model parity](../site/tests/model-transport-differential.mjs) · [Recovery selection proof](oron-engineering-20261203/action-recovery-index-invariants.md)
+
+## Scope Telegram disconnects to one saved connection
+
+A disconnect pins the original bot credential, connection fields and signed link revision. It rechecks locally after reading the remote webhook and before sending its deletion. The final SQLite statement removes connection fields from the newest settings row only when the scoped connection still matches. Signed pairing advances the link revision even for the same actor. [Disconnect invariants](oron-engineering-20261203/telegram-disconnect-invariants.md)
+
+## Workflow history lookup and connector response reads
+
+Workflow replay and run fencing use the same indexed SQLite expressions as workspace chat history. Sparse indexes cover assistant request markers and same-owner run receipts. Run writes retain their lease, head, privacy, and status checks inside the original atomic statement.
+
+The bounded response reader owns byte accounting and reader cleanup. Calendar, Gmail, Notion, Google and GitHub keep their existing limits, decode policy, error mapping and authority checks at their respective boundaries.
 
 ## Verify Telegram registrations for the current connection
 
 Registration pins the bot credential, relay configuration and saved connection generation. It checks before each provider call and records verified relay state only in an atomic update of the latest settings. Acknowledged disconnects advance the same generation, including runtime-only connections whose settings row was absent.
+
+## Index the first workflow commit
+
+The atomic conversation append queries the latest conversation head and checks the client's request marker across the same owner's conversations. The sparse assistant request index puts request identity before conversation so both owner-wide duplicate checks and conversation-scoped replay can seek without changing their scopes.
 
 ## Scope Telegram identity and pairing to one generation
 
@@ -687,6 +785,24 @@ Token replacement captures the current connection before calling Telegram, then 
 
 The workspace checks a bounded batch of owner-scoped typed anchors and their exact current parents before serving learned memory. Linked evidence keeps the existing privacy and source constraints. The current Gmail and Calendar adapters share bounded MIME and HTML traversal.
 
+## Remove the retired YouTube polling parser
+
+New public upload watches continue through the configured YouTube Data API or signed WebSub delivery for keyless channels. The former direct Atom polling adapter has no production import or bundle entry, and has been deleted.
+
+## Batch workspace learned-memory evidence
+
+The workspace reader batches exact typed evidence and its owner-scoped parent. The original JavaScript eligibility, quote, source URL and content-hash checks still determine acceptance. Non-text legacy parent references keep the original database binding path.
+
+## Share bounded owner Gmail MIME primitives
+
+Owner Gmail exact reads and searches share a bounded MIME traversal. Plaintext, HTML rendering and attachment evidence keep their separate projection rules. Both HTML projections share the same bounded token scan and HTTPS link parser.
+
+## Scope owner consent and hydrate selected saved notes
+
+An owner Google consent state has one active claim. A subsequent start or acknowledged disconnect invalidates the captured claim. Provider readback settles only against the matching claim and Google connection fields. Removing an integration changes only that integration's fields.
+
+Legacy note hydration reads bounded groups of selected typed owner IDs, revalidates the exact current source generation, and preserves the original eligible ranking input order without changing the subsequent model invocation.
+
 ## Resolve a Calendar-only follow-up on an offered slot
 
 A pending sourced review accepts an explicit owner instruction to add, put or copy the selected event to a personal calendar. Its image and review stay bound to the original request. Advance to details review only. Preparing the action and approving it remain separate.
@@ -695,10 +811,72 @@ A pending sourced review accepts an explicit owner instruction to add, put or co
 
 A memory conflict decision uses the owner, exact conflict row, stored timestamp, memory revision and supporting evidence. Accept records the old version, changes the memory and removes the same conflict in one D1 transaction. Keep conditionally removes only its captured conflict. The status endpoint reads the newest fifty conflicts in their existing order and checks exact owner-scoped anchors and snapshots in bounded batches.
 
+## Check reviewed source expiry at the update
+
+The owner’s acceptance evaluates source expiry with the D1 statement clock. The conditional memory update is the admission point. Its prior-version record and exact review consumption run in the same transaction and follow the update result.
+
+The same evidence guard applies to automatically created facts, updates, conflicts and rebased provenance. Automatic replacement writes its prior version in the same D1 batch, conditional on one changed memory row.
+
+## Retain a pending choice for a recognized uploaded offer
+
+The model still routes each follow-up. For a recognized offer from a single stored attachment, a pending booking or Calendar choice may keep its existing evidence and append the owner’s detail after the original file is loaded. An explicit Calendar choice still sends the original bytes and accumulated details for extraction. Preparing and approving a Calendar write remain separate.
+
+## Share the Card rendering contract
+
+Named Card variants use the shared Card slot renderer in `site/components/ui/card.tsx`. The renderer owns the default element and prop composition. Each variant supplies its existing slot and style literals, so variant differences remain local to their named exports.
+
+## Read wiki evidence against the captured source generation
+
+For each bounded parent group, one SQLite statement counts and ranks documents from the eligible owner and source generation. It loads body excerpts for the retained ranks. The reader checks the count, revision, and sync token against the caller's captured source before the wiki compiler sends evidence to the model.
+
+## Share read-only provider request construction
+
+Google Drive search and listing share URL filters and file-summary decoding. Gmail's read paths share message-ID validation and request builders. Notion reads share children URL construction, and the full-page reader drains each breadth-first level with separate current and next queues. Exact lookup, search completeness, and text-export acceptance remain decisions of their individual read paths.
+
+## Check source deadlines where evidence is used
+
+Source-document retrieval, wiki saves, and learned-memory claims share the same deadline predicate. SQLite compares instants using its statement clock. The app also rechecks read results before using them. Wiki compilation writes its complete collection of proposed pages against one statement snapshot. Conversation appends group the provenance, scope and proof predicates so the full guarded statement fits Workerd's expression depth limit.
+
+## Share public watch admission and delivery receipts
+
+Public watch providers share source admission, lease acquisition, the active-watch recheck and lease release. Reminder and watch claims share receipt storage. The caller selects how it treats malformed legacy receipts and keeps the provider-specific retry and delivery policy.
+
 ## Synchronizing the owner's local vault
 
 The Mac bridge owns filesystem scanning and sends an authenticated snapshot to the Site. A login LaunchAgent invokes the same bounded scanner every five minutes. The installer pins the vault directory identity and the runner keeps a single last-run receipt. An alternate local scheduler can invoke the same one-shot entry point.
 
-The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. Existing publication access, chat identity and other integrations remain independent.
+The owner pairs one device in Sources. The Site stores the fingerprint of its random vault credential and uses it only for the vault and its export routes. For unattended requests, the Mac sends both that credential and the private Sites service bearer. Sites Dispatch validates and consumes the service bearer before the Worker validates the vault credential. Chat identity and other integrations remain independent.
 
-A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences the old ID during routing and synthesis. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+A staged inventory is separate from source records used in retrieval. The Site validates its digest and path count before publishing it in a D1 transaction. That transaction advances the snapshot, imports updates and makes missing source IDs ineligible. Retirement clears the old source body and queues its archived captures for removal. A content-free revision marker fences old evidence in guarded writes and bounded message recall. The retired-source index lets the recall guard check for markers without scanning the owner's active sources. Historical conversations remain readable. The retrieval and citation code keep using owner-scoped source IDs and revision fences.
+
+## Keep provider reads separate from action approval
+
+The Actions list checks Google and Notion independently after the owner settings read. The screen reports both providers' availability and keeps saved receipts. Approval and execution continue to verify the selected target. Calendar agenda, availability and invitation reads share the Events pager, with each caller retaining its existing connection-guard timing, bounds, and evidence rules.
+
+## Share rendering for native slots
+
+Named native slot exports own their default element, attributes and styles. The shared renderer composes the default class with the caller's class and applies the caller's remaining props in the same order as the original JSX. Component families remain responsible for their own variants and interactive behavior.
+
+## Verify exact wiki evidence in chat
+
+Ordinary synthesis pins the wiki notes supplied to its model. After the model responds, the append guard admits the response only while those timestamp and version values still match. The authenticated receipt query rechecks the saved proof before returning the answer. Chat history viewing keeps its separate contract.
+
+## Share student publication cursor processing
+
+GOV.UK and the general feed readers share cursor advancement and publication labels while each reader owns extraction, ordering and watch-specific eligibility. Quiet-hour holds and delivery receipts stay with the scheduler.
+
+## Keep duplicate follow-ups hidden after final reply normalization
+
+Ordinary replies omit one terminal sentence period from the final visible segment. When the follow-up already duplicates the summary, a terminal summary edit preserves their match in the reply consumed by web and Telegram. Earlier sentences, section items, source metadata, and genuine follow-ups keep their own content.
+
+## Global workspace styles
+
+The app layout imports `site/app/globals.css` once. Its ordered imports compose the shared Oron layer and the unlayered workspace, chat and component rules. The workspace can add a theme or breakpoint in its owning stylesheet without changing the React shell, route handlers or stored settings. Earlier declarations are redundant only where later rules cover every matching selector branch under all of the earlier rule's conditions.
+
+## Owner timestamp presentation
+
+The shared owner display formatter uses numeric London wall-clock values and an explicit English format for dated labels. Workerd SSR and browser hydration use the same formatter and owner page render epoch. Later renders use the browser clock. Persisted timestamps and the ISO value on the chat time element remain the source of truth.
+
+## Student TfL search and selection
+
+Tube arrivals, bus departures and cycle hire compose a shared search panel and abortable selection state. The owning view still validates its selected result, manages keyboard focus and renders the distinct service and attribution details. The server shares approved named TfL search and scoped arrival selection. Each lane keeps its own ticket purpose, permitted operations, eligibility and provider field checks.

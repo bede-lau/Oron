@@ -25,14 +25,16 @@ export function db(){if(!env.DB)throw new Error('Storage is not ready.');return 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Data=Record<string,any>;
 export type RecordItem=Data & {id:string;createdAt:number;updatedAt:number};
+export type StoredRecordRow={id:string;data:string;created_at:number;updated_at:number};
+const decodeRecord=(row:StoredRecordRow):RecordItem=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at});
 export class RecordNotSavedError extends Error {
  readonly code='record_not_saved';
  constructor(){super('Oron couldn’t save this item. Refresh and try again.');this.name='RecordNotSavedError';}
 }
 export async function list(owner:string,kind:string,limit=100):Promise<RecordItem[]>{
  const internalSourceFilter=kind==='source'?" AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1":'';
- const r=await db().prepare(`SELECT * FROM records WHERE owner=? AND kind=?${internalSourceFilter} ORDER BY updated_at DESC LIMIT ?`).bind(owner,kind,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
- return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
+ const r=await db().prepare(`SELECT * FROM records WHERE owner=? AND kind=?${internalSourceFilter} ORDER BY updated_at DESC LIMIT ?`).bind(owner,kind,Math.min(limit,200)).all<StoredRecordRow>();
+ return (r.results||[]).map(decodeRecord);
 }
 /**
  * State hydration needs source status and provenance, never the captured body.
@@ -40,12 +42,38 @@ export async function list(owner:string,kind:string,limit=100):Promise<RecordIte
  * Worker merely to be discarded at the API boundary.
  */
 export async function listSourceMetadata(owner:string,limit=100):Promise<RecordItem[]>{
- const r=await db().prepare("SELECT id,json_remove(data,'$.content','$.captureKey') AS data,created_at,updated_at FROM records WHERE owner=? AND kind='source' AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1 ORDER BY updated_at DESC LIMIT ?").bind(owner,Math.min(limit,200)).all<{id:string;data:string;created_at:number;updated_at:number}>();
- return (r.results||[]).map(x=>({...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}));
+ const r=await db().prepare("SELECT id,json_remove(data,'$.content','$.captureKey') AS data,created_at,updated_at FROM records WHERE owner=? AND kind='source' AND COALESCE(json_extract(data,'$.internalOnly'),0)<>1 ORDER BY updated_at DESC LIMIT ?").bind(owner,Math.min(limit,200)).all<StoredRecordRow>();
+ return (r.results||[]).map(decodeRecord);
+}
+export function getRecordRow(database:D1Database,owner:string,kind:string,id:string){
+ return database.prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<StoredRecordRow>();
 }
 export async function get(owner:string,kind:string,id:string):Promise<RecordItem|null>{
- const x=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<{id:string;data:string;created_at:number;updated_at:number}>();
- return x?{...JSON.parse(x.data),id:x.id,createdAt:x.created_at,updatedAt:x.updated_at}:null;
+ const row=await getRecordRow(db(),owner,kind,id);
+ return row?decodeRecord(row):null;
+}
+/** Load positional row snapshots for one owner and kind, including exact stored JSON for guards. */
+export async function getManyRecordRows(database:D1Database,owner:string,kind:string,ids:readonly string[]):Promise<(StoredRecordRow|null)[]>{
+ if(ids.length===1)return [await getRecordRow(database,owner,kind,ids[0])];
+ const requested=ids.slice(),distinct=[...new Set(requested)],rows=new Map<string,StoredRecordRow>();
+ // Match the bounded source-document reads and leave room for owner and kind bindings.
+ const groupSize=70;
+ for(let start=0;start<distinct.length;start+=groupSize){
+  const group=distinct.slice(start,start+groupSize),valueRows=group.map(()=>'(?)').join(',');
+  // Drive record lookups from the requested IDs. A filtered IN can scan the owner/kind index.
+  const {results}=await database.prepare(`WITH requested_record_ids(id) AS (VALUES ${valueRows})
+   SELECT r.id,r.data,r.created_at,r.updated_at FROM requested_record_ids wanted
+   CROSS JOIN records r ON r.id=wanted.id WHERE r.owner=? AND r.kind=?`)
+   .bind(...group,owner,kind).all<StoredRecordRow>();
+  for(const row of results)rows.set(row.id,row);
+ }
+ return requested.map(id=>rows.get(id)??null);
+}
+export async function getMany(owner:string,kind:string,ids:readonly string[]):Promise<(RecordItem|null)[]>{
+ if(!ids.length)return [];
+ // Untyped legacy references retain the single-read binding and coercion behavior.
+ if(ids.some(id=>typeof id!=='string'))return Promise.all(ids.map(id=>get(owner,kind,id)));
+ return (await getManyRecordRows(db(),owner,kind,ids)).map(row=>row?decodeRecord(row):null);
 }
 export async function put(owner:string,kind:string,data:Data,id=crypto.randomUUID()):Promise<RecordItem>{
  const now=Date.now();const clean={...data};delete clean.id;delete clean.createdAt;delete clean.updatedAt;

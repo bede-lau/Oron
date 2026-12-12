@@ -1,3 +1,4 @@
+import { pendingCommitmentRecovery, pendingWorkflowRecovery, trackableCommitment, verifiedWebReceipt, workflowRecoveryStarted } from '../../db/action-recovery-sql';
 import { ownerActions } from './actions';
 import { actionStatusReply } from './action-replies';
 import { actionHash } from './actions-store';
@@ -92,19 +93,15 @@ const isCurrent = `json_extract(w.data,'$.privacyRevision')=${currentPrivacyRevi
   AND EXISTS (SELECT 1 FROM records c WHERE c.owner=w.owner AND c.kind='conversation'
     AND c.id=json_extract(w.data,'$.conversationId'))`;
 
-const verifiedWebReceipt = `json_extract(a.data,'$.status')='succeeded'
-  AND json_extract(a.data,'$.executionSurface')='web'
-  AND json_extract(a.data,'$.receipt.verified')=1`;
+const webReceipt = verifiedWebReceipt('a.data');
+const linkedCommitment = trackableCommitment('f.data');
+const workflowStarted = workflowRecoveryStarted('a.data','a.created_at');
 const savedWebNotice = `json_extract(w.data,'$.finishedAt') IS NOT NULL
   AND json_extract(w.data,'$.webExecutionId')=json_extract(a.data,'$.executionId')`;
 const effectLinkedBeforeExecution = `json_type(f.data,'$.commitment.completionPlan.recoveryTelegram')='object'
   AND EXISTS (SELECT 1 FROM records instruction WHERE instruction.owner=f.owner
     AND instruction.kind='message' AND instruction.id=json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')
     AND instruction.created_at<=json_extract(a.data,'$.executionStartedAt'))`;
-const trackableCommitment = `(json_extract(f.data,'$.status') IN ('active','snoozed')
-  AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking')
-  OR (json_extract(f.data,'$.status')='completed' AND json_extract(f.data,'$.commitment.completionPlan.state')='verified')`;
-
 export function canCheckActionOutcome(action: ActionRecord) {
   // A Gmail label doesn't have an execution marker. Only its returned provider ID is proof.
   return action.payload.kind !== 'gmail-label' || (action.receipt?.provider === 'gmail' && !!action.receipt.externalId);
@@ -163,15 +160,14 @@ async function armCommitmentRecoveries(owner: string, now: number) {
   const result = await database.prepare(`SELECT f.id,json_extract(f.data,'$.commitment.completionPlan.instructionMessageId') AS instructionId
     FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action'
       AND a.id=CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.actionId') END
-    WHERE f.owner=? AND f.kind='followup'
-      AND CASE WHEN json_valid(f.data) THEN (${trackableCommitment})
-        AND json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=${currentPrivacyRevisionSql('f.owner')} ELSE 0 END
+    WHERE f.owner=? AND ${pendingCommitmentRecovery('f.kind','f.data')}
+      AND CASE WHEN json_valid(f.data) THEN json_extract(f.data,'$.commitment.completionPlan.privacyRevision')=${currentPrivacyRevisionSql('f.owner')} ELSE 0 END
       AND CASE WHEN json_valid(a.data) AND json_valid(f.data) THEN json_type(a.data,'$.executionId')='text'
         AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
         AND ((json_extract(a.data,'$.status') IN ('executing','unknown')
           AND json_extract(f.data,'$.commitment.completionPlan.state')='tracking'
           AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=?)
-          OR ((${verifiedWebReceipt}) AND (${effectLinkedBeforeExecution}))) ELSE 0 END
+          OR ((${webReceipt}) AND (${effectLinkedBeforeExecution}))) ELSE 0 END
       AND NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=f.owner AND w.kind=? AND w.id='calendar-outcome:'||a.id
         AND ((${isCurrent}) OR json_extract(w.data,'$.leaseUntil')>? OR (${savedWebNotice})))
     ORDER BY a.updated_at,a.id,f.id LIMIT 4`).bind(owner, now - LIFETIME, now - INTERVAL, KIND, now).all<CommitmentScope>();
@@ -193,10 +189,10 @@ async function armCommitmentRecoveries(owner: string, now: number) {
     await saveRecoveryWatch(owner, now, watch, {
       sql: `AND EXISTS (SELECT 1 FROM records f JOIN records a ON a.owner=f.owner AND a.kind='action' AND a.id=?
         WHERE f.id=? AND f.owner=? AND f.kind='followup'
-        AND CASE WHEN json_valid(f.data) AND json_valid(a.data) THEN (${trackableCommitment})
+        AND CASE WHEN json_valid(f.data) AND json_valid(a.data) THEN (${linkedCommitment})
           AND json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')=?
           AND json_extract(a.data,'$.revision')=?
-          AND (json_extract(a.data,'$.status') IN ('unknown','executing') OR ((${verifiedWebReceipt}) AND (${effectLinkedBeforeExecution})))
+          AND (json_extract(a.data,'$.status') IN ('unknown','executing') OR ((${webReceipt}) AND (${effectLinkedBeforeExecution})))
           ELSE 0 END)
         ${proof.guard.sql}`,
       bindings: [action.id, scope.id, owner, scope.instructionId, action.revision, ...proof.guard.bindings],
@@ -208,12 +204,10 @@ async function armCommitmentRecoveries(owner: string, now: number) {
 async function armWorkflowRecoveries(owner: string, now: number) {
   const result = await db().prepare(`SELECT a.id FROM records a JOIN records run ON run.owner=a.owner AND run.kind='workflow-run'
     AND run.id=CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.workflowRunId') END
-    WHERE a.owner=? AND a.kind='action'
-      AND CASE WHEN json_valid(a.data) THEN json_type(a.data,'$.executionId')='text'
-        AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)>?
-        AND ((json_extract(a.data,'$.status') IN ('unknown','executing')
-          AND COALESCE(json_extract(a.data,'$.executionStartedAt'),a.created_at)<=?)
-          OR ((${verifiedWebReceipt}) AND CASE WHEN json_valid(run.data)
+    WHERE a.owner=? AND ${pendingWorkflowRecovery('a.kind','a.data','a.created_at')} AND (${workflowStarted})>?
+      AND CASE WHEN json_valid(a.data) THEN ((json_extract(a.data,'$.status') IN ('unknown','executing')
+          AND (${workflowStarted})<=?)
+          OR ((${webReceipt}) AND CASE WHEN json_valid(run.data)
             THEN json_type(run.data,'$.telegramOutcomePair')='object' ELSE 0 END)) ELSE 0 END
       AND CASE WHEN json_valid(run.data) THEN json_extract(run.data,'$.status') IN ('running','awaiting_approval','paused_unknown','succeeded')
         AND json_extract(run.data,'$.realWorld')=1
@@ -242,7 +236,7 @@ async function armWorkflowRecoveries(owner: string, now: number) {
     }, {
       sql: `AND ${workflowReceiptIsCurrent('candidate')} AND EXISTS (SELECT 1 FROM records a WHERE a.owner=candidate.owner
         AND a.id=? AND a.kind='action' AND CASE WHEN json_valid(a.data) THEN json_extract(a.data,'$.revision')=?
-          AND (json_extract(a.data,'$.status') IN ('unknown','executing') OR (${verifiedWebReceipt})) ELSE 0 END)`,
+          AND (json_extract(a.data,'$.status') IN ('unknown','executing') OR (${webReceipt})) ELSE 0 END)`,
       bindings:[id, action.revision],
     });
   }
@@ -265,7 +259,7 @@ export async function claimDirectWebActionNotice(owner: string, action: ActionRe
   const claim = await db().prepare(`INSERT INTO records AS w (id,owner,kind,data,created_at,updated_at)
     SELECT ?,a.owner,?,?,?,? FROM records a JOIN (SELECT ? AS pair) channel
     WHERE a.owner=? AND a.kind='action' AND a.id=? AND CASE WHEN json_valid(a.data) THEN
-      (${verifiedWebReceipt}) AND json_extract(a.data,'$.executionId')=?
+      (${webReceipt}) AND json_extract(a.data,'$.executionId')=?
       AND json_extract(a.data,'$.revision')=? ELSE 0 END AND ${pairMatches('a.owner','channel.pair')}
     ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
     WHERE w.owner=excluded.owner AND w.kind=excluded.kind

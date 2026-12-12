@@ -1,6 +1,7 @@
 import {HttpError} from './auth';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
 import {projectGmailSearchHeader} from './student-gmail';
+import {readStudentGmailJson} from './student-gmail-read-response';
 import {hash} from './student-google-provider';
 import {seal,unseal} from './store';
 import type {StudentGrant} from './student-workspace';
@@ -10,14 +11,6 @@ const changed=()=>new HttpError(409,'The Inbox search or connection changed. Sea
 const limit=12;
 const validToken=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=1024&&!/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const idPattern=/^[-a-zA-Z0-9_]{1,128}$/;
-
-async function pageJson(response:Response){
- if(!response.body)throw unavailable();
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)throw unavailable();chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
- const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
- try{const value:unknown=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw unavailable();return value as Record<string,unknown>;}catch{throw unavailable();}
-}
 
 export async function searchStudentGmail(g:StudentGrant,version:unknown,metadataVersion:unknown,query:unknown,consent:unknown,cursor:unknown,signal:AbortSignal){
  if(consent!=='search'||typeof query!=='string'||!query.trim()||query.length>500)throw new HttpError(400,'Enter a Gmail search of up to 500 characters.');
@@ -41,7 +34,7 @@ export async function searchStudentGmail(g:StudentGrant,version:unknown,metadata
   if(response.status>=300&&response.status<400){await response.body?.cancel();throw unavailable();}
   if(response.status===401||response.status===403){await response.body?.cancel();throw changed();}
   if(!response.ok){await response.body?.cancel();throw unavailable();}
-  const page=await pageJson(response);
+  const page=await readStudentGmailJson(response,65_536,unavailable);
   if(page.messages!==undefined&&!Array.isArray(page.messages))throw unavailable();
   const items=(page.messages??[]) as {id?:unknown}[];
   if(items.length>limit||page.nextPageToken!==undefined&&(!validToken(page.nextPageToken)||page.nextPageToken===pageToken))throw unavailable();

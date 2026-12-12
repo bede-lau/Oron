@@ -79,7 +79,7 @@ Personal WhatsApp and Telegram reply drafting is available in Settings → Perso
 
 For interactive incoming Telegram chat while the Site is closed, configure a public relay at the HTTPS `TELEGRAM_WEBHOOK_URL` and a matching `TELEGRAM_WEBHOOK_SECRET` on the relay and private Site. The relay should forward only the Telegram webhook path into the private Site. Oron's Telegram setup registers the callback and checks Telegram's webhook status. Incoming updates are owner-filtered and deduplicated. Webhook setup does not itself enable brief or reminder scheduling.
 
-Private service routes support bounded source refresh and delivery work when the Sites service-access boundary and `SERVICE_TICKS_ENABLED` are configured. The `POST /api/service/tick` route processes a bounded update batch; `POST /api/service/state` reports service metadata and app-note exports; `POST /api/service/vault` accepts bounded vault bridge imports. The `/mcp` route exposes private status and an update tick through the platform-managed Site plugin. These routes do not grant provider consent or create a schedule. Configure and verify a supported trigger separately; delivery may wait until its next tick. Automation endpoints additionally require `AUTOMATION_SECRET`.
+Private service routes support bounded source refresh and delivery work when the Sites service-access boundary and `SERVICE_TICKS_ENABLED` are configured. The `POST /api/service/tick` route processes a bounded update batch; `POST /api/service/state` exports app-owned vault notes, and the `/api/service/vault` routes stage complete snapshots or accept app-note edits. Vault routes require both the Sites service bearer for Dispatch and the separate paired vault token for Oron. The `/mcp` route exposes private status and an update tick through the platform-managed Site plugin. These routes do not grant provider consent or create a schedule. Configure and verify a supported trigger separately; delivery may wait until its next tick. Automation endpoints additionally require `AUTOMATION_SECRET`.
 
 Delivery receipts distinguish retryable failures from sends with an uncertain outcome, so uncertain deliveries are not blindly replayed. Check the Brief screen's trigger and delivery status. Gemini Notebook integration is deferred.
 
@@ -91,7 +91,7 @@ The optional `scripts/vault-sync.mjs` bridge syncs selected Desktop/2nd Brain Ma
 node scripts/vault-sync.mjs --check
 ```
 
-An authorized sync accepts a fresh private Sites service token through hidden stdin; it does not take a token as a command-line argument or save it as a credential file. Original vault Markdown is not modified. App-owned exports are written under the Oron subfolder, with revision conflicts preserved for review. Cloud deployment cannot read a local disk or schedule this local bridge process by itself.
+The manual bridge accepts `serviceToken` and `vaultToken` together as hidden stdin JSON. The scheduled Mac bridge keeps the two credentials in separate owner-only files. After pairing in Sources, use `node scripts/vault-sync-macos.mjs --set-service-token` to provision or replace the raw Sites bearer via its hidden prompt. Rotation keeps the existing Mac pairing and enrollment. Use `--install` when first scheduling the bridge or updating previously installed scripts, and `--status` to check it. Original vault Markdown stays untouched. App-owned exports are written under the Oron subfolder, with revision conflicts preserved for review.
 
 ## Code layout and contributions
 

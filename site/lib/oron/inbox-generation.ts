@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import { fetchOpenAI } from './openai-runtime-fetch';
 import { asModelContent, type ModelContent } from './attachments';
 import { withoutTerminalPeriod } from './final-text';
@@ -112,9 +113,7 @@ function imageContent(event: InboxEvent): ModelContent | null {
 }
 async function boundedJson(response: Response, maxBytes: number): Promise<Data> {
   if (!response.body) throw new Error('Empty provider response.');
-  const reader = response.body.getReader(), chunks: Uint8Array[] = []; let total = 0;
-  try { for (;;) { const { value, done } = await reader.read(); if (done) break; total += value.byteLength; if (total > maxBytes) throw new Error('Provider response exceeded its limit.'); chunks.push(value); } } catch (error) { await reader.cancel().catch(() => undefined); throw error; }
-  const bytes = new Uint8Array(total); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  const bytes = await readBoundedBodyBytes(response.body, maxBytes, () => new Error('Provider response exceeded its limit.'), 'cancel-on-error');
   const result: unknown = JSON.parse(new TextDecoder().decode(bytes));
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid provider response.');
   return result as Data;

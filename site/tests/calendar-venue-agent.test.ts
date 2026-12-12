@@ -855,3 +855,24 @@ for(const choice of ['the one in Paris','at Rue de Rivoli, Paris'])test(`natural
  assert.equal(updated.payload.kind,'calendar');
  if(updated.payload.kind==='calendar')assert.equal(updated.payload.location,`${options[0].name}, ${options[0].address}`);
 });
+
+test('an incomplete Calendar request retains the exact sparse venue through completion',async t=>{
+ const fixture=venueFixture(t);await fixture.connect();
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(),title:null,date:null,startTime:null,durationMinutes:null});
+ const initial=await ask('owner','Create a calendar event at strand campus KCL');
+ assert.equal(initial.completion.status,'needs_input');
+ assert.equal(fixture.assistant()?.booking?.venueSearchQuery,'strand campus KCL','the public venue is anchored before missing event details are supplied');
+ fixture.enqueue('prepare_calendar_booking',{...bookingArgs(null),contextMode:'continue_event'});
+ let completed=await ask('owner','Call it "Synthetic appointment" tomorrow at 10am for 1 hour',false,undefined,initial.conversation.id);
+ if(completed.completion.status==='needs_input'){
+  fixture.enqueue('reply_directly',{reply:'Confirmed'});
+  completed=await ask('owner','yes',false,undefined,initial.conversation.id);
+ }
+ assert.equal(completed.completion.status,'approval_required');
+ const action=await ownerActions().get('owner',completed.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ assert.equal(action.payload.location,`${candidate.name}, ${candidate.address}`);
+ const research=fixture.models.filter(body=>body.tools?.some((tool:{type:string})=>tool.type==='web_search'));
+ assert.equal(research.length,1);
+ assert.doesNotMatch(String(research[0].input),/Synthetic|appointment|10am/);
+});

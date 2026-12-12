@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { componentEntry, mountHistoricalUi } from './historical-ui-browser-fixture.mjs';
+
+const contactsPath = '/api/student-workspace/contacts';
+const capturePath = '/api/student-workspace/calendar-capture';
+const ledgerPath = '/api/student-workspace/spending-ledger';
+const dayPath = '/api/student-workspace/day';
+const healthPath = '/api/healthkit';
+
+function mountComponent(t, name, respond, props = {}) {
+  return mountHistoricalUi(t, { source: componentEntry(name, props), respond });
+}
+
+test('a saved single-character name can be searched in the Contacts form', async t => {
+  const queries = [];
+  const { page, unexpected } = await mountComponent(t, 'student-contacts.tsx', (request, url) => {
+    if (url.pathname !== contactsPath) return;
+    if (request.method() === 'GET') return { json: { phase: 'connected', version: 'fixture-1', account: '001111' } };
+    assert.equal(request.method(), 'POST');
+    const { operation, name } = request.postDataJSON();
+    queries.push({ operation, name });
+    return { json: { matches: [{ name: '李' }], checkedAt: Date.parse('2026-10-22T12:00:00Z'), atLimit: false } };
+  });
+  await page.getByLabel('Exact saved name').fill('李');
+  const submit = page.getByRole('button', { name: 'Search saved contacts', exact: true });
+  assert.equal(await submit.isEnabled(), true, 'a saved single-character exact name enables search');
+  await submit.click();
+  await page.getByText(/1 exact match for/).waitFor();
+  assert.deepEqual(queries, [{ operation: 'search', name: '李' }]);
+  assert.deepEqual(unexpected, []);
+});
+
+test('Calendar capture clears the local notice after the workspace access is removed', async t => {
+  const operations = [];
+  const title = 'Synthetic captured event';
+  const pasted = 'Synthetic event notice for review';
+  const { page, unexpected } = await mountComponent(t, 'student-calendar-capture.tsx', (request, url) => {
+    if (url.pathname !== capturePath) return;
+    assert.equal(request.method(), 'POST');
+    if (request.headers()['content-type']?.startsWith('multipart/form-data')) {
+      operations.push('extract');
+      return { json: {
+        token: 'fixture-event', expires: Date.now() + 300_000,
+        source: { name: 'pasted-notice.txt', fingerprint: '0123456789abcdef' },
+        fields: { title, start: '2026-10-22T12:00:00Z', end: '2026-10-22T13:00:00Z', location: '', timeZone: 'UTC', allDay: false },
+      } };
+    }
+    operations.push(request.postDataJSON().operation);
+    return { status: 403, json: { error: 'Fixture workspace access ended' } };
+  });
+  await page.getByRole('radio', { name: 'Paste notice' }).check();
+  const input = page.locator('textarea').first();
+  await input.fill(pasted);
+  await page.getByRole('button', { name: 'Extract event for review' }).click();
+  await page.getByText(title, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Discard review', exact: true }).click();
+  await page.getByRole('alert').getByText('Fixture workspace access ended').waitFor();
+  assert.equal(await page.getByText(title, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(pasted, { exact: true }).count(), 0);
+  assert.equal(await input.inputValue(), '', 'the restored source field is empty');
+  assert.deepEqual(operations, ['extract', 'discard']);
+  assert.deepEqual(unexpected, []);
+});
+
+test('switching ledger months preserves exactly one independent limit and forecast panel', async t => {
+  const entries = [
+    { id: 'fixture-jan', date: '2026-01-07', amountMinor: 1000, currency: 'GBP', kind: 'expense', basis: 'recorded', category: 'Fixture January' },
+    { id: 'fixture-feb', date: '2026-02-07', amountMinor: 900, currency: 'GBP', kind: 'expense', basis: 'recorded', category: 'Fixture February' },
+  ];
+  const { page, unexpected } = await mountComponent(t, 'oron-spending-ledger.tsx', (request, url) => {
+    if (![ledgerPath, ledgerPath + '/budgets', ledgerPath + '/subscriptions', ledgerPath + '/bills'].includes(url.pathname)) return;
+    assert.equal(request.method(), 'GET');
+    if (url.pathname === ledgerPath) return { json: { entries, totals: [], currencies: { GBP: 2 } } };
+    return { status: 503, json: { error: 'Ancillary fixture data unavailable' } };
+  }, { endpoint: ledgerPath });
+  await page.getByRole('button', { name: 'Open private ledger' }).click();
+  const period = page.getByLabel('Ledger period');
+  const limit = page.getByRole('region', { name: 'Monthly expense limit', exact: true });
+  const forecast = page.getByRole('region', { name: 'Student subscriptions', exact: true });
+  const amount = limit.getByRole('textbox', { name: 'Monthly expense limit' });
+  await period.selectOption('2026-01');
+  await amount.fill('29.00');
+  assert.equal(await limit.count(), 1);
+  assert.equal(await forecast.count(), 1);
+  for (const month of ['2026-02', '2026-01', '2026-02']) {
+    await period.selectOption(month);
+    assert.equal(await limit.count(), 1, month);
+    assert.equal(await forecast.count(), 1, month);
+    assert.equal(await amount.inputValue(), '', 'an unsaved limit from another period must disappear');
+  }
+  assert.deepEqual(unexpected, []);
+});
+
+test('the commitment change notice waits for the refreshed list', { timeout: 30000 }, async t => {
+  const task = 'Return the synthetic library book';
+  const fields = { task, person: '', personState: 'none', date: '2026-12-01', time: '15:00', timeZone: 'America/Los_Angeles' };
+  const commitment = {
+    id: 'fixture-commitment', version: 'v1', status: 'Unfinished',
+    deadlineAt: Date.parse('2026-12-01T23:00:00Z'), overdue: false, fields,
+  };
+  const operations = [];
+  const refreshStarted = Promise.withResolvers();
+  const releaseRefresh = Promise.withResolvers();
+  t.after(releaseRefresh.resolve);
+  let forgotten = false;
+  const { page, unexpected } = await mountComponent(t, 'student-day.tsx', async (request, url) => {
+    if (url.pathname === '/api/student-workspace/daily-agenda' && request.method() === 'GET') {
+      return { json: { enabled: false, version: null, day: null, time: null, timeZone: null, chatSuffix: null, nextAt: null, latest: null } };
+    }
+    if (url.pathname !== dayPath) return;
+    if (request.method() === 'GET') {
+      if (forgotten) {
+        refreshStarted.resolve();
+        await releaseRefresh.promise;
+      }
+      return { json: {
+        date: '2026-11-27', timeZone: url.searchParams.get('zone'), message: 'Fixture day brief',
+        items: [], reminders: [], commitments: forgotten ? [] : [commitment],
+      } };
+    }
+    assert.equal(request.method(), 'POST');
+    const { operation } = request.postDataJSON();
+    operations.push(operation);
+    if (operation === 'review-commitment-change') {
+      return { json: { id: commitment.id, version: commitment.version, token: 'local-review-token', review: {}, action: 'forget', fields } };
+    }
+    assert.equal(operation, 'confirm-commitment-change');
+    forgotten = true;
+    return { json: { status: 'forgotten' } };
+  });
+  const row = page.getByText(task + ' · No person · Unfinished', { exact: true });
+  const notice = page.getByRole('status').filter({ hasText: 'Commitment forgotten.' });
+  await row.waitFor();
+  await page.getByRole('button', { name: 'Forget commitment', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm forget commitment', exact: true }).click();
+  let visibleNoticeBeforeRefresh, visibleRowBeforeRefresh;
+  try {
+    await refreshStarted.promise;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    visibleNoticeBeforeRefresh = await notice.count();
+    visibleRowBeforeRefresh = await row.count();
+  } finally {
+    releaseRefresh.resolve();
+  }
+  await notice.waitFor();
+  await row.waitFor({ state: 'hidden' });
+  assert.equal(visibleRowBeforeRefresh, 1);
+  assert.equal(visibleNoticeBeforeRefresh, 0, 'completion must wait until the old row leaves the list');
+  assert.deepEqual(operations, ['review-commitment-change', 'confirm-commitment-change']);
+  assert.deepEqual(unexpected, []);
+});
+
+test('clearing the role removes the inline Project Plan row error', async t => {
+  const writes = [];
+  const { page, unexpected } = await mountComponent(t, 'oron-project-pages.tsx', (request, url) => {
+    if (url.pathname !== '/api/project-pages') return;
+    if (request.method() === 'GET') return { json: { pages: [] } };
+    writes.push(request.method());
+    return { status: 501 };
+  }, { active: true });
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await page.getByLabel('Title', { exact: true }).fill('Synthetic portfolio notes');
+  await page.getByRole('button', { name: 'Add plan row' }).click();
+  const row = page.getByRole('group', { name: 'Plan row 1' });
+  const role = row.getByLabel('Target roles');
+  const project = row.getByLabel('Project or upgrade');
+  const error = row.getByText('Name the project or upgrade, or remove this row.', { exact: true });
+  await role.fill('Editor');
+  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await error.waitFor();
+  assert.equal(await project.getAttribute('aria-invalid'), 'true');
+  await role.fill('');
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await error.count(), 0);
+  assert.equal(await project.getAttribute('aria-invalid'), null);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(unexpected, []);
+});
+
+test('the Health import settings recover from a failed initial load using their own Retry', async t => {
+  const requests = [];
+  const { page, unexpected } = await mountComponent(t, 'oron-healthkit-review.tsx', (request, url) => {
+    if (url.pathname !== healthPath) return;
+    requests.push(request.method());
+    assert.equal(request.method(), 'GET');
+    return requests.length === 1
+      ? { status: 503, json: { error: 'Fixture is briefly unavailable' } }
+      : { json: { enabled: false, revision: null } };
+  });
+  await page.getByRole('alert').waitFor();
+  const retry = page.getByRole('button', { name: 'Retry Apple Health settings', exact: true });
+  assert.equal(await retry.count(), 1);
+  await retry.click();
+  await page.getByRole('button', { name: 'Enable reviewed step imports', exact: true }).waitFor();
+  assert.deepEqual(requests, ['GET', 'GET']);
+  assert.deepEqual(unexpected, []);
+});
+
+function localNextLink() {
+  return {
+    name: 'historical-next-link',
+    resolveId(id) {
+      if (id === 'next/link') return '\0historical-next-link';
+    },
+    load(id) {
+      if (id === '\0historical-next-link') {
+        return 'import React from "react";export default function Link(props){return React.createElement("a",props)}';
+      }
+    },
+  };
+}
+
+const settingsEntry = `
+  import Settings from '/app/oron-settings-page.tsx';
+  const state = {settings: {hasTelegramToken: true, telegramLinked: false, telegramMode: 'private-polling', models: {fast: 'fixture', default: 'fixture'}}};
+  const noop = () => {};
+  createRoot(document.getElementById('root')).render(React.createElement(Settings, {
+    state, onState: () => { document.body.dataset.applied = 'yes'; }, onError: message => { throw Error(message); }, onNotice: noop,
+    theme: 'system', onTheme: noop, accent: 'aurora', onAccent: noop, onNavigate: noop,
+  }));
+`;
+
+const unrelatedSettingsReads = new Set([
+  '/api/bank-sandbox', '/api/jobs', '/api/learning', '/api/specialists', '/api/specialists/tasks',
+  '/api/sources', '/api/mcp-connections', '/api/failover', '/api/voice-transcripts', '/api/metrics',
+  '/api/health', '/api/student-workspace-access', '/api/inbox',
+]);
+
+test('a Settings link expires without accepting the pending Telegram check', async t => {
+  const epoch = new Date('2026-11-12T12:00:00Z');
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  const paths = [];
+  const { page, unexpected } = await mountHistoricalUi(t, {
+    source: settingsEntry, plugins: [localNextLink()], clock: epoch,
+    async respond(request, url) {
+      if (url.pathname === '/api/telegram/link') {
+        assert.equal(request.method(), 'POST');
+        paths.push(url.pathname);
+        return { json: { code: 'fixture-link-code', username: 'FixtureBot', expiresAt: epoch.getTime() + 60_000 } };
+      }
+      if (url.pathname === '/api/telegram/poll') {
+        assert.equal(request.method(), 'POST');
+        paths.push(url.pathname);
+        await release.promise;
+        return { json: { linked: true, processed: 1 } };
+      }
+      if (url.pathname === '/api/state') {
+        paths.push(url.pathname);
+        return { json: { settings: { telegramLinked: true } } };
+      }
+      if (unrelatedSettingsReads.has(url.pathname)) {
+        assert.equal(request.method(), 'GET');
+        return { status: 503, json: { error: 'Unrelated Settings data unavailable' } };
+      }
+    },
+  });
+  const launched = page.waitForRequest(request => new URL(request.url()).pathname === '/api/telegram/poll');
+  await page.getByRole('button', { name: 'Get link code', exact: true }).click();
+  await page.getByRole('link', { name: 'Open Telegram', exact: true }).waitFor();
+  await launched;
+  const aborted = page.waitForEvent('requestfailed', { predicate: request => new URL(request.url()).pathname === '/api/telegram/poll' });
+  await page.clock.fastForward(61_000);
+  await page.getByRole('status').filter({ hasText: /This link expired/ }).waitFor();
+  await aborted;
+  release.resolve();
+  assert.deepEqual(paths, ['/api/telegram/link', '/api/telegram/poll']);
+  assert.equal(await page.locator('body').getAttribute('data-applied'), null);
+  assert.equal(await page.getByRole('link', { name: 'Open Telegram', exact: true }).count(), 0);
+  assert.deepEqual(unexpected, []);
+});
+
+const chatEntry = `
+  import {FixtureChat} from '/app/oron-app.tsx';
+  import {ConfirmProvider} from '/app/oron-ui.tsx';
+  const createdAt = 1790755200000;
+  const reply = (id, summary, actionIds) => ({ id, role: 'assistant', conversationId: 'fixture-chat', createdAt, actionIds,
+    content: { summary, sections: [], sources: [], followUp: null } });
+  const state = {
+    user: {name: 'Fixture', privacyRevision: 1}, settings: {}, status: { openai: false }, activeConversationId: 'fixture-chat',
+    conversations: [{ id: 'fixture-chat', title: 'Fixture chat', preview: '', messageCount: 2 }], sources: [], memories: [],
+    messages: [reply('older', 'Earlier review', ['fixture-action']), reply('latest', 'Latest review', ['fixture-action', 'different-action'])],
+  };
+  const noop = () => {};
+  const chat = React.createElement(FixtureChat, {
+    active: true, commandsRef: { current: null }, historyOpen: false, historySearchOpen: false, historyQuery: '', attachmentMenuOpen: false,
+    state, onState: noop, setHistoryOpen: noop, setHistorySearchOpen: noop, setHistoryQuery: noop, setAttachmentMenuOpen: noop,
+    onError: noop, onNotice: noop, onNavigate: noop, onRequestRun: noop,
+  });
+  createRoot(document.getElementById('root')).render(React.createElement(ConfirmProvider, null, chat));
+`;
+
+test('only the latest exact reply mounts a given action review card', async t => {
+  const reads = [];
+  const actions = new Map([['fixture-action', 'Repeated action title'], ['different-action', 'Separate action title']]);
+  const { page, unexpected } = await mountHistoricalUi(t, {
+    source: chatEntry,
+    plugins: [localNextLink(), {
+      name: 'historical-chat-component',
+      transform(code, id) {
+        if (id.endsWith('/app/oron-app.tsx')) return code + '\nexport { Chat as FixtureChat };\n';
+      },
+    }],
+    respond(request, url) {
+      if (url.pathname === '/images/oron-avatar-v1.webp' && request.method() === 'GET') return { status: 404 };
+      const match = /^\/api\/actions\/([a-z-]+)$/.exec(url.pathname);
+      if (!match || !actions.has(match[1])) return;
+      assert.equal(request.method(), 'GET');
+      const id = match[1];
+      reads.push(id);
+      return { json: { id, revision: 1, status: 'cancelled', payload: { kind: 'contact', name: actions.get(id), email: '' } } };
+    },
+  });
+  await page.getByText('Latest review', { exact: true }).waitFor();
+  const repeated = page.getByRole('region', { name: 'Google contact review', exact: true }).filter({ hasText: 'Repeated action title' });
+  const separate = page.getByRole('region', { name: 'Google contact review', exact: true }).filter({ hasText: 'Separate action title' });
+  await repeated.first().waitFor();
+  await separate.waitFor();
+  assert.equal(await repeated.count(), 1);
+  assert.match(await repeated.evaluate(element => element.closest('[data-turn-group]').textContent), /Latest review/);
+  assert.equal(await separate.count(), 1);
+  assert.deepEqual([...reads].sort(), [...actions.keys()].sort());
+  assert.deepEqual(unexpected, []);
+});

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationStore, conversationTitle } from '../lib/oron/conversations.ts';
 import { observeBehaviorCorrection } from '../lib/oron/behavior-learning.ts';
@@ -8,21 +9,21 @@ import { memoryProposalStore } from '../lib/oron/memory-proposals.ts';
 /** Exercise the actual owner/pagination SQL against SQLite, without model calls. */
 function fixture(t: { after: (callback: () => void) => void }) {
   const sqlite = new DatabaseSync(':memory:');
-  const hooks: { beforeFirst?: (sql: string, values: (string | number | null)[]) => Promise<void>; beforeBatch?: () => Promise<void> } = {};
+  type QueryHook = (sql: string, values: (string | number | null)[]) => Promise<void>;
+  const hooks: { beforeFirst?: QueryHook; beforeAll?: QueryHook; afterAll?: (sql: string) => Promise<void> } = {};
   t.after(() => sqlite.close());
   sqlite.exec("CREATE TABLE records (id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE keys (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX records_owner_message_conversation_created ON records (owner,kind,data ->> '$.conversationId',created_at,id) WHERE kind = 'message'");
   function prepare(sql: string, values: (string | number | null)[] = []) {
     return {
       bind: (...bound: (string | number | null)[]) => prepare(sql, bound),
       first: async () => { await hooks.beforeFirst?.(sql, values); return sqlite.prepare(sql).get(...values) || null; },
-      all: async () => ({ results: sqlite.prepare(sql).all(...values) }),
+      all: async () => { await hooks.beforeAll?.(sql, values); const results = sqlite.prepare(sql).all(...values); await hooks.afterAll?.(sql); return { results }; },
       run: async () => ({ success: true, meta: { changes: Number(sqlite.prepare(sql).run(...values).changes) } }),
     };
   }
   const database = {
     prepare,
     batch: async (statements: ReturnType<typeof prepare>[]) => {
-      await hooks.beforeBatch?.();
       sqlite.exec('BEGIN');
       try { const results = []; for (const statement of statements) results.push(await statement.run()); sqlite.exec('COMMIT'); return results; }
       catch (error) { sqlite.exec('ROLLBACK'); throw error; }
@@ -180,33 +181,91 @@ test('history search keeps long and serialized assistant reply text without wrap
   assert.equal(wrapperOnly.matches.length, 0);
 });
 
-test('history search overlaps bounded owner-scoped lookups and keeps ranked order when a conversation is deleted', async t => {
+test('history search hydrates one deduplicated owner snapshot per rank group and drops missing parents in order', async t => {
   const { sqlite, chats, hooks } = fixture(t);
   const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 12; i++) {
     insert.run(`chat-${i}`, 'owner', 'conversation', JSON.stringify({ title: `Chat ${i}`, preview: '', messageCount: 1 }), i + 1, i + 1);
-    insert.run(`message-${i}`, 'owner', 'message', JSON.stringify({ role: 'user', content: `needle ${i}`, conversationId: `chat-${i}` }), i + 1, i + 1);
+    const conversationId = i === 11 ? 'chat-9' : `chat-${i}`;
+    insert.run(`message-${i}`, 'owner', 'message', JSON.stringify({ role: 'user', content: `needle ${i}`, conversationId }), i + 1, i + 1);
   }
   insert.run('foreign-chat', 'other', 'conversation', JSON.stringify({ title: 'Foreign' }), 20, 20);
-  insert.run('foreign-message', 'other', 'message', JSON.stringify({ role: 'user', content: 'needle foreign', conversationId: 'foreign-chat' }), 20, 20);
+  for (const owner of ['owner','other']) {
+    insert.run('foreign-parent-message:'+owner, owner, 'message',
+      JSON.stringify({ role: 'user', content: 'needle foreign', conversationId: 'foreign-chat' }), 20, 20);
+  }
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  let started = 0;
-  hooks.beforeFirst = async (sql, values) => {
-    if (sql.includes("kind='conversation' AND id=?")) {
-      assert.equal(values[0], 'owner'); started++;
+  const hydration: (string|number|null)[][] = [];
+  hooks.beforeAll = async (sql, values) => {
+    if (sql.includes('WITH requested_record_ids(id)')) {
+      hydration.push(values);
       await gate;
     }
   };
-  const pending = chats.search('owner', 'needle', { limit: 10 });
+  const pending = chats.search('owner', 'needle', { limit: 12 });
   await new Promise<void>(resolve => setImmediate(resolve));
-  const startedBeforeRelease = started;
+  const firstBeforeRelease = hydration.slice();
   sqlite.prepare("DELETE FROM records WHERE owner='owner' AND kind='conversation' AND id='chat-5'").run();
+  sqlite.prepare("UPDATE records SET owner='other' WHERE owner='owner' AND kind='conversation' AND id='chat-6'").run();
   release();
   const result = await pending;
-  assert.equal(startedBeforeRelease, 8);
-  assert.deepEqual(result.matches.map(match => match.message.id), ['message-8', 'message-7', 'message-6', 'message-4', 'message-3', 'message-2', 'message-1', 'message-0']);
-  assert.ok(result.matches.every(match => match.conversation.id !== 'foreign-chat'));
+  assert.deepEqual(firstBeforeRelease, [['chat-9','chat-10','chat-8','chat-7','chat-6','chat-5','chat-4','owner','conversation']]);
+  assert.deepEqual(hydration[1], ['chat-3','chat-2','chat-1','chat-0','owner','conversation']);
+  assert.equal(hydration.length,2);
+  assert.deepEqual(result.matches.map(match => [match.message.id,match.conversation.id]), [
+    ['message-11','chat-9'], ['message-10','chat-10'], ['message-9','chat-9'], ['message-8','chat-8'], ['message-7','chat-7'],
+    ['message-4','chat-4'], ['message-3','chat-3'], ['message-2','chat-2'], ['message-1','chat-1'], ['message-0','chat-0'],
+  ]);
+});
+
+test('ranked history retains legacy numeric conversation linkage alongside a text parent', async t => {
+  const { sqlite,chats } = fixture(t);
+  const insert=sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  for (const [id,conversationId,when] of [['42.5',42.5,1],['other-chat','other-chat',2]] as const) {
+    insert.run(id,'owner','conversation','{"title":"Legacy fixture"}',when,when);
+    insert.run(id+'-message','owner','message',JSON.stringify({role:'user',content:'legacy needle',conversationId}),when,when);
+  }
+  const result=await chats.search('owner','legacy needle');
+  assert.deepEqual(result.matches.map(match=>[match.message.id,match.conversation.id]),
+    [['other-chat-message','other-chat'],['42.5-message','42.5']]);
+});
+
+test('scoped recall and workspace agree on legacy attachment cutoffs at tied timestamps', async t => {
+  const { sqlite, chats } = fixture(t);
+  const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  const variants = [
+    { value: [], fenced: false }, { value: '[]', fenced: false }, { value: { id: 'object' }, fenced: false },
+    { value: [{ id: 'upload' }], fenced: true }, { value: '[{"id":"encoded"}]', fenced: true },
+    { value: 'uncertain legacy upload', fenced: true },
+  ];
+  for (const [index, { value, fenced }] of variants.entries()) {
+    const owner = `owner-${index}`;
+    const chat = `chat-${index}`;
+    const prefix = chat + '-';
+    insert.run(chat, owner, 'conversation', JSON.stringify({ title: 'Fixture' }), 1, 3);
+    const message = (id: string, time: number, role: string, content: string, details = {}) =>
+      insert.run(prefix + id, owner, 'message', JSON.stringify({
+        conversationId: chat, role, content, sourceIds: ['selected'], ...details,
+      }), time, time);
+    message('before', 1, 'user', 'alpha before');
+    message('a-neighbor', 2, 'assistant', 'alpha neighbor');
+    message('b-upload', 2, 'user', 'upload', { attachments: value });
+    message('c-after', 3, 'user', 'alpha after');
+    message('d-explicit', 3, 'assistant', 'alpha explicit', { unscopedContext: false });
+
+    const history = await chats.messages(owner, chat);
+    assert.deepEqual(history?.messages.map(item => item.unscopedContext),
+      [undefined, fenced ? true : undefined, fenced ? true : undefined, fenced ? true : undefined, false]);
+    const { matches } = await chats.search(owner, 'alpha', { selectedSourceIds: ['selected'], adjacent: true });
+    assert.deepEqual(matches.map(item => item.message.id), (fenced
+      ? ['d-explicit', 'before']
+      : ['d-explicit', 'c-after', 'a-neighbor', 'before']).map(id => prefix + id));
+    const before = matches.find(item => item.message.id === prefix + 'before');
+    assert.equal(before?.adjacent?.message.id, fenced ? undefined : prefix + 'a-neighbor');
+    const explicit = matches.find(item => item.message.id === prefix + 'd-explicit');
+    assert.equal(explicit?.adjacent?.message.id, fenced ? undefined : prefix + 'c-after');
+  }
 });
 
 test('forgetting a conversation also removes behavior proposals and approved memories that cite it', async t => {
@@ -254,7 +313,11 @@ test('conversation deletion fences an approval that races after the behavior sna
   sqlite.prepare('INSERT INTO keys VALUES(?,?,1)').run('settings:owner',JSON.stringify({memoryLearning:{enabled:true}}));
   const store=memoryProposalStore(database), proposal=await store.create('owner',{outcomeId:'race-outcome',title:'Reply style',content:first.quote,behaviorKey:first.behaviorKey,behaviorEvidence:evidence});
   let approvalError:unknown;
-  hooks.beforeBatch=async()=>{hooks.beforeBatch=undefined;try{await store.approve('owner',proposal.id);}catch(error){approvalError=error;}};
+  hooks.afterAll=async sql=>{
+    if(!sql.includes('SELECT kind,data FROM records')||!sql.includes('$.behaviorEvidence'))return;
+    hooks.afterAll=undefined;
+    try{await store.approve('owner',proposal.id);}catch(error){approvalError=error;}
+  };
   assert.equal(await chats.remove('owner',chat.id),true);
   assert.match(String(approvalError),/changed|forgotten/i);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM records WHERE owner='owner' AND kind='memory' AND json_extract(data,'$.behaviorKey')=?").get(first.behaviorKey)?.count,0);
@@ -368,4 +431,122 @@ test('review 13: a default identity deleted between lookup and creation is never
   assert.equal(await chats.get('owner', 'default:raced'), null);
   await assert.rejects(chats.create('owner', 'default:raced'), /could not be created/, 'creation is fenced by the tombstone');
   assert.ok(await chats.append('owner', resolved.id, 'Fresh', { summary: 'Answer' }));
+});
+
+test('the history chronology migration keeps search ordering and scope on existing records', async t => {
+  const {sqlite, chats, hooks} = fixture(t);
+  sqlite.exec('CREATE INDEX records_owner_kind ON records(owner,kind,updated_at)');
+  const first = await chats.create('owner', 'chat-a');
+  const second = await chats.create('owner', 'chat-b');
+  await chats.ensureLegacy('owner');
+  const insert = sqlite.prepare("INSERT INTO records VALUES (?,?,'message',?,?,?)");
+  for(let i=0;i<300;i++){
+    const role = i%2 ? 'assistant' : 'user';
+    const summary = 'Copper records '+i;
+    const createdAt = Math.floor(i/4)+1;
+    insert.run('item-'+String(i).padStart(3,'0'),'owner',JSON.stringify({
+      conversationId:i%2?first.id:second.id,role,content:role==='assistant'?{summary}:summary,sourceIds:[i%3?'selected':'other'],
+      ...(i%7===0?{privateCalculation:true}:{}),
+    }),createdAt,301-i);
+  }
+  insert.run('detached','owner',JSON.stringify({conversationId:'absent',role:'user',content:'Copper detached'}),500,500);
+  insert.run('foreign','other-owner',JSON.stringify({conversationId:first.id,role:'user',content:'Copper foreign'}),500,500);
+
+  const options = [{limit:50},{selectedSourceIds:['selected'],excludePrivateCalculations:true},{onlyConversationId:first.id,adjacent:true}];
+  const searchAll = () => Promise.all(options.map(scope=>chats.search('owner','copper',scope)));
+  const before = await searchAll();
+  assert.equal(before[0].matches.length,50);
+  assert.deepEqual(before[0].matches.slice(0,4).map(hit=>hit.message.id),['item-299','item-298','item-297','item-296']);
+  assert.ok(before[1].matches.every(hit=>hit.message.sourceIds?.includes('selected')&&!hit.message.privateCalculation));
+  assert.ok(before[2].matches.every(hit=>hit.conversation.id===first.id));
+  const allRows = () => sqlite.prepare('SELECT * FROM records ORDER BY id').all();
+  const stored = allRows();
+  sqlite.exec(readFileSync(new URL('../drizzle/0013_owner_message_search_chronology.sql',import.meta.url),'utf8'));
+  assert.deepEqual(allRows(),stored);
+  assert.deepEqual(await searchAll(),before);
+
+  let searchSql = '';
+  hooks.afterAll = async sql => {if(sql.startsWith('SELECT m.* FROM records m'))searchSql=sql;};
+  await chats.search('owner','copper');
+  const plan = sqlite.prepare('EXPLAIN QUERY PLAN '+searchSql).all('owner','copper');
+  assert.match(JSON.stringify(plan),/records_owner_message_created/);
+  assert.doesNotMatch(JSON.stringify(plan),/USE TEMP B-TREE FOR ORDER BY/);
+
+  await chats.append('owner',first.id,'Copper new note',{summary:'New Copper reply'});
+  assert.ok((await chats.search('owner','copper')).matches.some(hit=>hit.message.content==='Copper new note'));
+  await chats.remove('owner',first.id);
+  assert.ok((await chats.search('owner','copper')).matches.every(hit=>hit.conversation.id===second.id));
+});
+
+test('scoped recall validates the immediate neighbor without jumping to farther evidence', async t => {
+  const { sqlite, chats } = fixture(t);
+  const variants: { name: string; details: Record<string,unknown>; allowed: boolean; olderUpload?: boolean }[] = [
+    { name: 'eligible', details: {}, allowed: true },
+    { name: 'unselected', details: { sourceIds: ['different'] }, allowed: false },
+    { name: 'mixed sources', details: { sourceIds: ['selected','different'] }, allowed: false },
+    { name: 'empty sources', details: { sourceIds: [] }, allowed: false },
+    { name: 'source removed', details: { sourceIds: null }, allowed: false },
+    { name: 'unscoped', details: { unscopedContext: true }, allowed: false },
+    { name: 'legacy encoded upload', details: { attachments: '[{"id":"fixture-upload"}]' }, allowed: false },
+    { name: 'attachment ref', details: { attachmentIds: ['fixture-upload'] }, allowed: false },
+    { name: 'legacy cutoff', details: { unscopedContext: undefined }, allowed: false, olderUpload: true },
+    { name: 'explicit scoped after cutoff', details: { unscopedContext: false }, allowed: true, olderUpload: true },
+    { name: 'wrong role with invalid provenance', details: { role: 'system', sourceIds: 'undecodable' }, allowed: false },
+    { name: 'private with invalid provenance', details: { privateCalculation: true, sourceIds: 'undecodable' }, allowed: false },
+    ...[[], {}, 'false', -1].map(privateCalculation => ({
+      name: 'truthy legacy private flag', details: { privateCalculation, sourceIds: 'undecodable' }, allowed: false,
+    })),
+    ...[false, null, '', 0].map(privateCalculation => ({
+      name: 'falsy legacy private flag', details: { privateCalculation }, allowed: true,
+    })),
+  ];
+  const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  for (const anchorRole of ['user','assistant']) {
+    for (const [i, variant] of variants.entries()) {
+      const owner = `${anchorRole}-owner-${i}`, conversationId = owner + '-chat', time = 10;
+      insert.run(conversationId, owner, 'conversation', '{"title":"Scoped history fixture"}', time, time);
+      const before = anchorRole === 'assistant', prefix = owner + '-';
+      const add = (id: string, role: string, content: string, details = {}, at = time, who = owner) =>
+        insert.run(prefix+id, who, 'message', JSON.stringify({ conversationId, role, content, sourceIds: ['selected'], ...details }), at, at);
+      const counterpart = before ? 'user' : 'assistant';
+      const nearer = before ? 'b-neighbor' : 'd-neighbor';
+      add(before ? 'a-far' : 'e-far', counterpart, 'Farther evidence', { unscopedContext: false });
+      add(nearer, counterpart, 'Immediate evidence', variant.details);
+      add('c-anchor', anchorRole, 'distinct marker', { unscopedContext: false });
+      add(before ? 'bc-foreign' : 'cd-foreign', counterpart, 'Foreign owner row', { unscopedContext: false }, time, 'other');
+      if (variant.olderUpload) add('older',counterpart,'Previous upload',{attachments:[{id:'old-file'}]},time-1);
+      const match = await chats.search(owner, 'distinct marker', { selectedSourceIds: ['selected'], adjacent: true, excludePrivateCalculations: true });
+      assert.deepEqual(match.matches.map(item => item.message.id), [prefix+'c-anchor'], variant.name);
+      const adjacent = match.matches[0].adjacent;
+      assert.equal(adjacent?.message.id, variant.allowed ? prefix+nearer : undefined, anchorRole + ' ' + variant.name);
+      if (variant.allowed) {
+        assert.equal(adjacent?.content, 'Immediate evidence');
+        assert.equal(adjacent?.message.createdAt, time);
+        assert.equal(adjacent?.message.conversationId, conversationId);
+      }
+    }
+  }
+});
+
+test('strict adjacent recall observes revocation before reading the exact neighboring row', async t => {
+  const { sqlite, chats, hooks } = fixture(t);
+  const owner = 'neighbor-owner', conversation = 'neighbor-chat';
+  const insert = sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+  insert.run(conversation, owner, 'conversation', '{"title":"Race fixture"}', 1, 1);
+  for (const [id, role, content, when] of [
+    ['earlier-user','user','Farther valid evidence',1],
+    ['immediate','user','Immediate evidence',2],
+    ['anchor','assistant','race marker',3],
+  ] as const) {
+    insert.run(id, owner, 'message', JSON.stringify({ conversationId: conversation, role, content, sourceIds: ['selected'] }), when, when);
+  }
+  let checked = false;
+  hooks.beforeFirst = async sql => {
+    if (!sql.includes('AND (m.created_at,m.id)<(?,?)')) return;
+    sqlite.prepare("UPDATE records SET data=json_set(data,'$.sourceIds',json('[\"different\"]')) WHERE id='immediate'").run();
+    checked = true;
+  };
+  const result = await chats.search(owner,'race marker',{ selectedSourceIds: ['selected'], adjacent: true });
+  assert.equal(checked, true);
+  assert.deepEqual(result.matches.map(match=>[match.message.id,match.adjacent?.message.id]), [['anchor',undefined]]);
 });

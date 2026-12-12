@@ -305,6 +305,130 @@ test('a reviewed plan reports the unavailable Tasks permission before making eit
  assert.deepEqual(counts,{planner:0,writes:0,gmail:0});
 });
 
+test('reviewed draft acknowledgement recovers by the same key without publishing an unverified result', async t => {
+ const { ActionError } = await import('../lib/oron/actions-store.ts');
+ const { HttpError } = await import('../lib/oron/auth.ts');
+ const scenarios = [
+  { name: 'normal insert', faults: [], initial: 'awaiting_approval', final: 'awaiting_approval', inserts: 1, drafts: 1 },
+  { name: 'lost acknowledgement after commit', faults: ['after'], initial: 'running', final: 'awaiting_approval', inserts: 1, drafts: 1 },
+  { name: 'lost acknowledgement on the final permitted invocation', faults: ['after'], initial: 'running', final: 'awaiting_approval', inserts: 1, drafts: 1, callCap: true },
+  { name: 'lost acknowledgement and unavailable recovery lookup', faults: ['after'], initial: 'running', final: 'awaiting_approval', inserts: 1, drafts: 1, lookupFailure: true },
+  { name: 'lost acknowledgement before commit', faults: ['before'], initial: 'running', final: 'awaiting_approval', inserts: 2, drafts: 1 },
+  { name: 'two interruptions before commit', faults: ['before', 'before'], initial: 'running', final: 'partial', inserts: 2, drafts: 0 },
+  { name: 'cancel after commit without acknowledgement', faults: ['after'], initial: 'running', final: 'cancelled', inserts: 1, drafts: 0 },
+  { name: 'Google account changes between lineage recheck and draft creation', faults: ['before'], initial: 'running', final: 'partial', inserts: 1, drafts: 0, switchAccount: true },
+  { name: 'definitive repository rejection', faults: ['reject'], initial: 'partial', final: 'partial', inserts: 1, drafts: 0 },
+ ] as const;
+ for (const scenario of scenarios) await t.test(scenario.name, async t => {
+  const { rows, sqlite } = await captureFixture(t);
+  const calls = { planner: 0, writes: 0, gmail: 0 };
+  globalThis.fetch = captureFetch(calls);
+  const database = environment.DB as { prepare: (sql: string) => Stmt };
+  const prepare = database.prepare;
+  const attemptedIds: SQLInputValue[] = [];
+  let failLookup = false;
+  database.prepare = sql => {
+   const statement = prepare(sql);
+   if ('callCap' in scenario && sql.startsWith("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'workflow-run'")) {
+    return { ...statement, bind: (...values) => {
+     const run = JSON.parse(String(values[2]));
+     run.budget.invocations = WORKFLOW_LIMITS.maxInvocations - 3;
+     values[2] = JSON.stringify(run);
+     return statement.bind(...values);
+    } };
+   }
+   if (sql === "SELECT * FROM records WHERE owner=? AND kind='action' AND id=?") {
+    return { ...statement, bind: (...values) => {
+     const bound = statement.bind(...values);
+     return { ...bound, first: async () => {
+      if (failLookup) throw new Error('fixture: keyed action lookup unavailable');
+      return bound.first();
+     } };
+    } };
+   }
+   if (!sql.startsWith("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'action'")) return statement;
+   return { ...statement, bind: (...values) => {
+    const bound = statement.bind(...values);
+    return { ...bound, run: async () => {
+     const fault = scenario.faults[attemptedIds.length];
+     attemptedIds.push(values[0]!);
+     if (fault === 'reject') throw new ActionError(409, 'This exact draft cannot be prepared.');
+     if (fault === 'before') throw Object.assign(new Error('fixture: storage interrupted before commit'), { status: 409 });
+     const result = await bound.run();
+     if (fault === 'after') {
+      assert.equal(result.meta.changes, 1);
+      throw new Error('fixture: storage committed and lost its acknowledgement');
+     }
+     return result;
+    } };
+   } };
+  };
+  t.after(() => { database.prepare = prepare; });
+
+  const message = 'Find the Example Expo in my Gmail, add it to my calendar and email the summary to friend@example.test.';
+  const first = await ask('owner', message, false, undefined, 'current');
+  assert.ok(first.workflow?.runId);
+  assert.equal(first.workflow.status, scenario.initial);
+  assert.equal(first.completion.status, scenario.initial === 'awaiting_approval' ? 'approval_required' : 'incomplete');
+  if ('callCap' in scenario) assert.equal((await getRun('owner', first.workflow.runId))?.budget.invocations, WORKFLOW_LIMITS.maxInvocations);
+  if ('lookupFailure' in scenario) {
+   failLookup = true;
+   await assert.rejects(advanceWorkflowRun('owner', first.workflow.runId), /keyed action lookup unavailable/);
+   failLookup = false;
+   assert.equal((await getRun('owner', first.workflow.runId))?.status, 'running');
+   assert.equal(attemptedIds.length, 1, 'an unavailable lookup permits no new insert');
+   // Move past the interrupted worker's lease without sleeping.
+   sqlite.prepare("UPDATE records SET data=json_set(data,'$.lease.until',1) WHERE id=?").run(first.workflow.runId);
+  }
+  if ('switchAccount' in scenario) {
+   const interrupted = await getRun('owner', first.workflow.runId);
+   assert.ok(interrupted);
+   assert.ok(interrupted.lineage.connections?.some(connection => connection.provider === 'google'));
+   const adapters = chatModule.defaultWorkflowAdapters('owner', {
+    conversationId: 'current', selectedSourceIds: null, fence: interrupted.lease.fence + 1,
+   });
+   const createAction = adapters.createAction;
+   let rejection: unknown;
+   adapters.createAction = async (...args) => {
+    const replacement = await seal('fixture-reconnected-google', 'owner');
+    sqlite.prepare("UPDATE keys SET value=json_set(value,'$.googleRefreshToken',?) WHERE key='settings:owner'").run(replacement);
+    try {
+     return await createAction(...args);
+    } catch (error) {
+     rejection = error;
+     throw error;
+    }
+   };
+   const rejected = await advanceWorkflowRun('owner', first.workflow.runId, { adapters });
+   assert.ok(rejection instanceof HttpError);
+   assert.equal(rejection.status, 409);
+   assert.equal(rejected?.status, 'partial', 'a typed connection rejection settles on this attempt');
+   assert.equal(rejected?.steps.cal?.status, 'failed');
+  }
+  if (scenario.final === 'cancelled') await store.cancelRun('owner', first.workflow.runId);
+  for (let tick = 0; tick < 3; tick++) {
+   await Promise.all([advanceWorkflowRun('owner', first.workflow.runId), advanceWorkflowRun('owner', first.workflow.runId)]);
+  }
+  const final = await getRun('owner', first.workflow.runId);
+  const drafts = rows('action').filter(row => row.status === 'draft');
+  assert.equal(final?.status, scenario.final);
+  assert.equal(attemptedIds.length, scenario.inserts);
+  assert.equal(new Set(attemptedIds).size, 1, 'all insert attempts use the original deterministic row id');
+  assert.equal(drafts.length, scenario.drafts);
+  if (scenario.drafts) {
+   assert.deepEqual(final?.actionIds, [drafts[0]!.id]);
+   const { readWorkflowProgress } = await import('../lib/oron/workflow-progress.ts');
+   const review = await readWorkflowProgress('owner', 'current', 'Show the latest plan for review', { target: 'latest', operation: 'review' });
+   assert.equal(review.completion, 'approval_required');
+   assert.deepEqual(review.actionIds, [drafts[0]!.id]);
+   assert.deepEqual(review.reply.sources, [], 'a review draft supplies no provider receipt');
+  }
+  if (scenario.final === 'cancelled') assert.equal(rows('action')[0]?.status, 'cancelled');
+  assert.equal(final?.steps.cal?.verified, undefined);
+  assert.equal(calls.writes, 0);
+ });
+});
+
 test('ask(): multi-action request makes separate exact drafts; the dependent action receives only the first verified receipt; no approval means no writes',async t=>{
  const {rows,sqlite}=await captureFixture(t);
  const state={planner:0,writes:0,gmail:0};globalThis.fetch=captureFetch(state);
@@ -3032,4 +3156,148 @@ test(`A reviewed Notion commitment keeps exact receipt and channel boundaries wi
  await advance(81);
  assert.deepEqual([lists,reads,writes.length],[4,3,1]);
  assert.deepEqual(notices().map(call=>call.body.chat_id),scenario==='Telegram with a new pairing'?[]:['123']);
+});
+
+// Historical property for 2904b2bb. The real planning entry point must enforce the depth requested in this turn.
+const researchDepthCases = [
+ { tail: 'then summarise the results', links: false },
+ { tail: 'then give me a short recap', links: false },
+ { tail: 'then summarise without opening any linked pages', links: false },
+ { tail: 'then summarise. Do not fetch any source pages.', links: false },
+ { tail: 'then open the original article and summarise it', links: true },
+ { tail: 'then verify the claim against the source pages and recap it', links: true },
+ { tail: 'then read the linked article and summarise its methods', links: true },
+];
+for (const [index, scenario] of researchDepthCases.entries()) {
+ test(`Workflow planner exposes requested linked research depth case ${index + 1}`, async t => {
+  fixture(t, false);
+  t.mock.method(globalThis, 'fetch', () => assert.fail('Planning clarification must stay within the injected fixture'));
+  const { maybeRunWorkflowTurn } = await import('../lib/oron/workflow-chat.ts');
+  const calls: string[][] = [];
+  const result = await maybeRunWorkflowTurn({
+   owner: 'owner', message: 'Search the web for public penguin population estimates and ' + scenario.tail,
+   conversation: { id: 'current' }, web: true, attachments: [], controlIntent: false, continuation: false,
+   linkedResearch: false, stages: [],
+   options: { workflowPlanner: async input => {
+    calls.push(input.capabilities);
+    return { status: 'ok', output: { status: 'needs_input', question: 'Which population should I compare?' } };
+   } },
+  });
+  assert.ok(result);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes('web.search'));
+  assert.equal(calls[0].includes('links.read'), scenario.links, scenario.tail);
+ });
+}
+
+for (const change of ['same','unrelated refresh','cited text changes','cited message missing','grant rotated'] as const)
+test('Gmail workflow lineage retains exact imported evidence through ' + change,async t=>{
+ const f=fixture(t);
+ const {lineageCurrent}=await import('../lib/oron/workflow-lineage.ts');
+ const {currentPrivacyRevision}=await import('../lib/oron/workflow-store.ts');
+ type LineageRun=Parameters<typeof lineageCurrent>[1];
+ f.setSettings({googleConnectionId:'original-connection'});
+ const cited={id:'gmail:fixture-mail',metadata:{workflowEvidenceDigest:'original-digest'}};
+ const unrelated={id:'gmail:other-fixture',metadata:{workflowEvidenceDigest:'other-digest'}};
+ const documents=change==='cited message missing'?[unrelated]:[unrelated,change==='cited text changes'?{...cited,metadata:{workflowEvidenceDigest:'changed-digest'}}:cited];
+ f.insert('mail','source',{
+  provider:'gmail',status:'ready',accessStatus:'available',revision:change==='same'?1:2,
+  gmailDocumentGrant:change==='grant rotated'?'new-grant':'original-grant',
+  gmailDocumentConnectionId:'original-connection',documents,
+ });
+ const run:LineageRun={
+  id:'fixture-run',owner:'owner',conversationId:'current',requestId:'fixture-request',planRevision:1,planHash:'fixture-plan',
+  plan:{version:1,family:'cross-source-brief',objective:'Review an exact fixture message',scope:{selectedSourceIds:['mail']},slots:[],
+   capabilities:[],steps:[],gates:[],budgets:{maxSteps:1,maxInvocations:1,maxPlanningCalls:1,maxReplans:0},template:null},
+  privacyRevision:await currentPrivacyRevision('owner'),status:'planned',steps:{},actionIds:[],
+  lineage:{sourceRevisions:[{id:'mail',revision:1,gmailProof:{grant:'original-grant',documents:[{id:cited.id,digest:'original-digest'}]}}],
+   contextMessageRefs:[],selectedSourceIds:['mail']},
+  budget:{invocations:0,planningCalls:0,replans:0},lease:{fence:0,until:0},realWorld:false,limitations:[],createdAt:1,updatedAt:1,
+ };
+ assert.equal(await lineageCurrent('owner',run),change==='same'||change==='unrelated refresh');
+});
+
+for (const malformed of ['followup','action','notice'] as const)
+test('Observed commitment repair isolates malformed ' + malformed,async t=>{
+ const f=fixture(t);
+ const {settleObservedCommitmentOutcomes,deliverObservedCommitmentNotices}=await import('../lib/oron/commitment-action-outcome.ts');
+ const track=(actionId:string)=>({title:'Fixture title',status:'active',commitment:{conversationId:'current',completionPlan:{
+  target:'gmail-reply',state:'tracking',actionId,commitmentTitle:'Different safe fixture title',observation:{checkAfter:1},
+ }}});
+ const broken="{";
+ f.insert('good-action','action',{status:'succeeded'});
+ f.insert('good-followup','followup',track('good-action'));
+ const insertRaw=f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');
+ if(malformed==='action'){
+  insertRaw.run('broken-action','owner','action',broken,1,1);
+  f.insert('other-followup','followup',track('broken-action'));
+ }else insertRaw.run('broken-followup','owner','followup',broken,1,1);
+ const previous=globalThis.fetch;
+ let attempts=0,notices=0;
+ globalThis.fetch=async()=>{attempts++;throw new Error('Provider fixture must remain unused');};
+ try{
+  if(malformed==='notice'){
+   const output=await Promise.allSettled([deliverObservedCommitmentNotices('owner',2,async()=>{notices++;})]);
+   assert.equal(output[0].status,'fulfilled','a malformed adjacent follow-up cannot break the notice scan');
+  }else{
+   const output=await Promise.allSettled([settleObservedCommitmentOutcomes('owner',2)]);
+   assert.equal(output[0].status,'fulfilled','a malformed row must not stop settlement of its valid neighbor');
+   const data=JSON.parse(String(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get('good-followup')?.data));
+   assert.equal(data.commitment.completionPlan.state,'unavailable');
+  }
+  assert.equal(attempts,0);assert.equal(notices,0);
+  assert.equal(f.sqlite.prepare('SELECT data FROM records WHERE id=?').get(malformed==='action'?'broken-action':'broken-followup')?.data,broken);
+ }finally{globalThis.fetch=previous;}
+});
+
+test('historical planner boundary withholds each supplied password before model submission',async()=>{
+ const {openAiPlanner:fixturePlanner}=await import('../lib/oron/workflow-planner.ts');
+ const taskTexts=['Compare my notes and Drive research.','Compare the supplied notes with my Drive research.','Compare my Drive research to the notes.'];
+ for(const [index,task] of taskTexts.entries()){
+  const secret='SyntheticPlannerOnly'+index;
+  const seen:string[]=[];
+  const planner=fixturePlanner({apiKey:'fixture-key',model:'fixture-model',fetcher:async(_url,init)=>{
+   seen.push(JSON.parse(JSON.parse(String(init?.body)).input).request);
+   return out({status:'needs_input',question:'Which document?'});
+  }});
+  assert.ok(planner);
+  const result=await planner({message:task+' My password is "'+secret+'".',family:'cross-source-brief',
+   recentMessages:[],capabilities:[],notionTargets:[],candidate:null,previousError:null});
+  assert.equal(result.status,'ok');
+  assert.equal(seen.length,1);
+  assert.ok(seen[0].includes(task));
+  assert.ok(seen[0].includes('[credential withheld]'));
+  assert.ok(!seen[0].includes(secret));
+ }
+});
+
+for(const stage of ['queued','posting','button'] as const)test('historical expired follow-on review reports uncertainty after '+stage,async t=>{
+ const {checkActionOutcomeWatches}=await import('../lib/oron/action-outcome-watch.ts');
+ const {actionHash}=await import('../lib/oron/actions-store.ts');
+ const f=fixture(t,false),now=Date.parse('2027-01-11T12:00:00Z');
+ t.mock.method(Date,'now',()=>now);
+ const telegram={chatId:'41002',userId:'51002'};
+ f.setSettings({telegramChatId:telegram.chatId,telegramUserId:telegram.userId});
+ const payload={kind:'calendar',title:'Synthetic reviewed appointment'};
+ f.insert('fixture-workflow','workflow-run',{conversationId:'current',status:'awaiting_approval'});
+ f.insert('fixture-completed-event','action',{payload,conversationId:'current',status:'succeeded',revision:2,
+  receipt:{provider:'calendar',verified:true,externalId:'fixture-receipt'}});
+ f.insert('calendar-outcome:fixture-completed-event','calendar-outcome-watch',{
+  actionId:'fixture-completed-event',conversationId:'current',payloadHash:await actionHash(payload),telegram,
+  privacyRevision:0,workflowRunId:'fixture-workflow',nextCheckAt:now-1000,expiresAt:now-1000,noticePending:false,
+  review:{actionId:'fixture-next-action',stage,...(stage==='button'?{button:{messageId:42,callbackData:'fixture',expiresAt:now-1000}}:{})},
+ });
+ const texts:{text:string;target:typeof telegram}[]=[],operations:string[]=[];
+ const check=()=>checkActionOutcomeWatches('owner',now,'UTC',{start:'22:00',end:'07:00'},{
+  text:async(text,target)=>{texts.push({text,target});},
+  review:{
+   post:async()=>{operations.push('post');return {status:'uncertain'};},
+   attach:async()=>{operations.push('attach');return {status:'uncertain'};},
+  },
+ });
+ await check();await check();
+ assert.deepEqual(operations,[]);
+ assert.deepEqual(texts,[{text:'Couldn’t confirm the next review. Send /review to open it',target:telegram}]);
+ assert.equal(f.count('calendar-outcome-watch'),0);
+ assert.equal(f.count('action'),1);
 });

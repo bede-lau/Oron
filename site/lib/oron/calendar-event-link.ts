@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import { draftLocation } from './calendar-location';
 import { normalizeAction } from './actions-store.ts';
 import type { ActionPayload } from './action-types.ts';
@@ -242,25 +243,13 @@ async function readHtml(url: URL, fetcher: typeof fetch, controller: AbortContro
     if (Number.isFinite(declared) && declared > MAX_HTML_BYTES) return null;
     if (!response.body) return null;
     const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let bytes = 0;
+    let bytes: Uint8Array;
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        if (bytes > MAX_HTML_BYTES || state.bytes + bytes > MAX_TOTAL_BYTES) {
-          await reader.cancel();
-          return null;
-        }
-        chunks.push(value);
-      }
+      bytes = await readBoundedBodyBytes(reader, Math.min(MAX_HTML_BYTES, MAX_TOTAL_BYTES - state.bytes),
+        () => new Error('Calendar event page exceeds its byte budget.'), 'cancel-on-overflow');
     } catch { return null; }
-    state.bytes += bytes;
-    const joined = new Uint8Array(bytes);
-    let offset = 0;
-    for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
-    return { html: new TextDecoder('utf-8', { fatal: false }).decode(joined), finalUrl: current };
+    state.bytes += bytes.byteLength;
+    return { html: new TextDecoder('utf-8', { fatal: false }).decode(bytes), finalUrl: current };
   }
   return null;
 }

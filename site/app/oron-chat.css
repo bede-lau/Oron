@@ -149,8 +149,8 @@
 
 .composer-add-menu .agent-context-cards { margin-top: 8px; }
 .agent-context-cards { overflow: hidden; border: 1px solid var(--chat-line); border-radius: 12px; background: color-mix(in srgb, var(--workspace-card) 96%, var(--workspace-muted)); }
-.agent-context-cards__bar,.agent-context-cards__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--chat-line); }
-.agent-context-cards__title,.agent-context-cards__heading { margin: 0; color: var(--workspace-text); font-size: 12px; font-weight: 630; }
+.agent-context-cards__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--chat-line); }
+.agent-context-cards__title { margin: 0; color: var(--workspace-text); font-size: 12px; font-weight: 630; }
 .agent-context-cards__actions { display: flex; gap: 4px; }
 .agent-context-cards__action { min-height: 44px; padding: 0 5px; border: 0; background: transparent; color: var(--workspace-secondary); font: inherit; font-size: 11px; cursor: pointer; }
 .agent-context-cards__action:hover { color: var(--workspace-text); text-decoration: underline; text-underline-offset: 3px; }

@@ -408,3 +408,9 @@ test('the trace names the gate: a page that cannot be read, a place another site
  assert.deepEqual(declined.sends().map(item=>item.method),['sendMessage']);
  assert.deepEqual(trace().map(item=>item.state),['page_unavailable','place_not_first_party','photo_declined']);
 });
+
+test('page-owned Open Graph image replaces the stale ordinary photo and retains its backup',()=>{
+ const photos=(url:string)=>venuePagePlaces(page(url),url).map(p=>[p.photo??null,p.photoBackup??null]);
+ assert.deepEqual(photos(HOME),[[OG_HOME,DEAD]]);
+ assert.deepEqual(photos(DETAIL),[[OG_DETAIL,DEAD]]);
+});

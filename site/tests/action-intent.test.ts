@@ -245,3 +245,24 @@ test("an explicit standalone search task after a needs-input calendar reply is a
  for(const clarification of ['3pm to 5pm on Saturday.','Use 14 March at 10am.','Change the end time to 3pm.','Tomorrow at noon.'])
   assert.equal(findActionContinuation(turns,clarification)?.kind,'clarification',clarification);
 });
+
+test('historical smart punctuation venue consent follows the same reviewed branch',async()=>{
+ const {completePendingCalendarEndTime}=await import('../lib/oron/action-preparation.ts');
+ const pending={calendarId:'primary',title:'Synthetic dinner',start:'2027-03-18T18:00:00.000Z',timeZone:'Europe/London',description:'',location:'',
+  locationCandidate:{name:'Fixture House',address:'17 Fixture Road',url:'https://fixture-venue.example.test/'},
+  pendingEndTime:'2027-03-18T19:45:00.000Z',pendingConfirmation:'location' as const};
+ for(const phrase of ["that's the one","that's right","that's not it"]){
+  const straight=completePendingCalendarEndTime(pending,phrase);
+  const smart=completePendingCalendarEndTime(pending,phrase.replaceAll("'",'’'));
+  if(phrase.includes('not')){
+   assert.equal(smart.payload,null);
+   assert.equal(smart.pendingCalendarAction?.locationCandidate,undefined);
+   assert.equal(smart.pendingCalendarAction?.start,pending.start);
+  }else{
+   assert.equal(smart.payload?.kind,'calendar');
+   if(smart.payload?.kind==='calendar')assert.deepEqual([smart.payload.start,smart.payload.end,smart.payload.location],
+    [pending.start,pending.pendingEndTime,'Fixture House, 17 Fixture Road']);
+  }
+  assert.deepEqual(smart,straight);
+ }
+});

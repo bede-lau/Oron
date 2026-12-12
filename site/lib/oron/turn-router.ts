@@ -84,29 +84,6 @@ const WORKSPACE_TASKS = {
 export type WorkspaceTaskTool = keyof typeof WORKSPACE_TASKS;
 const workspaceTools = Object.keys(WORKSPACE_TASKS) as WorkspaceTaskTool[];
 
-export const TURN_TOOLS = [
-  'reply_directly',
-  'clarify_request',
-  'answer_with_context',
-  'search_personal_sources',
-  'search_public_web',
-  'check_calendar_availability',
-  'read_calendar_agenda',
-  'prepare_calendar_booking',
-  'prepare_external_action',
-  'check_action_status',
-  'cancel_action',
-  'track_invitation_booking',
-  'read_workflow_progress',
-  'plan_reviewed_workflow',
-  'capture_personal_commitment',
-  'read_owner_commitments',
-  'track_commitment_outcome',
-  'luma_signup',
-  ...telegramTools,
-  ...workspaceTools,
-] as const;
-export type TurnTool=typeof TURN_TOOLS[number];
 export type TurnScope = { personalSource: SourceReadProvider } | { calendar: 'agenda' | 'booking' | 'update' | 'cancelDraft' } | { readOnly: true };
 export type TurnDispatch={tool:TurnTool;arguments:Data;model:string;usage:unknown;attempts?:number};
 const readOnlyTools=new Set<string>(['reply_directly','answer_with_context','search_personal_sources','search_public_web','read_calendar_agenda','check_calendar_availability']);
@@ -136,7 +113,7 @@ export function calendarBookingRequest(args:Data,fallback:string):string{
 const string={type:'string',maxLength:12000};
 const nullableString={type:['string','null'],maxLength:12000};
 const object=(properties:Data)=>({type:'object',additionalProperties:false,required:Object.keys(properties),properties});
-const fn=(name:TurnTool,description:string,parameters:Data)=>({type:'function',name,description,strict:true,parameters});
+const fn=<Name extends string>(name:Name,description:string,parameters:Data)=>({type:'function',name,description,strict:true,parameters});
 const commitmentFields={task:{type:'string',maxLength:240},person:{type:['string','null'],maxLength:100},deadlineDay:{type:['string','null'],maxLength:60},reminderRequested:{type:'boolean'},reminderDay:{type:['string','null'],maxLength:60},reminderTime:{type:['string','null'],maxLength:25},timeZone:{type:['string','null'],maxLength:80}};
 const tools=[
  ...telegramTools.map(name=>fn(name,TELEGRAM_TASKS[name],object({}))),
@@ -164,6 +141,7 @@ const tools=[
  fn('check_action_status','Check a previously prepared action when the action itself is the subject of the question. If the owner asks about a named saved commitment and mentions an action for context, choose track_commitment_outcome instead.',object({request:string})),
  fn('cancel_action','Cancel a draft or pending action only; do not execute any other side effect.',object({request:string})),
 ];
+export type TurnTool=(typeof tools)[number]['name'];
 
 function contentText(value:unknown):string{
  if(typeof value==='string')return value;

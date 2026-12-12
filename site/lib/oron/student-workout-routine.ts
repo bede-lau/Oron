@@ -72,6 +72,11 @@ export function previousStudentGoalOccurrence(schedule:StudentGoalSchedule,timeZ
 
 export function workoutSessionAt(schedule:StudentGoalSchedule,timeZone:string,regularAt:number):string|undefined{
  if(schedule.type!=='routine')return undefined;
- const local=localDateTime(regularAt,timeZone),weekday=new Date(`${local.date}T12:00:00Z`).getUTCDay();
- return schedule.slots.find(slot=>slot.weekday===weekday&&zonedTimeToUtc(local.date,slot.time,timeZone)===regularAt)?.label;
+ const {date}=localDateTime(regularAt,timeZone);
+ const sessionOn=(day:string)=>{
+  const weekday=new Date(`${day}T12:00:00Z`).getUTCDay();
+  return schedule.slots.find(slot=>slot.weekday===weekday&&zonedTimeToUtc(day,slot.time,timeZone)===regularAt)?.label;
+ };
+ // A calendar gap can shift a nominal session into the next date. If both dates resolve to the same instant, keep the effective date's session.
+ return sessionOn(date)??sessionOn(addLocalDays(date,-1));
 }

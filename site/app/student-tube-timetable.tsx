@@ -1,31 +1,26 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {addLocalDays,localDateTime} from '@/lib/oron/schedule-time';
 import {directLines,timetableLines,timetablePlanner,timetableStations,type TimetableLine,type TimetableResult} from '@/lib/oron/tube-timetable-menu';
-import {request} from './oron-shared';
+import {useStudentRead} from './student-read-request';
 
 export default function StudentTubeTimetable(){
   const [from,setFrom]=useState(''),[to,setTo]=useState(''),[line,setLine]=useState<TimetableLine|''>('');
   const [date,setDate]=useState(''),[time,setTime]=useState(''),[when,setWhen]=useState('depart');
-  const [reply,setReply]=useState<TimetableResult|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const active=useRef<AbortController|null>(null);
-  useEffect(()=>()=>active.current?.abort(),[]);
+  const [reply,setReply]=useState<TimetableResult|null>(null);
+  const {busy:pending,error,setError,cancel,run}=useStudentRead('/api/student-workspace/tube-timetable','The timetable could not be checked.');
+  const busy=!!pending;
   const lines=directLines(from,to);
   function reset(){
-    active.current?.abort();active.current=null;setReply(null);setError('');setBusy(false);
+    cancel();setReply(null);setError('');
   }
   async function lookup(){
     if(!line||busy)return;
-    reset();const controller=new AbortController();active.current=controller;setBusy(true);
-    try{
-      const result=await request<TimetableResult>('/api/student-workspace/tube-timetable',{method:'POST',signal:controller.signal,
-        body:JSON.stringify({from,to,line,date,time,when,consent:true})});
-      if(!controller.signal.aborted)setReply(result);
-    }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'The timetable could not be checked.');}
-    finally{if(active.current===controller){active.current=null;setBusy(false);}}
+    setReply(null);
+    await run<TimetableResult>('check',{from,to,line,date,time,when,consent:true},setReply);
   }
   const stationOptions=Object.entries(timetableStations).sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=><option key={id} value={id}>{name} Underground</option>);
   return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-tube-title">

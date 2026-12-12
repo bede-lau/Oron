@@ -1,3 +1,4 @@
+import {sourceExpiryIsCurrentSql} from './source-expiry';
 import type {Data} from './store';
 export type WikiMemory = { id: string; title: string; content: string };
 export type WikiSource = { id: string; title: string; url: string; content: string; updatedAt: string };
@@ -247,23 +248,21 @@ function unique(values: string[]): string[] {
 }
 
 /** Atomic provenance check prevents a late model compilation from resurrecting forgotten evidence. */
-function wikiExpiryMillis(expression:string){
- return `CASE WHEN typeof(${expression}) IN ('integer','real') OR (typeof(${expression})='text' AND length(trim(${expression}))>0 AND trim(${expression}) NOT GLOB '*[^0-9.]*') THEN CAST(${expression} AS REAL) ELSE COALESCE((julianday(${expression})-2440587.5)*86400000,0) END`;
-}
 export async function saveWikiProposals(database:D1Database,owner:string,pages:Data[],sourceRevisions:{id:string;revision:string|number;expiresAt?:string|number|null}[]){
  if(!sourceRevisions.length||pages.some(p=>!Array.isArray(p.sourceIds)||!p.sourceIds.length))throw new TypeError('Wiki proposals require bound source evidence.');
- const now=Date.now(),refs=JSON.stringify(sourceRevisions);
- const statements=pages.map(page=>{
-  const data={...page};delete data.id;
-  return database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
-    SELECT ?,?,'wiki-page',?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
+ const now=Date.now();
+ const rows=pages.map(({id,...data})=>({id,data:JSON.stringify(data)}));
+ // Use one statement clock and source snapshot for the entire compilation.
+ const statement=database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
+    SELECT json_extract(page.value,'$.id'),?,'wiki-page',json_extract(page.value,'$.data'),?,?
+    FROM json_each(?) page WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR COALESCE(json_extract(s.data,'$.status'),'')<>'ready'
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
-      OR (json_extract(s.data,'$.expiresAt') IS NOT NULL AND ${wikiExpiryMillis("json_extract(s.data,'$.expiresAt')")}<=?)
-      OR (json_extract(ref.value,'$.expiresAt') IS NOT NULL AND ${wikiExpiryMillis("json_extract(ref.value,'$.expiresAt')")}<=?)
+      OR NOT ${sourceExpiryIsCurrentSql("json_extract(s.data,'$.expiresAt')")}
+      OR NOT ${sourceExpiryIsCurrentSql("json_extract(ref.value,'$.expiresAt')")}
       OR COALESCE(json_extract(s.data,'$.revision'),json_extract(s.data,'$.syncedAt'),s.updated_at)<>json_extract(ref.value,'$.revision'))`)
-   .bind(page.id,owner,JSON.stringify(data),now,now,refs,owner,now,now);
- });
- const results=await database.batch(statements);return results.every(result=>result.meta.changes===1);
+   .bind(owner,now,now,JSON.stringify(rows),JSON.stringify(sourceRevisions),owner);
+ const [result]=await database.batch([statement]);
+ return result.meta.changes===rows.length;
 }

@@ -40,7 +40,11 @@ export async function findStudentWatchSources(g:StudentGrant,input:Data,signal?:
   await allowed(g);
   const results:{title:string;url:string;watchable:boolean}[]=[],seen=new Set<string>();
   for(const citation of research.citations){
-   const url=safeStudentWatchLead(citation.url);if(!url||seen.has(url))continue;seen.add(url);
+   // Both published pages declare the same canonical link. Discovery cannot fetch
+   // candidates before review, so keep this alias exact and local to watch setup.
+   const lead=safeStudentWatchLead(citation.url);
+   const url=lead==='https://www.gov.uk/student-finance/overview'?'https://www.gov.uk/student-finance':lead;
+   if(!url||seen.has(url))continue;seen.add(url);
    let watchable=false;try{publicWatchUrl(url);watchable=true;}catch{}
    const raw=citation.title.trim(),title=!raw||/[\u0000-\u001f\u007f]/.test(raw)||/\b(?:ignore (?:all |previous |prior )?instructions|system prompt|developer message|reveal (?:the )?(?:secret|password))\b/i.test(raw)?new URL(url).hostname:raw.slice(0,160);
    results.push({title,url,watchable});if(results.length===8)break;

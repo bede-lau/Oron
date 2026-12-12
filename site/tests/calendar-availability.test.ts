@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {answerAvailability,describeAvailability,freeSlots,isAvailabilityClarification,looksLikeAvailabilityRequest,parseAvailabilityRequest,parseScope,readCalendarBusy,type AvailabilityRequest} from '../lib/oron/calendar-availability.ts';
+import {slotLabel} from '../lib/oron/calendar-booking.ts';
 const parsed=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(value&&!isAvailabilityClarification(value),message);return value as AvailabilityRequest;};
 const clarification=(message:string,options:Parameters<typeof parseAvailabilityRequest>[1])=>{const value=parseAvailabilityRequest(message,options);assert.ok(isAvailabilityClarification(value),message);return (value as {clarification:string}).clarification;};
 
@@ -277,4 +278,22 @@ test('an explicit yes-or-no 15-minute range checks the whole slot without assumi
  assert.match(describeAvailability(exact,{...ok,busy:[clash],events:1},NOW).reply.summary,/3:45 pm–4 pm is taken/);
  const flexible=parsed("Find a free slot on Thursday 17 December 2026 between 3 and 6 pm",london);
  assert.deepEqual([flexible.fixedStart,flexible.durationMinutes,flexible.dayStart,flexible.dayEnd],[null,60,'15:00','18:00']);
+});
+
+test('availability names both UTC offsets when an autumn repeat makes the wall-clock range misleading',()=>{
+  const zone='America/New_York';
+  const date='2026-11-01';
+  const now=Date.parse('2026-11-01T04:30Z');
+  for(const [durationMinutes, expected, end] of [
+    [60,'1:30 am GMT-4–1:30 am GMT-5','2026-11-01T06:30Z'],
+    [45,'1:30 am GMT-4–1:15 am GMT-5','2026-11-01T06:15Z'],
+    [15,'1:30 am–1:45 am','2026-11-01T05:45Z'],
+  ] as const){
+    const result=describeAvailability(request({kind:'meeting',dayStart:'01:00',dayEnd:'03:00',durationMinutes,
+      scope:{label:'on Sunday',startDate:date,endDate:date},timeZone:zone,fixedStart:'01:30'}),
+    {status:'complete',calendars:['primary'],events:0,busy:[]},now);
+    assert.ok(result.reply.summary.includes(expected),result.reply.summary);
+    assert.deepEqual(result.availability.offered,[{start:Date.parse('2026-11-01T05:30Z'),end:Date.parse(end)}]);
+    assert.ok(slotLabel({start:Date.parse('2026-11-01T05:30Z'),end:Date.parse(end),timeZone:zone}).includes(expected));
+  }
 });

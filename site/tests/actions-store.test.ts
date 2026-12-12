@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { actionsStore, ActionError, type ActionConnection } from "../lib/oron/actions-store.ts";
-import type { ActionPayload, ActionProviderReceipt, ActionReconcileOptions } from "../lib/oron/action-types.ts";
+import type { ActionPayload, ActionProviderReceipt, ActionReconcileOptions, ActionRecord } from "../lib/oron/action-types.ts";
 
 type SqlValue = string | number | null;
 
@@ -538,4 +538,348 @@ test("reconciliation can record a verified receipt after context revocation thro
   assert.deepEqual(recovered.receipt, receipt);
   assert.equal(sends, 1);
   assert.equal(reads, 1);
+});
+
+test("a reviewed action merges a late provider result into the same attempt without resending", { timeout: 15_000 }, async t => {
+  const { database } = fixture(t);
+  const partialFromExecution: ActionProviderReceipt = { ...receipt, verified: false, detail: "The write returned an ID; read-back is pending." };
+  const partialFromReconcile: ActionProviderReceipt = { ...receipt, verified: false, detail: "The read returned an ID without verifying the write." };
+  const verifiedFromReconcile: ActionProviderReceipt = { ...receipt, detail: "Independently verified by reconciliation." };
+  const traces = [
+    { name: "no readback", reads: [] },
+    { name: "one inconclusive read", reads: [null] },
+    { name: "two inconclusive reads", reads: [null, null] },
+    { name: "partial and inconclusive reads", reads: [partialFromReconcile, null] },
+    { name: "verified read", reads: [verifiedFromReconcile] },
+    { name: "inconclusive then verified read", reads: [null, verifiedFromReconcile, null] },
+  ];
+  const finishes = [
+    { name: "verified execution", status: "succeeded", receipt },
+    { name: "partial execution", status: "unknown", receipt: partialFromExecution },
+    { name: "uncertain execution", status: "unknown", receipt: undefined },
+    { name: "definitive rejection", status: "failed", receipt: undefined },
+  ] as const;
+  type Model = Pick<ActionRecord, "status" | "revision" | "receipt">;
+
+  for (const trace of traces) for (const finish of finishes) {
+    await t.test(`${trace.name} before ${finish.name}`, async () => {
+      let sends = 0;
+      let reads = 0;
+      let readIndex = 0;
+      let signalStart!: (id: string) => void;
+      let allowFinish!: () => void;
+      const started = new Promise<string>(resolve => { signalStart = resolve; });
+      const pending = new Promise<void>(resolve => { allowFinish = resolve; });
+      const checkedCandidates: Array<ActionProviderReceipt | undefined> = [];
+      const store = actionsStore(database, dependencies({
+        execute: async (_owner, _payload, executionId) => {
+          sends++;
+          signalStart(executionId);
+          await pending;
+          if (finish.receipt) return finish.receipt;
+          if (finish.status === "failed") throw Object.assign(new Error("Fixture rejection"), { outcome: "failed" });
+          throw new Error("Fixture response lost");
+        },
+        reconcile: async (_owner, _payload, _id, _connection, options) => {
+          reads++;
+          checkedCandidates.push(options?.receipt);
+          if (readIndex < trace.reads.length) return trace.reads[readIndex++];
+          return verifiedFromReconcile;
+        },
+      }));
+      const draft = await store.create("owner", email);
+      const approved = await store.approve("owner", draft.id, draft.revision);
+      const execution = store.execute("owner", draft.id, approved.revision);
+      const executionId = await started;
+      const snapshot = (actual: ActionRecord, expected: Model) => {
+        assert.equal(actual.executionId, executionId);
+        assert.deepEqual({ status: actual.status, revision: actual.revision, receipt: actual.receipt }, expected);
+      };
+      let model: Model = { status: "executing", revision: approved.revision + 1, receipt: undefined };
+      let expectedReads = 0;
+      try {
+        assert.equal(executionId, approved.approval!.id);
+        snapshot(await store.get("owner", draft.id), model);
+        await assert.rejects(store.cancel("owner", draft.id), /retain their receipt history/);
+        for (const read of trace.reads) {
+          if (model.status !== "succeeded") {
+            model = { status: read?.verified ? "succeeded" : "unknown", revision: model.revision + 1, receipt: read ?? model.receipt };
+            expectedReads++;
+          }
+          snapshot(await store.reconcile("owner", draft.id), model);
+        }
+        if (model.status !== "succeeded") {
+          model = {
+            status: finish.status,
+            revision: model.revision + 1,
+            receipt: finish.receipt ?? (finish.status === "failed" ? undefined : model.receipt),
+          };
+        }
+        allowFinish();
+        snapshot(await execution, model);
+        snapshot(await store.get("owner", draft.id), model);
+        if (model.status === "unknown") {
+          const recovered = await store.reconcile("owner", draft.id);
+          expectedReads++;
+          assert.deepEqual(checkedCandidates.at(-1), model.receipt);
+          model = { status: "succeeded", revision: model.revision + 1, receipt: verifiedFromReconcile };
+          snapshot(recovered, model);
+        }
+        await assert.rejects(store.execute("owner", draft.id, model.revision), /current approval/);
+        assert.equal(reads, expectedReads);
+        assert.equal(sends, 1);
+      } finally {
+        allowFinish();
+        await execution.catch(() => undefined);
+      }
+    });
+  }
+});
+
+test("an in-flight verified read settles the same action despite other outcome checks", { timeout: 15_000 }, async t => {
+  const { database, setConnection } = fixture(t);
+  const reconciled: ActionProviderReceipt = { ...receipt, detail: "Verified by the delayed read." };
+  const competingReceipt: ActionProviderReceipt = { ...receipt, detail: "Verified by the parallel read." };
+  const partial: ActionProviderReceipt = { ...receipt, verified: false, detail: "Write acknowledged but verification is pending." };
+  const competitors = ["none", "inconclusive read", "unknown execution", "partial execution", "parallel verified read", "verified execution", "connection change"] as const;
+
+  for (const competitor of competitors) await t.test(competitor, async () => {
+    let writeCalls = 0;
+    let readCalls = 0;
+    const startedWrite = Promise.withResolvers<string>();
+    const startedRead = Promise.withResolvers<string>();
+    const finishWrite = Promise.withResolvers<void>();
+    const finishRead = Promise.withResolvers<void>();
+    const store = actionsStore(database, dependencies({
+      execute: async (_owner, _payload, id) => {
+        writeCalls++;
+        startedWrite.resolve(id);
+        await finishWrite.promise;
+        if (competitor === "partial execution") return partial;
+        if (competitor === "verified execution") return receipt;
+        throw new Error("Fixture write response unavailable");
+      },
+      reconcile: async (_owner, _payload, id) => {
+        readCalls++;
+        if (readCalls > 1) return competitor === "parallel verified read" ? competingReceipt : null;
+        startedRead.resolve(id);
+        await finishRead.promise;
+        return reconciled;
+      },
+    }));
+
+    const draft = await store.create("owner", email);
+    const approved = await store.approve("owner", draft.id, draft.revision);
+    const execution = store.execute("owner", draft.id, approved.revision);
+    const executionId = await startedWrite.promise;
+    const readback = store.reconcile("owner", draft.id);
+    assert.equal(await startedRead.promise, executionId);
+
+    try {
+      if (competitor === "inconclusive read" || competitor === "parallel verified read") {
+        const checked = await store.reconcile("owner", draft.id);
+        assert.equal(checked.status, competitor === "inconclusive read" ? "unknown" : "succeeded");
+      } else if (competitor.endsWith("execution")) {
+        finishWrite.resolve();
+        const settled = await execution;
+        assert.equal(settled.status, competitor === "verified execution" ? "succeeded" : "unknown");
+        if (competitor === "partial execution") assert.deepEqual(settled.receipt, partial);
+      } else if (competitor === "connection change") {
+        setConnection("2");
+      }
+      const before = await store.get("owner", draft.id);
+      finishRead.resolve();
+      if (competitor === "connection change") {
+        await assert.rejects(readback, (error: unknown) => error instanceof ActionError && error.status === 409);
+        assert.deepEqual(await store.get("owner", draft.id), before);
+        setConnection("1");
+      } else {
+        const outcome = await readback;
+        assert.equal(outcome.status, "succeeded");
+        assert.equal(outcome.executionId, executionId);
+        assert.equal(outcome.executionStartedAt, before.executionStartedAt);
+        assert.equal(outcome.revision, before.revision + Number(before.status !== "succeeded"));
+        assert.deepEqual(outcome.receipt, before.receipt?.verified ? before.receipt : reconciled);
+        assert.deepEqual(await store.get("owner", draft.id), outcome);
+      }
+      finishWrite.resolve();
+      await execution;
+      const final = await store.get("owner", draft.id);
+      assert.equal(final.status, competitor === "connection change" ? "unknown" : "succeeded");
+      await assert.rejects(store.cancel("owner", draft.id), /retain their receipt history/);
+      await assert.rejects(store.execute("owner", draft.id, final.revision), /current approval/);
+      assert.equal(writeCalls, 1);
+      assert.equal(readCalls, competitor === "inconclusive read" || competitor === "parallel verified read" ? 2 : 1);
+    } finally {
+      setConnection("1");
+      finishRead.resolve();
+      finishWrite.resolve();
+      await Promise.allSettled([readback, execution]);
+    }
+  });
+});
+
+test("a verified read already in flight preserves the conflict if its action disappears", { timeout: 15_000 }, async t => {
+  const { database, sqlite } = fixture(t);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let sends = 0;
+  const store = actionsStore(database, dependencies({
+    execute: async () => { sends++; throw new Error("Fixture write response unavailable"); },
+    reconcile: async () => { started.resolve(); await finish.promise; return receipt; },
+  }));
+  const draft = await store.create("owner", email);
+  const approved = await store.approve("owner", draft.id, draft.revision);
+  assert.equal((await store.execute("owner", draft.id, approved.revision)).status, "unknown");
+  const readback = store.reconcile("owner", draft.id);
+  try {
+    await started.promise;
+    sqlite.prepare("DELETE FROM records WHERE owner=? AND kind='action' AND id=?").run("owner", draft.id);
+    const conflict = assert.rejects(readback, (error: unknown) => error instanceof ActionError && error.status === 409);
+    finish.resolve();
+    await conflict;
+    await assert.rejects(store.reconcile("owner", draft.id), (error: unknown) => error instanceof ActionError && error.status === 404);
+    assert.equal(sends, 1);
+  } finally {
+    finish.resolve();
+    await readback.catch(() => undefined);
+  }
+});
+
+test("late Calendar rejection releases the reservation only if it settles the action", { timeout: 15_000 }, async t => {
+  const { database, sqlite } = fixture(t);
+  const confirmed: ActionProviderReceipt = { ...receipt, provider: "calendar", externalId: "fixture-event", url: "https://calendar.google.com/calendar/event?eid=fixture-event" };
+  for (const [label, readback, legacyReservation] of [["inconclusive", null, false], ["legacy reservation", null, true], ["verified", confirmed, false]] as const) {
+    await t.test(label, async () => {
+      let signalStart!: () => void;
+      let allowFinish!: () => void;
+      let rejectProvider = true;
+      const started = new Promise<void>(resolve => { signalStart = resolve; });
+      const pending = new Promise<void>(resolve => { allowFinish = resolve; });
+      const store = actionsStore(database, dependencies({
+        execute: async () => {
+          signalStart();
+          await pending;
+          if (!rejectProvider) return confirmed;
+          throw Object.assign(new Error("Fixture rejection"), { outcome: "failed" });
+        },
+        reconcile: async () => readback,
+      }));
+      const payload = {
+        kind: "calendar", calendarId: "primary", title: `Fixture ${label}`, start: "2026-10-20T09:00:00Z",
+        end: "2026-10-20T10:00:00Z", timeZone: "UTC", description: "", location: "",
+      };
+      const draft = await store.create("owner", payload);
+      const approved = await store.approve("owner", draft.id, draft.revision);
+      const attempt = store.execute("owner", draft.id, approved.revision);
+      const reservation = () => sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='calendar-reservation' AND json_extract(data,'$.actionId')=?").get(draft.id)?.n;
+      try {
+        await started;
+        assert.equal(reservation(), 1);
+        if (legacyReservation) {
+          const stripped = sqlite.prepare("UPDATE records SET data=json_remove(data,'$.executionId') WHERE kind='calendar-reservation' AND json_extract(data,'$.actionId')=?").run(draft.id);
+          assert.equal(stripped.changes, 1);
+        }
+        const checked = await store.reconcile("owner", draft.id);
+        assert.equal(checked.status, readback ? "succeeded" : "unknown");
+        allowFinish();
+        const final = await attempt;
+        assert.equal(final.status, readback ? "succeeded" : "failed");
+        assert.deepEqual(final.receipt, readback ?? undefined);
+        assert.equal(reservation(), readback ? 1 : 0);
+        if (!readback) {
+          rejectProvider = false;
+          const next = await store.create("owner", payload);
+          const nextApproved = await store.approve("owner", next.id, next.revision);
+          assert.notEqual(next.id, draft.id);
+          assert.equal((await store.execute("owner", next.id, nextApproved.revision)).status, "succeeded");
+        }
+      } finally {
+        allowFinish();
+        await attempt.catch(() => undefined);
+      }
+    });
+  }
+});
+
+test("a Calendar reservation deletion failure rolls back the same attempt's terminal settlement", async t => {
+  const { database, sqlite } = fixture(t);
+  let attempts = 0;
+  let providerExecutionId: string | undefined;
+  const store = actionsStore(database, dependencies({ execute: async (_owner, _payload, executionId) => {
+    providerExecutionId = executionId;
+    attempts++;
+    throw Object.assign(new Error("Fixture rejection"), { outcome: "failed" });
+  } }));
+  const draft = await store.create("owner", {
+    kind: "calendar", calendarId: "primary", title: "Fixture interrupted settlement", start: "2026-10-20T09:00:00Z",
+    end: "2026-10-20T10:00:00Z", timeZone: "UTC", description: "", location: "",
+  });
+  const approved = await store.approve("owner", draft.id, draft.revision);
+  sqlite.exec(`CREATE TEMP TRIGGER fixture_interrupt_release BEFORE DELETE ON records
+    WHEN OLD.kind = 'calendar-reservation'
+    BEGIN SELECT RAISE(ABORT, 'fixture reservation release interrupted'); END;`);
+
+  await assert.rejects(store.execute("owner", draft.id, approved.revision), /fixture reservation release interrupted/);
+
+  const retained = await store.get("owner", draft.id);
+  assert.equal(retained.status, "executing", "the failure commit rolls back with the interrupted release");
+  assert.equal(retained.revision, approved.revision + 1);
+  assert.equal(retained.executionId, providerExecutionId);
+  const reservation = sqlite.prepare("SELECT data FROM records WHERE kind='calendar-reservation' AND json_extract(data,'$.actionId')=?").get(draft.id);
+  assert.equal(JSON.parse(String(reservation?.data)).executionId, retained.executionId);
+  await assert.rejects(store.execute("owner", draft.id, retained.revision), /current approval/);
+  assert.equal(attempts, 1);
+});
+
+for (const viewCount of [1, 3]) for (const moment of ['fresh', 'expired'] as const)
+  test('Passive verified inspection retains one exact approval only while fresh ' + viewCount + '/' + moment, async t => {
+    const { database } = fixture(t);
+    let time = 1_800_000_000_000, writes = 0;
+    const target = { id: "inbox-owner", title: "Fixture mailbox", url: "https://example.test/mail", type: "account" as const };
+    const store = actionsStore(database, {
+      now: () => time,
+      connection: async () => ({ ...connection(), target, accountId: "account-1" }),
+      execute: async () => { writes++; return receipt; },
+      reconcile: async () => receipt,
+    });
+    const draft = await store.create("owner", email);
+    const inspected = await store.inspect("owner", draft.id, draft.revision);
+    const approved = await store.approve("owner", draft.id, inspected.revision);
+    time = approved.approval!.expiresAt - (moment === "fresh" ? 1 : 0);
+    let current = approved;
+    for (let view = 0; view < viewCount; view++) current = await store.inspect("owner", draft.id, current.revision);
+    if (moment === "expired") {
+      assert.equal(current.status, "draft");
+      assert.equal(current.approval, undefined);
+      await assert.rejects(store.execute("owner", draft.id, approved.revision), ActionError);
+      assert.equal(writes, 0);
+      return;
+    }
+    assert.equal(current.revision, approved.revision, "viewing does not change the approved revision");
+    assert.deepEqual(current.approval, approved.approval);
+    assert.equal(writes, 0);
+    const saved = await store.execute("owner", draft.id, approved.revision);
+    assert.equal(saved.receipt?.externalId, receipt.externalId);
+    await assert.rejects(store.execute("owner", draft.id, approved.revision), ActionError);
+    assert.equal(writes, 1);
+  });
+
+for(const status of ['busy','unavailable'] as const)test('historical approval-time availability blocks '+status,async t=>{
+ const {database}=fixture(t);
+ const check={calendars:['primary'],start:Date.parse('2026-10-23T18:00:00.000Z'),end:Date.parse('2026-10-23T19:30:00.000Z'),checkedAt:1000};
+ const draftPayload:ActionPayload={kind:'calendar',calendarId:'primary',title:'Synthetic reviewed dinner',start:new Date(check.start).toISOString(),end:new Date(check.end).toISOString(),timeZone:'Europe/London',description:'',location:''};
+ const providerReceipt:ActionProviderReceipt={provider:'calendar',externalId:'synthetic-calendar-receipt',url:'https://calendar.google.com/',verified:true,detail:'Synthetic fixture receipt'};
+ let writes=0;const reads:ActionPayload[]=[];
+ const store=actionsStore(database,{
+  ...dependencies({execute:async()=>{writes++;return providerReceipt;}}),
+  recheckAvailability:async(_owner,payload)=>{reads.push(payload);return {status,detail:'Fixture fresh availability '+status};},
+ });
+ const draft=await store.create('owner',draftPayload,{availabilityCheck:check});
+ const approved=await store.approve('owner',draft.id,draft.revision);
+ const result=await store.execute('owner',draft.id,approved.revision).then(value=>value.status,error=>error.status);
+ assert.equal(writes,0,'availability is rechecked before a provider write is dispatched');
+ assert.deepEqual(reads,[draftPayload]);
+ assert.equal(result,status==='busy'?'failed':409);
+ assert.equal((await store.get('owner',draft.id)).status,status==='busy'?'failed':'approved');
 });

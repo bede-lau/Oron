@@ -21,5 +21,7 @@ export function withoutRenderedTerminalPeriod(reply: AssistantReply): AssistantR
   if (lastSection?.items.length) {
     return {...reply,sections:[...reply.sections.slice(0,-1),{...lastSection,items:[...lastSection.items.slice(0,-1),withoutTerminalPeriod(lastSection.items.at(-1)!)]}]};
   }
-  return {...reply,summary:withoutTerminalPeriod(reply.summary)};
+  const summary=withoutTerminalPeriod(reply.summary);
+  // Keep an already-duplicate follow-up hidden after trimming the summary.
+  return {...reply,summary,...(reply.followUp&&summary!==reply.summary?{followUp:summary}:{})};
 }

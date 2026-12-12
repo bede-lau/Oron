@@ -1,0 +1,9 @@
+# Student read and bounded stream consolidation
+
+Three TfL backend adapters share bounded JSON authorization, name matching, freshness parsing and sealed selection mechanics. They keep each required feature and permission, provider-specific item validation, timestamps, service messages and response shapes. Bus boarding places and stop identifiers remain distinct. Tube and cycle limits stay specific to their providers. Existing sealed tokens can still open the original selector, and vice versa.
+
+Six student panels share one request lifecycle that cancels an earlier request on selection changes and preserves the applicable exclusive-submit behavior. Endpoint request and response shapes, focus transitions and rendered labels remain local to each panel. Real Chromium checks included bus, Tube arrivals, Tube timetable, cycle hire, SEC filings and shoe comparison.
+
+Across 11 source files, the two student refactors remove 74 nonblank first-party lines and 6,331 bytes. Against the exact prior source, 106 signed fixture HTTP observations matched, including decoded token payload bytes and token interchange in both directions. On the real Chromium harness, 27 accessibility, text and focus snapshots and 16 recorded POST traces matched. The focused browser and backend suite passed 50 tests.
+
+Apple price lookup, public page watches and strict feed XML now use the same complete-response byte reader. It keeps declared and streamed limits, cancellation and lock release. Public and Apple reads retain replacement decoding. Feed decoding keeps its existing fatal UTF-8 check and error translation. This removes another 12 nonblank first-party lines and 774 bytes. A differential matrix compared 42 fixture results, including split Unicode bytes, missing and unreadable bodies, budget overruns and cancellation errors. All matched the original output, pull and cancellation counts, and final lock state. The normal product suites passed 31 tests.

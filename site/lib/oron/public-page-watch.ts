@@ -1,4 +1,6 @@
 /** Bounded, credential-free reads for the initial public-page watch adapter. */
+import { readBoundedResponseBytes } from './bounded-response-bytes';
+
 const HOSTS = new Set(['www.gov.uk', 'www.gov.scot', 'www.gov.wales', 'raw.githubusercontent.com']);
 const MAX_BYTES = 250_000;
 const ROBOTS_BYTES = 64_000;
@@ -15,20 +17,10 @@ export function publicWatchUrl(input: unknown): string {
 }
 
 export async function readBounded(response: Response, limit: number): Promise<string> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) { await response.body?.cancel(); throw new Error('The public page is too large to monitor.'); }
-  if (!response.body) throw new Error('The public page returned no readable content.');
-  const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-  try {
-    while (true) {
-      const part = await reader.read(); if (part.done) break;
-      size += part.value.byteLength;
-      if (size > limit) { await reader.cancel(); throw new Error('The public page is too large to monitor.'); }
-      chunks.push(part.value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(size); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const bytes = await readBoundedResponseBytes(response, limit, {
+    size: 'The public page is too large to monitor.',
+    empty: 'The public page returned no readable content.',
+  });
   return new TextDecoder().decode(bytes);
 }
 

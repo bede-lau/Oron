@@ -11,6 +11,7 @@ const LIMIT=100;
 type Fields=StudentGoalFields;
 export type ReminderTarget={id:string;version:string};
 type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
+type PrivateOriginDestination={signedId:string;id:string;nextDueAt:number};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null;source?:PublicDeadlineEvidence};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
 type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
@@ -137,14 +138,19 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const proposal:Proposal={...(workspaceOnly?{workspaceOnly:true}:{}),id:origin?.id??crypto.randomUUID(),...(origin?.gmailSource?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
-export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>){
+export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>,destination?:PrivateOriginDestination){
  requireGoalAccess(grant);
  if(typeof token!=='string'||token.length>8000)throw new HttpError(400,'Review the goal before saving.');
  let proposal:Proposal;
  try{proposal=JSON.parse(await unseal(token,aad(grant,'review')));}
  catch{throw new HttpError(409,'Review the goal again in your workspace.');}
  if(proposal.generation!==grant.generation)throw new HttpError(409,'Workspace access changed. Review the goal again.');
- const id=proposal.target?.id??proposal.id;
+ // A trusted origin may move the same signed private reminder to its corrected storage ID.
+ if(destination&&(!originGuard||originExpires===undefined||!validateOrigin||proposal.id!==destination.signedId||
+  proposal.nextDueAt!==destination.nextDueAt||proposal.target||proposal.workspaceOnly!==true||
+  proposal.fields.schedule.type!=='once'||proposal.channelVersion||proposal.gmailOrigin))
+  throw new HttpError(409,'Review the goal again in your workspace.');
+ const id=destination?.id??proposal.target?.id??proposal.id;
  const existing=await get(grant.scope,KIND,id);
  if(existing&&(!proposal.target||existing.appliedReview===proposal.id))return studyGoalView(grant,existing,now);
  let revision:StudentStudyGoal|undefined;

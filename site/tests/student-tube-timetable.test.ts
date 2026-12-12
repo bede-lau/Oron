@@ -104,3 +104,26 @@ test('manual redirects from either fixed public source fail closed without follo
  assert.equal(r.rows.length,0);assert.match(r.message,/timetable is unavailable/);assert.equal(f.calls.length,3);
  assert.ok(f.calls.every(url=>!url.includes('other.example')));
 });
+
+test('historical TfL public transport uses Workers-compatible reads for both providers',async t=>{
+ const f=setup(t);
+ f.enroll('student-a','student-b');
+ const calls:{origin:string;method?:string;policy?:RequestRedirect;credentials?:RequestCredentials}[]=[];
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  calls.push({origin:url.origin,method:init?.method,policy:init?.redirect,credentials:init?.credentials});
+  if(init?.redirect!=='manual')throw TypeError('fixture Worker cannot run this redirect mode');
+  if(url.origin==='https://www.gov.uk')return Response.json(ordinaryCalendar);
+  assert.equal(url.origin,'https://api.tfl.gov.uk');
+  return Response.json(providerTimetable());
+ };
+ const response=await f.post('student-a');
+ assert.deepEqual(calls,[
+  {origin:'https://www.gov.uk',method:'GET',policy:'manual',credentials:'omit'},
+  {origin:'https://api.tfl.gov.uk',method:'GET',policy:'manual',credentials:'omit'},
+ ]);
+ assert.equal(response.status,200);
+ const result=await response.json() as TimetableResult;
+ assert.ok(result.rows.length>0);
+ assert.equal(result.source,'https://api.tfl.gov.uk/Line/bakerloo/Timetable/'+from+'/to/'+to);
+});

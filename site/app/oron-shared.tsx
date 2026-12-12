@@ -221,38 +221,7 @@ export function plainText(content: unknown) {
   return typeof content === "string" ? content : "";
 }
 
-export function toDate(value?: string | number) {
-  if (value === undefined || value === null || value === "") return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-const displayLocale = "en-GB";
-const displayTimezone = "Europe/London";
-const dateTimeFormatter = new Intl.DateTimeFormat(displayLocale, { timeZone: displayTimezone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const timeFormatter = new Intl.DateTimeFormat(displayLocale, { timeZone: displayTimezone, hour: "numeric", minute: "2-digit" });
-const fullStampFormatter = new Intl.DateTimeFormat(displayLocale, { timeZone: displayTimezone, dateStyle: "short", timeStyle: "medium" });
-const dayFormatter = new Intl.DateTimeFormat(displayLocale, { timeZone: displayTimezone, year: "numeric", month: "numeric", day: "numeric" });
-const clockFormatter = new Intl.DateTimeFormat(displayLocale, { timeZone: displayTimezone, hour: "2-digit", minute: "2-digit", hour12: false });
-
-export function formatTime(value?: string | number) {
-  const date = toDate(value);
-  return date ? dateTimeFormatter.format(date) : "";
-}
-
-/* Shared formatters avoid repeated Intl construction while keeping server and
-   browser timestamps consistent in the workspace's timezone. */
-export function formatStamp(value?: string | number) {
-  const date = toDate(value);
-  if (!date) return { short: "", full: "" };
-  const sameDay = dayFormatter.format(date) === dayFormatter.format(new Date());
-  return { short: (sameDay ? timeFormatter : dateTimeFormatter).format(date), full: fullStampFormatter.format(date) };
-}
-
-export function formatClock(value?: string | number) {
-  const date = toDate(value);
-  return date ? clockFormatter.format(date) : "";
-}
+export { toDate, formatTime, formatStamp, formatClock } from "./oron-display-time";
 
 /* Raw capture URLs are long and hash-suffixed; show the part a reader can
    actually recognise and keep the full address in the title. */

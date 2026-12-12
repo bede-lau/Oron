@@ -114,3 +114,52 @@ test('Gmail reply copy requires explicit review and consent, then checks uncerta
  assert.equal(await page.getByRole('button',{name:'Check original Gmail draft'}).count(),0,'an unknown ID has no lookup action');
  assert.deepEqual(errors,[]);
 });
+
+// Historical fix 4fff4acc
+test('Lost Gmail create acknowledgement only allows status reads in Chromium',{timeout:60_000},async t=>{
+ const entry='/historical-gmail-copy.js';
+ const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
+  name:'historical-gmail-copy',
+  resolveId(id){if(id===entry)return '\0historical-gmail-copy';},
+  load(id){if(id==='\0historical-gmail-copy')return "import React from 'react';import {createRoot} from 'react-dom/client';import Draft from '/app/student-gmail-provider-draft.tsx';createRoot(document.querySelector('#root')).render(React.createElement(Draft,{selection:'fixture-selection',version:'fixture-version'}));";}
+ }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
+ const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(x=>x.isEntry).code;
+ const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const review={recipient:'teacher@example.test',subject:'Re: Seminar',sourceSubject:'Seminar',body:'Synthetic reply.',threadId:'fixture-thread',account:'fixture-owner'};
+ for(const failure of ['dropped','unavailable'])await t.test(failure,async sub=>{
+  const context=await browser.newContext(),page=await context.newPage();sub.after(()=>context.close());page.setDefaultTimeout(4000);
+  const calls=[],revision='fixture-revision';
+  let status=0;
+  await page.route('https://fixture.example.test/**',async route=>{
+   const path=new URL(route.request().url()).pathname;
+   if(path==='/')return await route.fulfill({contentType:'text/html',body:'<div id="root"></div><script type="module" src="'+entry+'"></script>'});
+   if(path===entry)return await route.fulfill({contentType:'application/javascript',body:script});
+   assert.equal(path,'/api/student-workspace/gmail-provider-draft');
+   const request=route.request().postDataJSON();calls.push(request);
+   if(request.operation==='create'){
+    if(failure==='dropped')return await route.abort('failed');
+    return await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Fixture acknowledgement unavailable'})});
+   }
+   assert.equal(request.operation,'status');
+   const data=(++status===1)?{phase:'ready',revision,review}:status===2?{phase:'checking',canCheck:false}:{phase:'verified',revision,draftId:'seen-on-status'};
+   return await route.fulfill({contentType:'application/json',body:JSON.stringify(data)});
+  });
+  await page.goto('https://fixture.example.test/');
+  await page.getByRole('button',{name:'Check Gmail draft status'}).click();
+  const create=page.getByRole('button',{name:'Confirm and create Gmail draft'});
+  await create.click();
+  await page.getByRole('alert').waitFor();
+  assert.equal(await create.count(),0,'the browser must not offer a second create after an ambiguous acknowledgement');
+  assert.equal(await page.getByRole('button',{name:'Check original Gmail draft'}).count(),0);
+  assert.equal(await page.getByText('Waiting for Gmail to confirm this draft.').count(),1);
+  const refresh=page.getByRole('button',{name:'Refresh status'});
+  await refresh.click();await refresh.click();
+  await page.getByText('seen-on-status',{exact:true}).waitFor();
+  assert.deepEqual(calls,[
+   {operation:'status',version:'fixture-version',selection:'fixture-selection'},
+   {operation:'create',version:'fixture-version',selection:'fixture-selection',revision},
+   {operation:'status',version:'fixture-version',selection:'fixture-selection'},
+   {operation:'status',version:'fixture-version',selection:'fixture-selection'}
+  ]);
+ });
+});

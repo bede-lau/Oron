@@ -12,9 +12,9 @@ import {readYouTubeVideoChannel} from './youtube-video-channel';
 import {readYouTubePushUploads,type YouTubePushReference} from './youtube-websub';
 import {HttpError} from './auth';
 import {runtime} from './store';
-import {GOV_APPRENTICESHIPS_FEED,readGovApprenticeshipNews} from './gov-news';
+import {GOV_APPRENTICESHIPS_FEED,readGovApprenticeshipNews,type GovApprenticeshipNewsItem} from './gov-news';
 import {isYouTubeFeedId,readYouTubeUploads,youtubeChannelUrl,youtubeFeedFromUrl,type YouTubeFeedId} from './youtube-uploads';
-import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed} from './publisher-feed';
+import {PUBLISHER_FEEDS,googleNewsFeedUrl,readGoogleNewsFeed,readPublisherFeed,type PublisherFeedItem} from './publisher-feed';
 import type {PremierLeagueFixture,PremierLeagueResult} from './student-premier-league';
 import {observeStudentLemmy as observeLemmy,studentLemmyUrl,verifyStudentLemmy as verifyLemmy,type StudentLemmyBinding,type StudentLemmyPost} from './student-lemmy-watch';
 export {studentLemmyUrl};
@@ -74,6 +74,9 @@ export function studentFeedUrl(source:unknown,input:unknown):string|null {
  if(source!=='youtube-uploads')return null;
  const id=studentChannelId(input);return id?youtubeChannelUrl(id):null;
 }
+const utcMinute=(time:number)=>new Date(time).toISOString().slice(0,16).replace('T',' ');
+const publicTitle=(title:string,fallback:string)=>/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(title)?fallback:title;
+const publicationLabel=(title:string,published:number,label:string)=>label+utcMinute(published)+' UTC · '+title;
 export function studentFeedLabel(item:StudentFeedChange) {
  if(item.kind==='FootballFinal')return (item.correction?'Corrected final':'Final')+' · '+item.home+' '+item.homeGoals+'–'+item.awayGoals+' '+item.away+' · '+new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeZone:'Europe/London'}).format(item.playedAt);
  if(item.kind==='FootballFixture'){
@@ -90,19 +93,14 @@ export function studentFeedLabel(item:StudentFeedChange) {
   return title+' · Calendar start '+item.listedStart+' (London)';
  }
  if(item.kind==='Filed')return item.issuer+' Form '+item.form+' · Filed '+item.filedDate;
- if(item.kind==='Observed')return item.title+' · Observed '+new Date(item.observed).toISOString().slice(0,16).replace('T',' ')+' UTC';
- if(item.kind==='LemmyPost'){
-  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?'Community post':item.title;
-  return 'Lemmy post · '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
- }
+ if(item.kind==='Observed')return item.title+' · Observed '+utcMinute(item.observed)+' UTC';
+ if(item.kind==='LemmyPost')return publicationLabel(publicTitle(item.title,'Community post'),item.published,'Lemmy post · ');
  if(item.kind==='Published'||item.kind==='Updated')return studentNewsLabel(item);
- if(item.kind==='Posted'&&item.publisher==='govuk'){
-  const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?'GOV.UK announcement':item.title;
-  return 'Feed date '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
- }
+ if(item.kind==='Posted'&&item.publisher==='govuk')return publicationLabel(publicTitle(item.title,'GOV.UK announcement'),item.published,'Feed date ');
  // Keep creator-supplied URLs and Telegram mentions out of notification text.
- const title=/https?:\/\/|www\.|(?:^|\s)@[a-z\d_]+|\b[a-z\d-]+\.[a-z]{2,}(?:\/|\b)/i.test(item.title)?(item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':item.kind==='Posted'&&item.publisher==='google-news'?'News headline':item.kind==='Posted'?'WordPress post':'YouTube video'):item.title;
- return (item.kind==='Posted'&&item.publisher==='google-news'?'Google News'+(item.sourceName?' · '+item.sourceName:'')+' · ':'')+item.kind+' '+new Date(item.published).toISOString().slice(0,16).replace('T',' ')+' UTC · '+title;
+ const google=item.kind==='Posted'&&item.publisher==='google-news';
+ return publicationLabel(publicTitle(item.title,item.kind==='Posted'&&item.publisher==='techcrunch'?'Publisher post':google?'News headline':item.kind==='Posted'?'WordPress post':'YouTube video'),
+  item.published,(google?'Google News'+(item.sourceName?' · '+item.sourceName:'')+' · ':'')+item.kind+' ');
 }
 async function publisherRead<T>(grant:StudentGrant,read:(fetcher:typeof fetch)=>Promise<T>){
  const allowed=async()=>studentWatchEnabled(grant.actor)&&await studentGrantCurrent(grant);
@@ -137,6 +135,26 @@ export async function verifyStudentLemmy(grant:StudentGrant,url:string):Promise<
  if(studentLemmyUrl(url)!==url)throw new Error('Choose one exact Lemmy.World community page.');
  return publisherRead(grant,reader=>verifyLemmy(url,reader));
 }
+type PublicationMode='govuk'|'wordpress'|'techcrunch'|'google-news'|'push'|'youtube';
+function publicationChanges(items:readonly (GovApprenticeshipNewsItem|PublisherFeedItem)[],raw:string|null,now:number,mode:PublicationMode){
+ const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
+ const publisher=mode==='govuk'||mode==='techcrunch'||mode==='google-news'?mode:undefined;
+ const seen=new Set(previous.seen),urls=mode==='techcrunch'||mode==='google-news'?new Set(previous.urls??[]):null,changes:Publication[]=[];
+ const push=mode==='push',kind=push||mode==='youtube'?'Uploaded':'Posted';
+ for(const item of items){
+  const published=Date.parse('publishedAt' in item?item.publishedAt!:item.updatedAt);
+  if(mode==='govuk'&&published>now)continue;
+  if((raw||push)&&published<=now&&(push||published>previous.asOf)&&!seen.has(item.id)&&!urls?.has(item.url)){
+   const sourceName=mode==='google-news'&&'sourceName' in item?item.sourceName:null;
+   changes.push({kind,...(mode==='govuk'?{publisher:mode}:{}),id:item.id,url:item.url,title:item.title,published,
+    ...(mode!=='govuk'&&publisher?{publisher,...(sourceName?{sourceName}:{})}:{})});
+  }
+  seen.delete(item.id);seen.add(item.id);
+  if(urls){urls.delete(item.url);urls.add(item.url);}
+ }
+ changes.sort((a,b)=>b.published-a.published);
+ return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200),...(urls?{urls:[...urls].slice(-200)}:{})}),changes};
+}
 export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSource,url:string,raw:string|null,now:number,terms?:PriceTerms,secBinding?:string,phrase?:string,blog?:StudentWordPressBinding,lemmy?:StudentLemmyBinding,youtubeApiOnly=false,youtubeMode?:'push'|'data-api',youtubeNotBefore?:number,youtubePushReference?:YouTubePushReference):Promise<{baseline:string;changes:StudentFeedChange[];latest?:StudentFeedChange[];listings?:ConcertListing[];suppressPending?:boolean}>{
  const scope=grant.scope;
  if(source==='sec-filings')return observeSecWatch(grant,url,raw,secBinding);
@@ -146,17 +164,7 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
  if(source==='govuk-apprenticeships'){
   if(url!==GOV_APPRENTICESHIPS_FEED)throw new Error('Invalid public publisher address.');
   const snapshot=await publisherRead(grant,reader=>readGovApprenticeshipNews(reader));
-  const previous:{asOf:number;seen:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
-  const seen=new Set(previous.seen),changes:Publication[]=[];
-  for(const item of snapshot.items){
-   const published=Date.parse(item.updatedAt);
-   if(published>now)continue;
-   if(raw&&published>previous.asOf&&!seen.has(item.id))
-    changes.push({kind:'Posted',publisher:'govuk',id:item.id,url:item.url,title:item.title,published});
-   seen.delete(item.id);seen.add(item.id);
-  }
-  changes.sort((a,b)=>b.published-a.published);
-  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200)}),changes};
+  return publicationChanges(snapshot.items,raw,now,'govuk');
  }
  const wordpress=source==='wordpress-posts',techcrunch=source==='techcrunch-news',googleNews=source==='google-news',lemmySource=source==='lemmy-community',channel=studentChannelId(url),blogId=wordpress?wordPressFeedFromUrl(url):null;
  const googleQuery=googleNews?new URL(url).searchParams.get('q')??'':null;
@@ -177,16 +185,6 @@ export async function observeStudentFeed(grant:StudentGrant,source:StudentFeedSo
    ?await readGoogleNewsFeed(googleQuery!,boundedRead)
    :resolvedYoutubeMode==='push'?await readYouTubePushUploads(channel!,now,youtubeNotBefore??0,youtubePushReference!,boundedRead)
    :await readYouTubeUploads(channel!,youtubeKey!,boundedRead);
-  const previous:{asOf:number;seen:string[];urls?:string[]}=raw?JSON.parse(raw):{asOf:now,seen:[]};
-  const seen=new Set(previous.seen),urls=new Set(techcrunch||googleNews?previous.urls??[]:[]),changes:Publication[]=[];
-  for(const item of snapshot.items){
-   const published=Date.parse(item.publishedAt!);
-   if((raw||resolvedYoutubeMode==='push') && !seen.has(item.id) && (!(techcrunch||googleNews)||!urls.has(item.url)) && (resolvedYoutubeMode==='push'||published>previous.asOf) && published<=now)
-    changes.push({kind:wordpress||techcrunch||googleNews?'Posted':'Uploaded',id:item.id,url:item.url,title:item.title,published,...(techcrunch?{publisher:'techcrunch' as const}:googleNews?{publisher:'google-news' as const,...(item.sourceName?{sourceName:item.sourceName}:{})}:{})});
-   seen.delete(item.id);seen.add(item.id);
-   if(techcrunch||googleNews){urls.delete(item.url);urls.add(item.url);}
-  }
-  changes.sort((a,b)=>b.published-a.published);
-  return {baseline:JSON.stringify({asOf:Math.max(now,previous.asOf),seen:[...seen].slice(-200),...(techcrunch||googleNews?{urls:[...urls].slice(-200)}:{})}),changes};
+  return publicationChanges(snapshot.items,raw,now,wordpress?'wordpress':techcrunch?'techcrunch':googleNews?'google-news':resolvedYoutubeMode==='push'?'push':'youtube');
  });
 }

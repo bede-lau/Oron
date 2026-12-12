@@ -12,6 +12,7 @@ import {indexSourceDocuments} from './source-documents';
 import {isRevokedSourceCoolingDown,sourceConnectionGeneration,sourceConnectionSqlGuard} from './source-sync';
 import {sha256Hex} from './workflow-contracts';
 import {GMAIL_PROOF_CONTENT_CHARS,gmailDocumentDigest} from './source-revision-proof';
+import {pendingWorkspaceForgetKind,pendingWorkspaceForgetPrefix} from './workspace-privacy';
 export {normalizeSourceSelection} from './source-selection';
 export async function referenceTombstoneKey(owner:string,reference:string){return 'forgotten-source-reference:'+owner+':'+await sha256Hex(reference);}
 function hasForgetIntent(source:Data){return source.forgetRequested===true||source.forgetRequested===1;}
@@ -229,18 +230,38 @@ export async function invalidateSource(owner:string,id:string,reason='Source acc
  const clean:Data={...source,status:'revoking',accessStatus:'revoked',content:'',links:[],documents:[],captureKey:null,revision:Number(source.revision||0)+1,error:reason,syncError:reason,syncAttemptAt:Date.now(),revokedConnectionId:generation};delete clean.refreshContentHash;delete clean.id;delete clean.createdAt;delete clean.updatedAt;
  clean.revokedConnectionId=generation;
  const connectionGuard=guardGeneration?sourceConnectionSqlGuard(owner,String(source.provider||''),generation):null,revision=expectedRevision??Number(source.revision||0),updatedAt=Date.now();
- const saved=await db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?${connectionGuard?.sql??''}`).bind(JSON.stringify(clean),updatedAt,owner,id,revision,...(connectionGuard?.bindings??[])).run();
+ const database=db(),fence=sourceRevocationFence({...clean,id});
+ const [saved]=await database.batch([
+  database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=?${connectionGuard?.sql??''}`)
+   .bind(JSON.stringify(clean),updatedAt,owner,id,revision,...(connectionGuard?.bindings??[])),
+  pendingSourceRevocation(database,owner,fence,updatedAt),
+ ]);
  if(!saved.meta.changes)return false;
  return finishSourceRevocation(owner,{...clean,id});
 }
 async function finishSourceRevocation(owner:string,source:Data,captureThroughRevision=Number(source.revision||0)){
- const fence={sourceId:String(source.id),revision:Number(source.revision||0),generation:typeof source.revokedConnectionId==='string'?source.revokedConnectionId:null,status:'revoking' as const};
- await purgeSourceDependents(owner,[fence.sourceId],fence);
+ const database=db(),fence=sourceRevocationFence(source),operation=sourceRevocationOperation(owner,fence);
+ // Backfill the gate if this source was already revoking before deployment.
+ await pendingSourceRevocation(database,owner,fence,Date.now()).run();
+ await purgeSourceDependents(owner,fence,operation);
  await deleteCaptures(owner,fence.sourceId,captureThroughRevision);
- await conversationStore(db()).forgetSources(owner,[fence.sourceId],fence);
- const finalized=await db().prepare("UPDATE records SET data=json_set(data,'$.status','revoked'),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoking' AND COALESCE(json_extract(data,'$.revokedConnectionId'),NULL) IS ?").bind(Date.now(),owner,fence.sourceId,fence.revision,fence.generation).run();
+ await conversationStore(database).forgetSources(owner,[fence.sourceId],fence);
+ const [finalized]=await database.batch([
+  database.prepare("UPDATE records SET data=json_set(data,'$.status','revoked'),updated_at=? WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoking' AND COALESCE(json_extract(data,'$.revokedConnectionId'),NULL) IS ?").bind(Date.now(),owner,fence.sourceId,fence.revision,fence.generation),
+  clearSourceRevocation(database,owner,fence),
+ ]);
  if(finalized.meta.changes){try{const {recordEvent}=await import('./events');await recordEvent(owner,{type:'source.revision.changed',key:`${fence.sourceId}:${fence.revision}`,note:'revoked'});}catch(error){if(isOverloadError(error))throw error;/* ordinary telemetry failure never blocks revocation */}return hasForgetIntent(source)?removeForgottenSource(owner,source):true;}
  const current=await get(owner,'source',fence.sourceId);if(current&&hasForgetIntent(current)&&current.status==='revoked')return removeForgottenSource(owner,current);return !!current&&current.status==='revoked'&&Number(current.revision)===fence.revision;
+}
+/** Resume the already authorized revision without consulting the provider or revoking a newer revision. */
+export async function resumeSourceRevocation(owner:string,sourceId:string,revision:number,generation:string|null){
+ const source=await get(owner,'source',sourceId);
+ if(source?.status==='revoking'&&Number(source.revision)===revision&&sourceRevocationFence(source).generation===generation){
+  await finishSourceRevocation(owner,source);
+  return;
+ }
+ const database=db();
+ await clearSourceRevocation(database,owner,{sourceId,revision,generation,status:'revoking'}).run();
 }
 async function removeForgottenSource(owner:string,source:Data){
  const removed=await db().prepare("DELETE FROM records WHERE owner=? AND kind='source' AND id=? AND COALESCE(json_extract(data,'$.revision'),0)=? AND COALESCE(json_extract(data,'$.status'),'')='revoked' AND COALESCE(json_extract(data,'$.forgetRequested'),0)=1").bind(owner,String(source.id),Number(source.revision||0)).run();
@@ -273,22 +294,65 @@ export async function invalidateProviderSources(owner:string,providers:string[],
  return invalidated;
 }
 type RevokedSourceFence={sourceId:string;revision:number;generation:string|null;status:'revoking'};
+const revokedTargetKind='source-revocation-target';
+function sourceRevocationFence(source:Data):RevokedSourceFence{
+ return {sourceId:String(source.id),revision:Number(source.revision||0),generation:typeof source.revokedConnectionId==='string'?source.revokedConnectionId:null,status:'revoking'};
+}
+function sourceRevocationOperation(owner:string,fence:RevokedSourceFence){return JSON.stringify([owner,fence.sourceId,fence.revision,fence.generation]);}
 function revokedSourceFenceSql(){return "EXISTS (SELECT 1 FROM records revoked_source WHERE revoked_source.owner=? AND revoked_source.kind='source' AND revoked_source.id=? AND COALESCE(json_extract(revoked_source.data,'$.revision'),0)=? AND COALESCE(json_extract(revoked_source.data,'$.status'),'')=? AND COALESCE(json_extract(revoked_source.data,'$.revokedConnectionId'),NULL) IS ?)";}
 function revokedSourceFenceBindings(owner:string,fence:RevokedSourceFence){return [owner,fence.sourceId,fence.revision,fence.status,fence.generation] as const;}
-async function purgeSourceDependents(owner:string,ids:string[],fence:RevokedSourceFence){
- const rows=(await db().prepare(`SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation') AND ${revokedSourceFenceSql()}`).bind(owner,...revokedSourceFenceBindings(owner,fence)).all<{id:string;kind:string;data:string}>()).results??[];
- const deleted=new Set<string>();let changed=true;
+function pendingSourceRevocation(database:D1Database,owner:string,fence:RevokedSourceFence,now:number){
+ const id=pendingWorkspaceForgetPrefix+'source:'+sourceRevocationOperation(owner,fence);
+ const target=JSON.stringify({targetKind:'source',targetId:fence.sourceId,revision:fence.revision,generation:fence.generation});
+ return database.prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at)
+  SELECT ?,?,'${pendingWorkspaceForgetKind}',?,?,? WHERE ${revokedSourceFenceSql()}`)
+  .bind(id,owner,target,now,now,...revokedSourceFenceBindings(owner,fence));
+}
+function clearSourceRevocation(database:D1Database,owner:string,fence:RevokedSourceFence){
+ const operation=sourceRevocationOperation(owner,fence),pendingId=pendingWorkspaceForgetPrefix+'source:'+operation;
+ return database.prepare(`DELETE FROM records WHERE owner=? AND ((kind='${pendingWorkspaceForgetKind}' AND id=?)
+  OR (kind='${revokedTargetKind}' AND data->>'$.operation'=?)) AND NOT ${revokedSourceFenceSql()}`)
+  .bind(owner,pendingId,operation,...revokedSourceFenceBindings(owner,fence));
+}
+async function purgeSourceDependents(owner:string,fence:RevokedSourceFence,operation:string){
+ const database=db(),bindings=revokedSourceFenceBindings(owner,fence);
+ // Read current edges and already persisted targets in one snapshot. Once a
+ // derivative is gone, the target remains available to seed the next attempt.
+ const snapshot=(await database.prepare(`SELECT id,kind,data FROM records WHERE owner=? AND kind NOT IN ('source','message','conversation')
+  AND (kind<>'${revokedTargetKind}' OR data->>'$.operation'=?) AND ${revokedSourceFenceSql()}`)
+  .bind(owner,operation,...bindings).all<{id:string;kind:string;data:string}>()).results??[];
+ const rows=snapshot.filter(row=>row.kind!==revokedTargetKind);
+ const targets=new Map<string,string>();
+ for(const row of snapshot){
+  if(row.kind!==revokedTargetKind)continue;
+  const {targetId,targetKind}=JSON.parse(row.data);
+  if(typeof targetId==='string'&&typeof targetKind==='string')targets.set(targetId,targetKind);
+ }
+ const discovered:Array<{id:string;kind:string}>=[];
+ let changed=true;
  while(changed){changed=false;for(const row of rows){
-  if(deleted.has(row.id))continue;const data=JSON.parse(row.data);
+  if(targets.has(row.id))continue;const data=JSON.parse(row.data);
   const refs=[...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.pageId,data.proposalId,data.skillId,data.taskCaptureId,data.draftId].filter(Boolean);
   // Workflow runs keep their provenance nested in lineage; their dependent step output is purged too.
-  const nested=Array.isArray(data.lineage?.sourceRevisions)?data.lineage.sourceRevisions.map((ref:Data)=>ref?.id).filter((id:unknown):id is string=>typeof id==='string'):[];
-  if(provenanceIds(data).some(id=>ids.includes(id))||nested.some((id:string)=>ids.includes(id))||refs.some(id=>deleted.has(id))){deleted.add(row.id);changed=true;}
+  const nested=Array.isArray(data.lineage?.sourceRevisions)?data.lineage.sourceRevisions.map((ref:Data)=>ref?.id).filter((id:unknown)=>typeof id==='string'):[];
+  if(provenanceIds(data).includes(fence.sourceId)||nested.includes(fence.sourceId)||refs.some(id=>targets.has(id))){
+   targets.set(row.id,row.kind);discovered.push({id:row.id,kind:row.kind});changed=true;
+  }
  }}
- const dependentWikiIds=rows.filter(row=>row.kind==='wiki-page'&&deleted.has(row.id)).map(row=>row.id);
- const dependentMemoryIds=rows.filter(row=>row.kind==='memory'&&deleted.has(row.id)).map(row=>row.id);
- const chats=conversationStore(db());
- for(const row of rows)if(deleted.has(row.id))await db().prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND ${revokedSourceFenceSql()}`).bind(owner,row.kind,row.id,...revokedSourceFenceBindings(owner,fence)).run();
+ // Persist every discovered ID before deleting any row. Chunking bounds each
+ // JSON binding; concurrent attempts only add IDs to the same operation.
+ const now=Date.now(),chunkSize=128;
+ for(let offset=0;offset<discovered.length;offset+=chunkSize){
+  await database.prepare(`INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at)
+   SELECT ?||(target.value->>'$.id'),?,'${revokedTargetKind}',
+    json_object('operation',?,'targetId',target.value->>'$.id','targetKind',target.value->>'$.kind'),?,?
+   FROM json_each(?) target WHERE ${revokedSourceFenceSql()}`)
+   .bind(revokedTargetKind+':'+operation+':',owner,operation,now,now,JSON.stringify(discovered.slice(offset,offset+chunkSize)),...bindings).run();
+ }
+ const dependentWikiIds=[...targets].filter(([,kind])=>kind==='wiki-page').map(([id])=>id);
+ const dependentMemoryIds=[...targets].filter(([,kind])=>kind==='memory').map(([id])=>id);
+ const chats=conversationStore(database);
+ for(const row of rows)if(targets.get(row.id)===row.kind)await database.prepare(`DELETE FROM records WHERE owner=? AND kind=? AND id=? AND ${revokedSourceFenceSql()}`).bind(owner,row.kind,row.id,...bindings).run();
  if(dependentWikiIds.length)await chats.forgetWiki(owner,dependentWikiIds,undefined,fence);
  if(dependentMemoryIds.length)await chats.forgetMemories(owner,dependentMemoryIds,undefined,fence);
 }

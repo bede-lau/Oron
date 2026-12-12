@@ -38,6 +38,8 @@ type Statement = {
 function fixture(t: { after: (fn: () => void) => void }) {
   const sqlite = new DatabaseSync(":memory:");
   const queries: string[] = [];
+  const reads: { sql: string; values: SQLInputValue[] }[] = [];
+  let beforeRead: ((sql: string, values: SQLInputValue[]) => void) | undefined;
   t.after(() => sqlite.close());
   sqlite.exec(
     "CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER)",
@@ -47,7 +49,11 @@ function fixture(t: { after: (fn: () => void) => void }) {
     return {
       bind: (...bound) => prepare(sql, bound),
       first: async () => sqlite.prepare(sql).get(...values) as Data | null,
-      all: async () => ({ results: sqlite.prepare(sql).all(...values) as Data[] }),
+      all: async () => {
+        reads.push({ sql, values });
+        beforeRead?.(sql, values);
+        return { results: sqlite.prepare(sql).all(...values) as Data[] };
+      },
     };
   };
   testEnv.DB = { prepare };
@@ -55,7 +61,12 @@ function fixture(t: { after: (fn: () => void) => void }) {
     sqlite
       .prepare("INSERT INTO records VALUES(?,?,?,?,?,?)")
       .run(id, owner, "source", JSON.stringify(data), 1, updatedAt);
-  return { insert, queries, sqlite };
+  return {
+    insert, queries, reads, sqlite,
+    onRead(callback?: (sql: string, values: SQLInputValue[]) => void) {
+      beforeRead = callback;
+    },
+  };
 }
 
 test("chat source loading projects all source metadata without reading bodies", async (t) => {
@@ -141,6 +152,65 @@ test("fallback batches hydration without dropping older or explicitly selected s
   const selected = await hydrateLegacySourceFallback("owner", selectedScoped, [], { selectedSourceIds: selectedIds });
   assert.deepEqual(selected.map((source) => source.id), selectedIds);
   assert.equal(selected.at(-1)?.content, "INDEXED_5", "explicitly selected fallback sources are not capped at four");
+});
+
+test("legacy body batches preserve owner, generation, exact scope and input order across the boundary", async (t) => {
+  const { insert, reads, sqlite } = fixture(t);
+  for (let index = 0; index < 129; index++) {
+    insert(`note-${index}`, { status: "ready", revision: 1, content: `Exact body ${index}` }, "owner", index);
+  }
+  for (const id of ["changed-revision", "revoked", "expired"]) {
+    insert(id, { status: "ready", revision: 1, content: "Must not appear in an answer" });
+  }
+  insert("changed-nonce", { status: "ready", revision: 1, docSyncToken: "old", content: "Old indexed evidence" });
+  insert("foreign", { status: "ready", revision: 1, content: "Foreign evidence" }, "foreign-owner");
+  sqlite.prepare("INSERT INTO records VALUES (?,?,?, ?,?,?)")
+    .run("wrong-kind", "owner", "artifact", JSON.stringify({ status: "ready", revision: 1 }), 1, 1);
+
+  const scoped = await loadChatSources("owner");
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',2) WHERE id='changed-revision'").run();
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='revoked'").run();
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE id='expired'").run();
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.docSyncToken','new') WHERE id='changed-nonce'").run();
+
+  const notes = scoped.filter((record) => record.id.startsWith("note-")).reverse();
+  const ordered = [
+    notes[1], notes[0], notes[1], ...notes.slice(2),
+    ...scoped.filter((record) => !record.id.startsWith("note-")),
+    { ...notes[0], id: "foreign" },
+    { ...notes[0], id: "wrong-kind" },
+  ];
+  const hydrated = await hydrateLegacySourceFallback("owner", ordered, [], {
+    selectedSourceIds: ordered.map((entry) => entry.id),
+  });
+  assert.deepEqual(hydrated.map((entry) => entry.id), [notes[1], notes[0], notes[1], ...notes.slice(2)].map((entry) => entry.id));
+  assert.deepEqual(hydrated.slice(0, 3).map((entry) => entry.content), ["Exact body 1", "Exact body 0", "Exact body 1"]);
+  assert.notEqual(hydrated[0], hydrated[2], "duplicate requests keep the original independent object identity");
+
+  const statements = reads.filter(({ sql }) => sql.includes("requested_legacy_sources"));
+  assert.deepEqual(statements.map(({ values }) => JSON.parse(String(values[0])).length), [63, 64, 8]);
+  const [{ sql, values }] = statements;
+  const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...values).map((row) => String(row.detail)).join("\n");
+  assert.match(plan, /SEARCH s .*sqlite_autoindex_records_1 \(id=\?\)/);
+});
+
+test("oversized source-body results split without dropping rows and unrelated database errors propagate", async (t) => {
+  const { insert, reads, onRead } = fixture(t);
+  for (let index = 0; index < 8; index++) insert(`source-${index}`, { status: "ready", content: `Body ${index}` }, "owner", index);
+  const scoped = await loadChatSources("owner");
+  onRead((sql, values) => {
+    if (sql.includes("requested_legacy_sources") && JSON.parse(String(values[0])).length > 3) {
+      throw new Error("D1_ERROR: D1 query result exceeded the maximum response size limit of 50 MB");
+    }
+  });
+  const hydrated = await hydrateLegacySourceFallback("owner", scoped, []);
+  assert.deepEqual(hydrated.map((entry) => entry.id), scoped.map((entry) => entry.id));
+  assert.deepEqual(reads.filter(({ sql }) => sql.includes("requested_legacy_sources"))
+    .map(({ values }) => JSON.parse(String(values[0])).length), [8, 4, 2, 2, 4, 2, 2]);
+
+  const failure = new Error("fixture unrelated database failure");
+  onRead(() => { throw failure; });
+  await assert.rejects(hydrateLegacySourceFallback("owner", scoped, []), (error) => error === failure);
 });
 
 test("retrieval gate skips only standalone acknowledgements and trivial exact replies", () => {

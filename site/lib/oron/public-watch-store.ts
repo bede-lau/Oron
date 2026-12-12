@@ -288,15 +288,11 @@ export async function refreshPublicWatchSource(owner: string, source: RecordItem
     watchStartedAt,identity:source.provider==='bluesky-account'&&typeof source.did==='string'?source.did:undefined,
     wordPressSiteId:source.wordPressSiteId,youtubeApiOnly:source.youtubeApiOnly===true,youtubeMode:source.youtubeMode,push,
   });
-  if(source.provider==='mastodon-account'){
+  if(source.provider==='mastodon-account'||source.provider==='bluesky-account'){
+    const mastodon=source.provider==='mastodon-account',service=mastodon?'Mastodon':'Bluesky';
     let previous:unknown,current:unknown;
-    try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,'Mastodon returned an invalid snapshot. The previous baseline was kept.');}
-    if(Array.isArray(previous)&&previous.length>0&&Array.isArray(current)&&current.length===0)throw new HttpError(503,'Mastodon returned an empty status window. The previous baseline was kept.');
-  }
-  if(source.provider==='bluesky-account'){
-    let previous:unknown,current:unknown;
-    try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,'Bluesky returned an invalid snapshot. The previous baseline was kept.');}
-    if(Array.isArray(previous)&&previous.length>0&&Array.isArray(current)&&current.length===0)throw new HttpError(503,'Bluesky returned an empty post window. The previous baseline was kept.');
+    try{previous=JSON.parse(String(source.content||'')).items;current=JSON.parse(snapshot.content).items;}catch{throw new HttpError(503,service+' returned an invalid snapshot. The previous baseline was kept.');}
+    if(Array.isArray(previous)&&previous.length>0&&Array.isArray(current)&&current.length===0)throw new HttpError(503,service+' returned an empty '+(mastodon?'status':'post')+' window. The previous baseline was kept.');
   }
   const keepContent = !(source.provider === 'publisher-feed' && isYouTubeFeedId(source.feedId));
   const next = { ...prior, ...('youtubeMode' in snapshot?{youtubeMode:snapshot.youtubeMode}:{}), title:snapshot.title, content:keepContent ? snapshot.content : '', syncedAt:snapshot.checkedAt, coverage:snapshot.coverage, receipts:snapshot.receipts || [], partialReason:snapshot.partialReason || null, status:'ready', revision:Number(source.revision || 0)+1 };

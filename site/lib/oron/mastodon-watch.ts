@@ -1,15 +1,10 @@
-import { readBounded, robotsAllow, robotsDelayMs } from './public-page-watch';
+import {SocialWatchError, socialWatchPost, socialWatchTransport, type SocialWatchItem} from './social-watch-transport';
 
 const ORIGIN = 'https://mastodon.social';
 const HANDLE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,29}$/u;
 const ACCOUNT_ID = /^\d{1,40}$/u;
 const STATUS_ID = /^\d{1,40}$/u;
-const ROBOTS_LIMIT = 64_000;
-const RESPONSE_LIMIT = 750_000;
-const REQUEST_TIMEOUT_MS = 10_000;
-const TOTAL_TIMEOUT_MS = 30_000;
-
-export type MastodonWatchItem = { id: string; createdAt: string | null; url: string; summary: string; contentHash: string };
+export type MastodonWatchItem = SocialWatchItem;
 export type MastodonWatchSnapshot = {
   platform: 'mastodon.social';
   account: { handle: string; url: string };
@@ -18,17 +13,7 @@ export type MastodonWatchSnapshot = {
   coverage: string;
 };
 
-export class MastodonWatchError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
-}
-
-function boundedSignal(deadline: number): AbortSignal {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new MastodonWatchError(503, 'timeout', 'The Mastodon check exceeded its time limit. The previous baseline was kept.');
-  return AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining));
-}
+export class MastodonWatchError extends SocialWatchError {}
 
 function mastodonText(html: string): string {
   return html
@@ -44,13 +29,7 @@ function mastodonText(html: string): string {
     .replace(/[\u0000-\u001f\u007f]/gu, ' ').replace(/\s+/gu, ' ').trim();
 }
 
-function sha256(value: string): Promise<string> {
-  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)).then(bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join(''));
-}
-
-function publicJsonPath(path: string): boolean {
-  const url = new URL(path, ORIGIN);
-  if (url.origin !== ORIGIN || url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+function publicJsonPath(url: URL): boolean {
   if (url.pathname === '/robots.txt' && !url.search) return true;
   if (url.pathname === '/api/v2/search' && url.searchParams.get('type') === 'accounts' && url.searchParams.get('limit') === '5' && url.searchParams.size === 3 && !!url.searchParams.get('q')) return true;
   if (/^\/api\/v1\/accounts\/\d{1,40}$/u.test(url.pathname) && !url.search) return true;
@@ -89,8 +68,6 @@ function normalizeStatuses(raw: unknown, username: string): Promise<MastodonWatc
     const status = value as Record<string, unknown>;
     if (status.visibility !== 'public' || status.reblog) return null;
     if (typeof status.id !== 'string' || !STATUS_ID.test(status.id) || typeof status.content !== 'string') throw new MastodonWatchError(503, 'invalid_response', 'Mastodon returned an incomplete public status. The previous baseline was kept.');
-    const created = typeof status.created_at === 'string' ? Date.parse(status.created_at) : NaN;
-    const createdAt = Number.isFinite(created) ? new Date(created).toISOString() : null;
     let url = `${ORIGIN}/@${username}/${status.id}`;
     if (typeof status.url === 'string') {
       try {
@@ -98,8 +75,7 @@ function normalizeStatuses(raw: unknown, username: string): Promise<MastodonWatc
         if (candidate.origin === ORIGIN && candidate.pathname.toLowerCase().startsWith(`/@${username.toLowerCase()}/`)) url = candidate.href;
       } catch { /* Construct a safe permalink from the trusted account and status ID. */ }
     }
-    const fullText = mastodonText(status.content);
-    return { id: status.id, createdAt, url, summary: Array.from(fullText).slice(0, 400).join(''), contentHash: await sha256(fullText) };
+    return socialWatchPost(status.id, status.created_at, url, mastodonText(status.content));
   })).then(items => items.filter((item): item is MastodonWatchItem => item !== null));
 }
 
@@ -107,35 +83,17 @@ function normalizeStatuses(raw: unknown, username: string): Promise<MastodonWatc
 export async function readMastodonAccount(username: string, fetcher: typeof fetch = fetch, now = Date.now): Promise<MastodonWatchSnapshot> {
   if (typeof username !== 'string' || !HANDLE.test(username)) throw new MastodonWatchError(400, 'invalid_handle', 'Use one mastodon.social account username.');
   const handle = username.toLowerCase();
-  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
-  const request = async (path: string): Promise<Response> => {
-    if (!publicJsonPath(path)) throw new MastodonWatchError(400, 'request_refused', 'The Mastodon request is outside the approved API scope.');
-    const page = new URL(path, ORIGIN);
-    const robots = await fetcher(`${ORIGIN}/robots.txt`, { method: 'GET', redirect: 'manual', headers: { 'User-Agent': 'OronWatch', Accept: 'text/plain' }, signal: boundedSignal(deadline) });
-    if (robots.status !== 404 && robots.status !== 410) {
-      if (!robots.ok || !(robots.headers.get('content-type') || '').toLowerCase().startsWith('text/')) throw new MastodonWatchError(503, 'robots_unavailable', 'The instance monitoring policy could not be checked. The previous baseline was kept.');
-      const rules = await readBounded(robots, ROBOTS_LIMIT);
-      if (!robotsAllow(rules, page.pathname)) throw new MastodonWatchError(403, 'robots_denied', 'The instance robots policy does not allow this request. The previous baseline was kept.');
-      const delayMs = robotsDelayMs(rules);
-      if (delayMs > 10_000) throw new MastodonWatchError(503, 'crawl_delay', 'The instance requires a longer delay than this monitor supports. The previous baseline was kept.');
-      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-    const response = await fetcher(page.href, { method: 'GET', redirect: 'manual', headers: { 'User-Agent': 'OronWatch', Accept: 'application/json' }, signal: boundedSignal(deadline) });
-    if (response.status >= 300 && response.status < 400) throw new MastodonWatchError(503, 'redirect_refused', 'The Mastodon API redirected. The previous baseline was kept.');
-    if (response.status === 429) throw new MastodonWatchError(429, 'rate_limited', 'The Mastodon instance asked Oron to slow down. The previous baseline was kept.');
-    if (!response.ok) throw new MastodonWatchError(503, 'provider_unavailable', `The Mastodon API returned HTTP ${response.status}. The previous baseline was kept.`);
-    if ((response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase() !== 'application/json') throw new MastodonWatchError(503, 'invalid_response', 'Mastodon returned an unexpected response. The previous baseline was kept.');
-    let text: string;
-    try { text = await readBounded(response, RESPONSE_LIMIT); }
-    catch { throw new MastodonWatchError(503, 'response_too_large', 'The Mastodon response exceeded the size limit. The previous baseline was kept.'); }
-    try { return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } }); }
+  const request = socialWatchTransport({
+    origin: ORIGIN, name: 'Mastodon', permits: publicJsonPath, ErrorType: MastodonWatchError, scope: 'API',
+    robots: 'The instance', rateLimit: 'The Mastodon instance asked Oron to slow down.',
+    unexpected: 'Mastodon returned an unexpected response.', invalidJson: 'Mastodon returned invalid JSON.',
+  },fetcher);
+  const json = (path: string) => request(path,text => {
+    let response: Response;
+    try { response=new Response(text,{status:200,headers:{'content-type':'application/json'}}); }
     catch { throw new MastodonWatchError(503, 'invalid_response', 'Mastodon returned an invalid response. The previous baseline was kept.'); }
-  };
-  const json = async (path: string): Promise<unknown> => {
-    const response = await request(path);
-    try { return await response.json(); }
-    catch { throw new MastodonWatchError(503, 'invalid_response', 'Mastodon returned invalid JSON. The previous baseline was kept.'); }
-  };
+    return response.json();
+  });
 
   const search = new URL('/api/v2/search', ORIGIN);
   search.searchParams.set('q', handle);

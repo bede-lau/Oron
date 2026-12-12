@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import { actionReviewUrl } from './action-review-link';
 import {directCompletionKinds} from './commitment-action-contract';
 import {db,get,keyGet,keySet,settings,seal,unseal,runtime,type Data} from './store';
@@ -141,9 +142,7 @@ async function downloadTelegramFile(token:string,path:string,limit:number){
  if(!/^[A-Za-z0-9_/.-]+$/.test(path)||path.includes('..'))throw new HttpError(400,'Invalid Telegram image path.');
  let response:Response;try{response=await fetch(`https://api.telegram.org/file/bot${token}/${path}`,{redirect:'manual',signal:AbortSignal.timeout(15000)});}catch{throw new HttpError(502,'The Telegram image could not be downloaded.');}
  if(!response.ok||!response.body||Number(response.headers.get('content-length'))>limit)throw new HttpError(502,'The Telegram image could not be read.');
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let length=0;
- try{for(;;){const {value,done}=await reader.read();if(done)break;length+=value.byteLength;if(length>limit)throw new HttpError(413,'Use an image under 4 MB.');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}
- const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}return bytes;
+ return readBoundedBodyBytes(response.body,limit,()=>new HttpError(413,'Use an image under 4 MB.'),'cancel-on-error');
 }
 async function deleteWebhookForToken(token:string,beforeDelete?:()=>Promise<void>){
  const info=await call(token,'getWebhookInfo') as Data;

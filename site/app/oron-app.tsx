@@ -213,13 +213,16 @@ function useAccent(): [AccentSet, (next: AccentSet) => void] {
   return [accent, apply];
 }
 
-type InitialWorkspace = { initialState?: State; initialError?: string };
+type InitialWorkspace = { initialState?: State; initialError?: string; initialRenderTime?: number };
+
+const subscribeToRenderTime = () => () => {};
+const browserRenderTime = () => undefined;
 
 export default function OronApp(props: InitialWorkspace) {
   return <OronRuntimeProvider><ConfirmProvider><OronWorkspace {...props} /></ConfirmProvider></OronRuntimeProvider>;
 }
 
-function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
+function OronWorkspace({ initialState, initialError, initialRenderTime }: InitialWorkspace) {
   const [page, setPage] = useState<Page>("chat");
   const [visited, setVisited] = useState<Page[]>(["chat"]);
   const [state, setState] = useState<State | null>(initialState || null);
@@ -492,6 +495,7 @@ function OronWorkspace({ initialState, initialError }: InitialWorkspace) {
             attachmentMenuOpen={chatAttachmentMenuOpen}
             setAttachmentMenuOpen={setChatAttachmentMenuOpen}
             state={state}
+            initialRenderTime={initialRenderTime}
             onState={updateState}
             onError={setError}
             onNotice={setNotice}
@@ -565,6 +569,7 @@ function Chat({
   attachmentMenuOpen,
   setAttachmentMenuOpen,
   state,
+  initialRenderTime,
   onState,
   onError,
   onNotice,
@@ -582,6 +587,7 @@ function Chat({
   attachmentMenuOpen: boolean;
   setAttachmentMenuOpen: (open: boolean) => void;
   state: State;
+  initialRenderTime?: number;
   onState: StateUpdater;
   onError: (e: string) => void;
   onNotice: (s: string) => void;
@@ -590,6 +596,8 @@ function Chat({
 }) {
   const confirm = useConfirm();
   const agentRuntime = useOronRuntime();
+  // Use the server's clock until hydration finishes, then format with the browser clock.
+  const displayReferenceTime = useSyncExternalStore(subscribeToRenderTime, browserRenderTime, () => initialRenderTime);
   const [usingAgentRuntime, setUsingAgentRuntime] = useState(false);
   const [message, setMessage] = useState("");
   const [web, setWeb] = useState(false);
@@ -1566,7 +1574,7 @@ function Chat({
     return latest;
   }, [localMessages]);
   const renderedMessages = useMemo(() => localMessages.map((item, index) => {
-    const stamp = formatStamp(item.createdAt);
+    const stamp = formatStamp(item.createdAt, displayReferenceTime);
     const reply = readReply(item.content);
     const sameRoleBefore = localMessages[index - 1]?.role === item.role;
     const sameRoleAfter = localMessages[index + 1]?.role === item.role;
@@ -1607,7 +1615,7 @@ function Chat({
         </MessageContent>
       </ChatMessage>
     );
-  }), [actionReviewMessages, applySuggestion, copyAnswer, correctAnswerMemory, effectiveSelectedAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, sending, state.user.name]);
+  }), [actionReviewMessages, applySuggestion, copyAnswer, correctAnswerMemory, displayReferenceTime, effectiveSelectedAnswer, lastAssistantId, localMessages, prepareAnswerFollowUp, sending, state.user.name]);
 
   const empty = localMessages.length === 0;
   const chatTitle = currentConversation?.title && currentConversation.title !== "New chat" ? currentConversation.title : "Oron";

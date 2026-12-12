@@ -1180,3 +1180,15 @@ test('Telegram apprenticeship news watch requires the exact GOV.UK source and ex
  const confirmation=await studentWatchChat(workspace.grant,binding,4,'confirm watch '+code);assert.match(confirmation??'',/^Watching GOV\.UK apprenticeship news every 6 hours/);
  const [saved]=await f.list(a);assert.equal(saved.source,'govuk-apprenticeships');assert.equal(saved.hours,6);assert.equal(saved.telegram,true);
 });
+
+// Historical fix 84cae8ab
+for(const baseline of [null,'stored-success'])for(const recorded of [null,4])test('Legacy unavailable watch projects only its saved evidence: '+(baseline??'missing')+' / '+recorded,async t=>{
+ const f=await setup(t);f.allow([a]);const watch=(await f.save(a,(await f.review(a)).data.token)).data;
+ const priorOutcome='Source unavailable; previous baseline retained',checkedAt=Date.now()-13_000;
+ f.sqlite.prepare("UPDATE records SET data=json_set(json_remove(data,'$.verifiedAt','$.failureAt','$.failureReason'),'$.baseline',?,'$.checkedAt',?,'$.consecutiveFailures',?,'$.outcome',?) WHERE id=?").run(baseline,checkedAt,recorded,priorOutcome,watch.id);
+ const [view]=await f.list(a);
+ assert.deepEqual({outcome:view.outcome,failureAt:view.failureAt,verifiedAt:view.verifiedAt,consecutiveFailures:view.consecutiveFailures},{
+  outcome:baseline?priorOutcome:'Source could not be verified',failureAt:checkedAt,verifiedAt:null,consecutiveFailures:recorded??0,
+ });
+ assert.equal(f.reads.length,0);
+});

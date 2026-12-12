@@ -75,7 +75,11 @@ function headerRetryDelay(response,now){
  if(!value)return 0;
  if(/^\d+$/.test(value))return Math.min(Number(value)*1000,LIMITS.backoffMaxMs);
  const at=Date.parse(value);
- return Number.isFinite(at)&&new Date(at).toUTCString()===value?Math.max(0,at-now):0;
+ return Number.isFinite(at)&&new Date(at).toUTCString()===value?Math.min(LIMITS.backoffMaxMs,Math.max(0,at-now)):0;
+}
+
+function unhintedFailureDelay(interval,previousBackoff){
+ return Math.max(interval,Math.min(LIMITS.backoffMaxMs,(previousBackoff||interval)*2));
 }
 
 /** One signed tick. Returns a content-free summary; the Site's response body is bounded and never logged verbatim. */
@@ -137,7 +141,7 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
   state.ticks+=1;state.lastTickAt=result.at;state.lastStatus=healthy?(result.duplicate?'duplicate':result.degraded?`degraded:${result.degraded.category}`:'ok'):`failed:${failureStatus}`;
   state.failures=healthy?0:state.failures+1;
   await saveState(config.stateFile,state);
-  backoff=result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):healthy?0:Math.min(LIMITS.backoffMaxMs,(backoff||config.interval)*2);
+  backoff=result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):healthy?0:unhintedFailureDelay(config.interval,backoff);
   log(JSON.stringify({event:'tick',status:state.lastStatus,ticks:state.ticks,durationMs,httpStatus:result.status||null,
    ...(result.failure?{failurePhase:result.failure.phase,failureCategory:result.failure.category}:{})}));
   return result;
@@ -149,7 +153,7 @@ export function createService(config,{fetchImpl=globalThis.fetch,log=console.log
  async function runTopicWatchWake(){
   const started=performance.now(),result=await sendStudentTopicWatchWake(config,fetchImpl,now()),durationMs=Math.round(performance.now()-started);
   topicState.runs++;topicState.lastAt=result.at;topicState.lastStatus=result.accepted?'ok':`failed:${result.status||result.error||'unknown'}`;topicState.failures=result.accepted?0:topicState.failures+1;
-  topicBackoff=result.accepted?0:result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):Math.min(LIMITS.backoffMaxMs,(topicBackoff||config.interval)*2);
+  topicBackoff=result.accepted?0:result.retryAfterMs?Math.max(config.interval,result.retryAfterMs):unhintedFailureDelay(config.interval,topicBackoff);
   log(JSON.stringify({event:'student_topic_watch_wake',status:topicState.lastStatus,runs:topicState.runs,durationMs,httpStatus:result.status||null,...(result.counts?{counts:result.counts}:{}),...(result.failure?{failurePhase:result.failure.phase,failureCategory:result.failure.category}:{})}));
   return result;
  }

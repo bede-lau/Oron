@@ -2,7 +2,7 @@ import OronApp from './oron-app';
 import StudentJournal from './student-journal';
 import {studentDiningEnabled,studentWebSocialReadEnabled,studentAppointmentsEnabled,studentWorkspace,studentContactsEnabled,studentSecFilingsEnabled,studentTubeEnabled,studentTubeStatusEnabled,studentBusArrivalsEnabled,studentGroceryEnabled,studentShoeComparisonEnabled,studentGmailEnabled,studentGoogleEnabled,studentEventEnabled,studentLedgerEnabled,studentCaptureEnabled,studentHealthEnabled,studentWatchEnabled,studentStudyEnabled,studentTelegramEnabled} from '@/lib/oron/student-workspace';
 import {requireChatGPTUser} from './chatgpt-auth';
-import {HttpError,ownerForUser} from '@/lib/oron/auth';
+import {HttpError} from '@/lib/oron/auth';
 import {loadWorkspaceState} from '@/lib/oron/workspace';
 import type {State} from './oron-shared';
 
@@ -17,14 +17,15 @@ export default async function Page(){
  if(personal.mode==='unavailable')return <main>Your student workspace is unavailable. Contact the Site owner to check access.</main>;
  let initialState:State|undefined;
  let initialError:string|undefined;
+ let initialRenderTime:number|undefined;
  try{
-  const owner=await ownerForUser(user);
-  const {state}=await loadWorkspaceState(user,owner);
+  const {state,loadedAt}=await loadWorkspaceState(user);
+  initialRenderTime=loadedAt;
   // Persisted records have the same JSON shape used by GET /api/state.
   initialState=state as unknown as State;
  }catch(error){
   if(!(error instanceof HttpError))console.error('Oron workspace failed',error instanceof Error?error.name:'unknown');
   initialError=error instanceof HttpError?error.message:'Unable to load Oron. Please try again.';
  }
- return <OronApp initialState={initialState} initialError={initialError}/>;
+ return <OronApp initialState={initialState} initialError={initialError} initialRenderTime={initialRenderTime}/>;
 }

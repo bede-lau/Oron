@@ -13,7 +13,7 @@ import {isNoLocationWord} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 import {calendarCancellationEventId,calendarCancellationTag,cancellationInterval} from './calendar-cancellation-provider';
 import {validTimeZone} from './schedule-time';
-import {activeCalendarSibling,calendarReservationGuard,releaseUnclaimedCalendarIdentity,reservationRecordId,reserveCalendarIdentity,verifiedCalendarRemoval} from './calendar-reservations';
+import {activeCalendarSibling,CALENDAR_RESERVATION_HELD_MESSAGE,calendarReservationGuard,releaseUnclaimedCalendarIdentity,reservationRecordId,reserveCalendarIdentity,verifiedCalendarRemoval} from './calendar-reservations';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -131,7 +131,8 @@ const provenanceGuard=`AND NOT EXISTS(SELECT 1 FROM json_each(?) ref LEFT JOIN r
 const INSPECTION_WINDOW_MS=10*60_000;
 export function actionsStore(database:D1Database,deps:ActionDependencies){
  const now=deps.now||Date.now;
- async function row(owner:string,id:string){const r=await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();if(!r)throw new ActionError(404,'Action not found.');return r;}
+ const findRow=(owner:string,id:string)=>database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
+ async function row(owner:string,id:string){const r=await findRow(owner,id);if(!r)throw new ActionError(404,'Action not found.');return r;}
  const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
  const siblingPolicy=activeCalendarSibling('sibling');
  const calendarSiblingRow=(owner:string,key:string,except='')=>database.prepare(`SELECT sibling.* FROM records sibling WHERE ${siblingPolicy} LIMIT 1`).bind(owner,except,key).first<Row>();
@@ -448,7 +449,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // it binds the exact approved payload hash, target calendar and connection identity.
   if(identity&&payload.kind==='calendar'){
    const claim=await reserveCalendarIdentity(database,owner,{identityKey:identity.key,source:identity.source,actionId:id,payloadHash:a.approval.hash,calendarId:payload.calendarId,connectionHash:a.approval.connectionHash,accountId:a.approval.accountId,createdAt:now()});
-   if(claim.status==='held'){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:'Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.',revision:a.revision+1},connection,true,true,undefined,reviewAuthorityGuard(authority));return get(owner,id);}
+   if(claim.status==='held'){await update(owner,old,{...JSON.parse(old.data),status:'failed',approval:undefined,error:CALENDAR_RESERVATION_HELD_MESSAGE,revision:a.revision+1},connection,true,true,undefined,reviewAuthorityGuard(authority));return get(owner,id);}
    if(claim.status!=='claimed')throw new ActionError(409,'This event’s reservation belongs to a different approved payload or connection. Review a fresh draft.');
    executionId=claim.executionId;
   }
@@ -461,7 +462,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
       (json_extract(peer.data,'$.contactNameKey')=? OR json_extract(peer.data,'$.contactEmailKey')=?))))`,
     bindings:[owner,id,connection.accountId??'',now()-120_000,now()-600_000,contactKeys.contactNameKey,contactKeys.contactEmailKey]}:undefined;
   const reviewGuard=reviewAuthorityGuard(authority);
-  const claimed=await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),executionSurface:surface,revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??'')+(calendarGuard?.sql??'')+(reviewGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[]),...(calendarGuard?.bindings??[]),...(reviewGuard?.bindings??[])]}).catch(async error=>{
+  await update(owner,old,{...JSON.parse(old.data),...contactKeys,status:'executing',executionId,executionStartedAt:now(),executionSurface:surface,revision:a.revision+1},connection,true,true,undefined,{sql:(contactGuard?.sql??'')+(executionGuard?.sql??'')+(calendarGuard?.sql??'')+(reviewGuard?.sql??''),bindings:[...(contactGuard?.bindings??[]),...(executionGuard?.bindings??[]),...(calendarGuard?.bindings??[]),...(reviewGuard?.bindings??[])]}).catch(async error=>{
    if(calendarGuard&&identity&&error instanceof ActionError)await releaseUnclaimedCalendarIdentity(database,owner,identity.key,id);
    if(contactGuard && !await database.prepare('SELECT 1 AS available WHERE 1=1'+contactGuard.sql).bind(...contactGuard.bindings).first()){
     throw new ActionError(409,'Another contact creation is in progress, or a matching name or email was already submitted. Check its status before trying again.');
@@ -472,10 +473,21 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // which is reconciliation-only; no route can silently send it a second time.
   let receipt:ActionProviderReceipt|undefined,error:string|undefined,status:ActionRecord['status']='unknown';
   try{receipt=await deps.execute(owner,actionForProvider,executionId,connection);status=receipt.verified?'succeeded':'unknown';if(!receipt.verified)error='The provider response needs read-back verification. Reconcile without resending.';}catch(e){const failure=e as {outcome?:string;message?:string};status=failure.outcome==='failed'?'failed':'unknown';error=failure.outcome?'The provider '+(status==='failed'?'rejected this action. Check connection permissions and review a new draft.':'outcome could not be verified. Reconcile before taking any further action.'):'The result is uncertain. Reconcile; this action will not be sent again.';}
-  const data={...JSON.parse((await row(owner,id)).data),status,receipt,error,revision:claimed.revision+1};
-  await database.prepare("UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status')='executing'").bind(JSON.stringify(data),now(),owner,id,executionId).run();
-  // A definitive provider rejection frees the identity for a fresh draft; an uncertain outcome keeps it until reconciled.
-  if(status==='failed'&&identity)await database.prepare("DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?").bind(owner,reservationRecordId(owner,identity.key),id).run();
+  // An inconclusive readback may already have moved this same attempt to unknown.
+  // Merge into its latest revision while leaving any verified result from a parallel check intact.
+  const receiptData=receipt?"json_set(data,'$.receipt',json(?))":status==='failed'?"json_remove(data,'$.receipt')":'data';
+  const finalize=database.prepare(`UPDATE records SET data=json_set(json_patch(${receiptData},?),'$.revision',json_extract(data,'$.revision')+1),updated_at=?
+    WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=? AND json_extract(data,'$.status') IN ('executing','unknown')`)
+   .bind(...(receipt?[JSON.stringify(receipt)]:[]),JSON.stringify({status,error:error??null}),now(),owner,id,executionId);
+  if(status==='failed'&&identity&&payload.kind==='calendar'){
+   // Release the reservation in the same transaction, only if this exact attempt settled as failed.
+   const release=database.prepare(`DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=?
+     AND json_extract(data,'$.actionId')=? AND (json_extract(data,'$.executionId') IS NULL OR json_extract(data,'$.executionId')=?)
+     AND EXISTS (SELECT 1 FROM records attempt WHERE attempt.owner=? AND attempt.kind='action' AND attempt.id=?
+       AND json_extract(attempt.data,'$.executionId')=? AND json_extract(attempt.data,'$.status')='failed')`)
+    .bind(owner,reservationRecordId(owner,identity.key),id,executionId,owner,id,executionId);
+   await database.batch([finalize,release]);
+  }else await finalize.run();
   return get(owner,id);
  }
  async function confirmAndExecute(owner:string,id:string,v:unknown,authority?:ActionReviewAuthority,surface?:'web'){
@@ -517,7 +529,24 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   const executionStartedAt=a.executionStartedAt||Math.max(a.createdAt,a.updatedAt-60000);
   try{receipt=await deps.reconcile(owner,actionForProvider,a.executionId,connection,{receipt:candidate,notBefore:executionStartedAt,manual});}
   catch{throw new ActionError(502,'The provider could not be checked. This action was not resent.');}
-  const data={...JSON.parse(old.data),executionStartedAt,status:receipt?.verified?'succeeded':'unknown',receipt:receipt||a.receipt,error:receipt?.verified?undefined:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};
+  if(receipt?.verified){
+   // A parallel read or write response may have advanced the revision of this same attempt.
+   // Merge verified proof into the current unresolved row under the checked connection.
+   const settled=await database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.error'),
+     '$.executionStartedAt',COALESCE(NULLIF(json_extract(data,'$.executionStartedAt'),0),?),
+     '$.status','succeeded','$.receipt',json(?),'$.revision',json_extract(data,'$.revision')+1),updated_at=?
+     WHERE owner=? AND kind='action' AND id=? AND json_extract(data,'$.executionId')=?
+       AND json_extract(data,'$.status') IN ('executing','unknown') ${connectionGuard(connection)}
+     RETURNING id,data,created_at,updated_at`)
+    .bind(executionStartedAt,JSON.stringify(receipt),now(),owner,id,a.executionId,...connectionValues(owner,connection)).first<Row>();
+   const winner=settled??await findRow(owner,id);
+   if(winner){
+    const saved=record(winner);
+    if(saved.executionId===a.executionId&&saved.status==='succeeded'&&saved.receipt?.verified)return saved;
+   }
+   throw new ActionError(409,'The action, connection, or source context changed. Review a fresh draft.');
+  }
+  const data={...JSON.parse(old.data),executionStartedAt,status:'unknown',receipt:receipt||a.receipt,error:'No verified result was found. This action will not be resent automatically.',revision:a.revision+1};
   return update(owner,old,data,connection,false,false);
  }
  async function cancel(owner:string,id:string,turn?:TurnFence|null,expectedRevision?:number){

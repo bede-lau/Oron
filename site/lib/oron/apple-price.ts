@@ -1,3 +1,5 @@
+import { readBoundedResponseBytes } from './bounded-response-bytes';
+
 /** Read one GB Apple App Store listing through Apple's documented Search API. */
 const MAX_RESPONSE_BYTES = 256_000;
 const MAX_URL_LENGTH = 2048;
@@ -35,21 +37,10 @@ function priceInPence(price: unknown): number {
 }
 
 async function boundedBody(response: Response): Promise<string> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) { await response.body?.cancel(); throw new Error('The Apple price response was too large.'); }
-  if (!response.body) throw new Error('The Apple price response was unavailable.');
-  const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
-  try {
-    while (true) {
-      const part = await reader.read();
-      if (part.done) break;
-      size += part.value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new Error('The Apple price response was too large.'); }
-      chunks.push(part.value);
-    }
-  } finally { reader.releaseLock(); }
-  const bytes = new Uint8Array(size); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const bytes = await readBoundedResponseBytes(response, MAX_RESPONSE_BYTES, {
+    size: 'The Apple price response was too large.',
+    empty: 'The Apple price response was unavailable.',
+  });
   return new TextDecoder().decode(bytes);
 }
 

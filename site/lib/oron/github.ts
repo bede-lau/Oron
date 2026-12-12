@@ -1,3 +1,4 @@
+import {readBoundedResponseBytes} from './bounded-response-bytes';
 import type {Data} from './store';
 export interface RepositoryRef {
   owner: string;
@@ -114,35 +115,9 @@ function encodePath(path: string): string {
 }
 
 async function boundedText(response: Response, limit: number): Promise<string> {
-  const length = Number(response.headers.get("content-length"));
-  if (Number.isFinite(length) && length > limit) {
-    await response.body?.cancel();
-    throw new GitHubApiError("GitHub response exceeded the configured size limit.", response.status);
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw new GitHubApiError("GitHub response exceeded the configured size limit.", response.status);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
+  const bytes = await readBoundedResponseBytes(response, limit, {
+    size: () => new GitHubApiError("GitHub response exceeded the configured size limit.", response.status),
+  });
   return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
 }
 

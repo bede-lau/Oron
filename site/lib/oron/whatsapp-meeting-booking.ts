@@ -57,9 +57,13 @@ const FOLLOWUP_TTL = 24 * 60 * 60 * 1000;
 const OWNER_SOURCE_FOLLOWUP_KIND = 'whatsapp-owner-source-followup';
 const OWNER_SOURCE_FOLLOWUP_TTL = 10 * 60 * 1000;
 
-async function meetingFollowupId(owner: string, chatId: string, promptMessageId: number) {
+type FollowupPolicy = { kind: string; idPrefix: string; allows: (message: Record<string, unknown>, text: string) => boolean };
+const meetingFollowup = { kind: FOLLOWUP_KIND, idPrefix: 'wa-meeting-followup-', allows: message => !message.forward_origin } satisfies FollowupPolicy;
+const ownerSourceFollowup = { kind: OWNER_SOURCE_FOLLOWUP_KIND, idPrefix: 'wa-owner-source-', allows: (_message, text) => !!text.trim() && text.length <= 4_000 } satisfies FollowupPolicy;
+
+async function followupId(policy: FollowupPolicy, owner: string, chatId: string, promptMessageId: number) {
   const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner,chatId,promptMessageId])));
-  return `wa-meeting-followup-${Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2,'0')).join('')}`;
+  return policy.idPrefix + Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2,'0')).join('');
 }
 
 /** Persist the exact owner request and source identity against the Telegram clarification message. */
@@ -71,45 +75,50 @@ export async function saveWhatsAppMeetingFollowup(owner: string, input: {
   const prefs = await settings(owner), account = input.source.kind === 'whatsapp' ? (await (await import('./inbox')).ownerInbox().config(owner)).accounts.whatsapp : null;
   if (input.chatId !== prefs.telegramChatId || input.userId !== prefs.telegramUserId || input.source.kind === 'whatsapp' && account?.generation !== input.source.accountGeneration) throw new Error('The linked source context changed.');
   await expireWhatsAppMeetingFollowups(owner);
-  const id = await meetingFollowupId(owner,input.chatId,input.promptMessageId);
+  const id = await followupId(meetingFollowup,owner,input.chatId,input.promptMessageId);
   const now = Date.now();
   await put(owner,FOLLOWUP_KIND,{chatId:input.chatId,userId:input.userId,promptMessageId:input.promptMessageId,expiresAt:now+FOLLOWUP_TTL,status:'pending',claimUpdateId:null,updatedAt:now,encryptedContext:await seal(JSON.stringify(input),owner)},id);
 }
 
-/** Claim only a direct reply to this workflow's exact private clarification prompt. */
-export async function claimWhatsAppMeetingFollowup(owner: string, update: unknown): Promise<WhatsAppMeetingFollowup | null> {
+/** Atomically claim a reply under the originating prompt's established policy. */
+async function claimFollowup(owner: string, update: unknown, policy: FollowupPolicy) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
   const value = update as Record<string, unknown>, message = value.message as Record<string, unknown> | undefined;
-  if (!message || !Number.isSafeInteger(value.update_id) || message.forward_origin || typeof message.text !== 'string' || typeof message.chat !== 'object' || !message.chat || typeof message.from !== 'object' || !message.from) return null;
+  if (!message || !Number.isSafeInteger(value.update_id) || typeof message.text !== 'string' || !policy.allows(message,message.text) || typeof message.chat !== 'object' || !message.chat || typeof message.from !== 'object' || !message.from) return null;
   const chat = message.chat as Record<string, unknown>, from = message.from as Record<string, unknown>, reply = message.reply_to_message as Record<string, unknown> | undefined;
   if (chat.type !== 'private' || from.is_bot || !Number.isSafeInteger(chat.id) || !Number.isSafeInteger(from.id) || !reply || !Number.isSafeInteger(reply.message_id)) return null;
   const chatId = String(chat.id), userId = String(from.id), promptId = Number(reply.message_id), prefs = await settings(owner);
   if (chatId !== prefs.telegramChatId || userId !== prefs.telegramUserId) return null;
-  const id = await meetingFollowupId(owner,chatId,promptId), row = await get(owner,FOLLOWUP_KIND,id);
+  const id = await followupId(policy,owner,chatId,promptId), row = await get(owner,policy.kind,id);
   if (!row) return null;
-  if (row.expiresAt <= Date.now()) { await db().prepare("UPDATE records SET data=json_set(data,'$.status','expired','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?").bind(Date.now(),Date.now(),owner,FOLLOWUP_KIND,id,Date.now()).run(); return null; }
+  if (row.expiresAt <= Date.now()) { await db().prepare("UPDATE records SET data=json_set(data,'$.status','expired','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?").bind(Date.now(),Date.now(),owner,policy.kind,id,Date.now()).run(); return null; }
   if (row.chatId !== chatId || row.userId !== userId || row.promptMessageId !== promptId || !['pending','processing'].includes(row.status) || typeof row.encryptedContext !== 'string') return null;
   const updateId = Number(value.update_id), now = Date.now();
   const claimed = await db().prepare("UPDATE records SET data=json_set(data,'$.status','processing','$.claimUpdateId',?,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.promptMessageId')=? AND json_extract(data,'$.expiresAt')>? AND (json_extract(data,'$.status')='pending' OR (json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=? AND json_extract(data,'$.updatedAt')<?))")
-    .bind(updateId,now,now,owner,FOLLOWUP_KIND,id,promptId,now,updateId,now-60_000).run();
+    .bind(updateId,now,now,owner,policy.kind,id,promptId,now,updateId,now-60_000).run();
   if (!claimed.meta.changes) return null;
   let context: Record<string, unknown>;
   try { context = JSON.parse(await unseal(row.encryptedContext,owner)) as Record<string, unknown>; } catch { return null; }
+  return { id, context, updateId, promptId, chatId, userId, text: message.text };
+}
+
+export async function claimWhatsAppMeetingFollowup(owner: string, update: unknown): Promise<WhatsAppMeetingFollowup | null> {
+  const claim = await claimFollowup(owner,update,meetingFollowup);
+  if (!claim) return null;
+  const { id, context, updateId, chatId, userId } = claim;
   const source = context.source as WhatsAppMeetingFollowup['source'] | undefined;
   if (!source || typeof context.ownerRequest !== 'string' || typeof context.sourceQuery !== 'string' || typeof context.executionId !== 'string' || typeof context.conversationId !== 'string') return null;
   return { id, ownerRequest:context.ownerRequest,sourceQuery:context.sourceQuery,executionId:context.executionId,conversationId:context.conversationId,source,claimUpdateId:updateId,chatId,userId };
 }
 
-export async function completeWhatsAppMeetingFollowup(owner: string, pending: WhatsAppMeetingFollowup) {
+async function completeFollowup(owner: string, pending: { id: string; claimUpdateId: number }, policy: FollowupPolicy) {
   await db().prepare("UPDATE records SET data=json_set(data,'$.status','done','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=?")
-    .bind(Date.now(),Date.now(),owner,FOLLOWUP_KIND,pending.id,pending.claimUpdateId).run();
+    .bind(Date.now(),Date.now(),owner,policy.kind,pending.id,pending.claimUpdateId).run();
 }
 
+export const completeWhatsAppMeetingFollowup = (owner: string, pending: WhatsAppMeetingFollowup) => completeFollowup(owner,pending,meetingFollowup);
+
 export type WhatsAppOwnerSourceFollowup = { id: string; purpose: 'meeting' | 'hiking'; ownerRequest: string; executionId: string; conversationId: string; sourceQuery: string; senderName: string | null; claimUpdateId: number; promptMessageId: number; chatId: string; userId: string; text: string };
-async function ownerSourceFollowupId(owner: string, chatId: string, promptMessageId: number) {
-  const value = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([owner,chatId,promptMessageId])));
-  return `wa-owner-source-${Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2,'0')).join('')}`;
-}
 /** Bound follow-up retention; only ciphertext and already-expired metadata are cleared. */
 export async function expireWhatsAppMeetingFollowups(owner: string, limit = 50) {
   const now = Date.now(), key = `wa-followup-cleanup:${owner}`;
@@ -133,35 +142,18 @@ export async function saveWhatsAppOwnerSourceFollowup(owner: string, input: { pr
   const prefs = await settings(owner);
   if (input.chatId !== prefs.telegramChatId || input.userId !== prefs.telegramUserId) throw new Error('The linked private Telegram owner changed.');
   await expireWhatsAppMeetingFollowups(owner);
-  const id = await ownerSourceFollowupId(owner, input.chatId, input.promptMessageId), now = Date.now();
+  const id = await followupId(ownerSourceFollowup, owner, input.chatId, input.promptMessageId), now = Date.now();
   await put(owner, OWNER_SOURCE_FOLLOWUP_KIND, { chatId: input.chatId, userId: input.userId, promptMessageId: input.promptMessageId, purpose: input.purpose ?? 'meeting', expiresAt: now + OWNER_SOURCE_FOLLOWUP_TTL, status: 'pending', claimUpdateId: null, updatedAt: now, senderName: input.senderName ?? null, encryptedContext: await seal(JSON.stringify(input), owner) }, id);
 }
 /** Accept bounded text only as a direct reply by the linked owner to the exact prompt. */
 export async function claimWhatsAppOwnerSourceFollowup(owner: string, update: unknown): Promise<WhatsAppOwnerSourceFollowup | null> {
-  if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
-  const value = update as Record<string, unknown>, message = value.message as Record<string, unknown> | undefined;
-  if (!message || !Number.isSafeInteger(value.update_id) || typeof message.text !== 'string' || !message.text.trim() || message.text.length > 4_000 || typeof message.chat !== 'object' || !message.chat || typeof message.from !== 'object' || !message.from) return null;
-  const chat = message.chat as Record<string, unknown>, from = message.from as Record<string, unknown>, reply = message.reply_to_message as Record<string, unknown> | undefined;
-  if (chat.type !== 'private' || from.is_bot || !Number.isSafeInteger(chat.id) || !Number.isSafeInteger(from.id) || !reply || !Number.isSafeInteger(reply.message_id)) return null;
-  const chatId = String(chat.id), userId = String(from.id), promptId = Number(reply.message_id), prefs = await settings(owner);
-  if (chatId !== prefs.telegramChatId || userId !== prefs.telegramUserId) return null;
-  const id = await ownerSourceFollowupId(owner, chatId, promptId), row = await get(owner, OWNER_SOURCE_FOLLOWUP_KIND, id);
-  if (!row) return null;
-  if (row.expiresAt <= Date.now()) { await db().prepare("UPDATE records SET data=json_set(data,'$.status','expired','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND CAST(json_extract(data,'$.expiresAt') AS INTEGER)<=?").bind(Date.now(),Date.now(),owner,OWNER_SOURCE_FOLLOWUP_KIND,id,Date.now()).run(); return null; }
-  if (row.chatId !== chatId || row.userId !== userId || row.promptMessageId !== promptId || !['pending','processing'].includes(row.status) || typeof row.encryptedContext !== 'string') return null;
-  const updateId = Number(value.update_id), now = Date.now();
-  const claimed = await db().prepare("UPDATE records SET data=json_set(data,'$.status','processing','$.claimUpdateId',?,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.promptMessageId')=? AND json_extract(data,'$.expiresAt')>? AND (json_extract(data,'$.status')='pending' OR (json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=? AND json_extract(data,'$.updatedAt')<?))")
-    .bind(updateId,now,now,owner,OWNER_SOURCE_FOLLOWUP_KIND,id,promptId,now,updateId,now-60_000).run();
-  if (!claimed.meta.changes) return null;
-  let context: Record<string, unknown>;
-  try { context = JSON.parse(await unseal(row.encryptedContext, owner)) as Record<string, unknown>; } catch { return null; }
+  const claim = await claimFollowup(owner,update,ownerSourceFollowup);
+  if (!claim) return null;
+  const { id, context, updateId, promptId, chatId, userId, text } = claim;
   if (typeof context.ownerRequest !== 'string' || typeof context.executionId !== 'string' || typeof context.conversationId !== 'string' || typeof context.sourceQuery !== 'string') return null;
-  return { id, purpose: context.purpose === 'hiking' ? 'hiking' : 'meeting', ownerRequest: context.ownerRequest, executionId: context.executionId, conversationId: context.conversationId, sourceQuery: context.sourceQuery, senderName: typeof context.senderName === 'string' ? context.senderName : null, claimUpdateId: updateId, promptMessageId: promptId, chatId, userId, text: message.text.trim() };
+  return { id, purpose: context.purpose === 'hiking' ? 'hiking' : 'meeting', ownerRequest: context.ownerRequest, executionId: context.executionId, conversationId: context.conversationId, sourceQuery: context.sourceQuery, senderName: typeof context.senderName === 'string' ? context.senderName : null, claimUpdateId: updateId, promptMessageId: promptId, chatId, userId, text: text.trim() };
 }
-export async function completeWhatsAppOwnerSourceFollowup(owner: string, pending: WhatsAppOwnerSourceFollowup) {
-  await db().prepare("UPDATE records SET data=json_set(data,'$.status','done','$.encryptedContext',NULL,'$.updatedAt',?),updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.status')='processing' AND json_extract(data,'$.claimUpdateId')=?")
-    .bind(Date.now(),Date.now(),owner,OWNER_SOURCE_FOLLOWUP_KIND,pending.id,pending.claimUpdateId).run();
-}
+export const completeWhatsAppOwnerSourceFollowup = (owner: string, pending: WhatsAppOwnerSourceFollowup) => completeFollowup(owner,pending,ownerSourceFollowup);
 
 function predicate(result: DecisionResult, name: string): number {
   const answer = result.answers.find(item => item.name === name);

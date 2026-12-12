@@ -121,7 +121,6 @@ test('a recognized overload that is also an HttpError still trips the scheduler 
 
 const memorySourceRead=(op:Operation)=>op.method==='all'&&op.sql.startsWith("SELECT id FROM records WHERE owner=? AND kind='source-document' AND json_extract(data,'$.sourceId')=?");
 const eventWrite=(op:Operation)=>op.method==='run'&&op.sql.includes("'event'")&&op.sql.startsWith('INSERT OR IGNORE INTO records');
-const staleDocumentDelete=(op:Operation)=>op.method==='run'&&op.sql.startsWith("DELETE FROM records WHERE owner=? AND kind='source-document' AND json_extract(data,'$.sourceId')=?");
 const documents=[{id:'fixture-doc',title:'Fixture',url:'https://example.invalid/doc',content:'new evidence',updatedAt:null,metadata:{}}];
 function savedParent(f:ReturnType<typeof fixture>,id='one') {return JSON.parse(String(f.row(id)!.data)) as Data;}
 function assertLiveCapture(f:ReturnType<typeof fixture>,id='one') {const parent=savedParent(f,id);assert.equal(parent.revision,2);assert.equal(parent.status,'ready');assert.ok(parent.captureKey);assert.equal(f.captures.get(parent.captureKey),parent.content);}
@@ -139,7 +138,10 @@ for(const stage of ['enqueue','event'] as const)test(`ordinary postcommit ${stag
 
 for(const failure of ['overload','ordinary'] as const)test(`committed batch survives ${failure} during stale-child deletion`,async t=>{
  const f=fixture(t);f.source('one');f.insert('stale-child',{sourceId:'one',parentRevision:1,syncToken:'old'},'owner','source-document');const boom=failure==='overload'?overload():new Error('fixture cleanup outage');let fired=false;
- f.hook(async op=>{if(!fired&&staleDocumentDelete(op)){fired=true;throw boom;}});
+ f.sqlite.function('fixture_fail_stale_delete',()=>{fired=true;throw boom;});
+ f.sqlite.exec(`CREATE TEMP TRIGGER fixture_interrupt_stale_child BEFORE DELETE ON records
+  WHEN OLD.id='stale-child' AND OLD.owner='owner' AND OLD.kind='source-document'
+  BEGIN SELECT fixture_fail_stale_delete(); END;`);
  await assert.rejects(saveSourceDocuments('owner',{id:'one',revision:1},documents,'coverage',undefined,{automatic:true}),error=>error===boom);assert.equal(fired,true);assertLiveCapture(f);assert.ok(f.row('stale-child'));assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='source-document' AND json_extract(data,'$.parentRevision')=2").get()?.n,1);
 });
 
@@ -223,4 +225,79 @@ for(const intent of [true,1] as const)test(`automatic retry removes finalized Fo
 test('automatic retry still cools a finalized revoked source without Forget intent',async t=>{
  const f=fixture(t);f.insert('cooling',{provider:'github',repo:'fixture/cooling',status:'revoked',accessStatus:'revoked',revision:2,syncAttemptAt:Date.now(),content:''});const before=f.row('cooling');let providerCalls=0;globalThis.fetch=(async()=>{providerCalls++;throw new Error('Unexpected provider request');}) as typeof fetch;
  const retry=await syncAllSources('owner',undefined,{automatic:true});assert.equal(retry.attempted,0);assert.deepEqual(f.row('cooling'),before);assert.equal(providerCalls,0);
+});
+
+// Historical property for d7c052f2. A single automatic read deadline covers every started worker.
+for (const width of [1, 2, 3]) {
+ test(`Scheduled source deadline reaches all ${width} active readers`, { timeout: 5000 }, async t => {
+  const f = fixture(t);
+  const ids = ['a', 'b', 'c'].slice(0, width);
+  const tail = width === 3 ? 'tail' : null;
+  for (const id of tail ? [...ids, tail] : ids) f.source(id);
+  const prior = new Map(ids.map(id => [id, JSON.parse(String(f.row(id)?.data)) as Data]));
+  const entered = new Map(ids.map(id => ['/repos/fixture/' + id, deferred()]));
+  const controller = new AbortController();
+  const release = deferred();
+  const seenAbort = new Set<string>();
+  const original = globalThis.fetch;
+  let firstWave = true;
+  globalThis.fetch = async (input, init) => {
+   const path = new URL(String(input)).pathname;
+   const gate = firstWave ? entered.get(path) : undefined;
+   if (gate) {
+    gate.resolve();
+    await release.promise;
+    if (init?.signal?.aborted) seenAbort.add(path);
+    init?.signal?.throwIfAborted();
+   }
+   return original(input, init);
+  };
+  t.after(() => release.resolve());
+
+  const pending = syncAllSources('owner', undefined, { automatic: true, signal: controller.signal });
+  await Promise.all([...entered.values()].map(gate => gate.promise));
+  controller.abort(new DOMException('Fixture source read exceeded its deadline', 'TimeoutError'));
+  firstWave = false;
+  release.resolve();
+  const result = await pending;
+  assert.deepEqual([result.attempted, result.synced, result.failed, result.remaining], [width, 0, width, tail ? 1 : 0]);
+  assert.deepEqual(seenAbort, new Set(entered.keys()));
+  assert.equal(f.captures.size, 0);
+  for (const [id, before] of prior) {
+   const after = JSON.parse(String(f.row(id)?.data)) as Data;
+   assert.deepEqual([after.content, after.revision, after.accessStatus, after.status], [before.content, before.revision, before.accessStatus, 'stale']);
+  }
+  if (tail) {
+   const next = await syncAllSources('owner', result.nextCursor ?? undefined, { automatic: true });
+   assert.deepEqual(next.results.map(row => row.id), [tail]);
+   assert.equal(next.synced, 1);
+  }
+  const retry = await syncAllSources('owner', undefined, { automatic: true });
+  assert.deepEqual(retry.results.map(row => row.id), ids);
+  assert.equal(retry.synced, width);
+ });
+}
+
+for (const automatic of [false,true]) test('Late successful GitHub responses preserve verified evidence (automatic=' + automatic + ')',async t=>{
+ const f=fixture(t);f.source('one');f.source('neighbor');
+ const controller=new AbortController(),original=globalThis.fetch;
+ const before=JSON.parse(String(f.row('one')!.data)) as Data, neighbor=f.row('neighbor');
+ let delivered=0;
+ globalThis.fetch=async(input,init)=>{
+  const response=await original(input,init);
+  if(new URL(String(input)).pathname.includes('/contents/README.md')){
+   delivered++;
+   controller.abort(new DOMException('Fixture source deadline','TimeoutError'));
+  }
+  return response;
+ };
+ const result=await Promise.allSettled([syncSource('owner','one',{automatic,signal:controller.signal})]);
+ assert.equal(delivered,1);
+ assert.equal(result[0].status,'rejected','a transport success after cancellation is not a successful refresh');
+ const after=JSON.parse(String(f.row('one')!.data)) as Data;
+ assert.equal(after.content,before.content);
+ assert.equal(after.revision,before.revision);
+ assert.equal(after.accessStatus,before.accessStatus);
+ assert.equal(f.captures.size,0);
+ assert.deepEqual(f.row('neighbor'),neighbor);
 });

@@ -29,6 +29,76 @@
       "when": 1793800000000,
       "tag": "0003_inbox_outbox_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796286395000,
+      "tag": "0004_turn_queue_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796291458415,
+      "tag": "0005_workspace_message_attachment_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796294157836,
+      "tag": "0006_source_document_parent_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796295683607,
+      "tag": "0007_commitment_confirmation_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796297061667,
+      "tag": "0008_forget_lineage_target_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796298071153,
+      "tag": "0009_followup_delivery_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796299266040,
+      "tag": "0010_action_recovery_candidates",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796314179172,
+      "tag": "0011_workflow_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796884015418,
+      "tag": "0012_retired_vault_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796919051408,
+      "tag": "0013_owner_message_search_chronology",
+      "breakpoints": true
     }
   ]
 }

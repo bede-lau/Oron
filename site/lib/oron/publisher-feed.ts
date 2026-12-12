@@ -4,6 +4,8 @@ import {isSecId, filingUrl, type SecFeedId} from './sec-filings';
 import { ecbNewsId, isFxId, fxSourceUrl, fxTerms, type FxFeedId } from './ecb-market';
 import { isSportsFeedId, sportsFeedUrl, type SportsFeedId } from './openliga-watch';
 import { isYouTubeFeedId, youtubeChannelUrl, type YouTubeFeedId } from './youtube-uploads';
+import { INVALID_FEED_TEXT as INVALID_TEXT, feedXmlLimits, parseFeedXml, readFeedUtf8, type XmlNode } from './feed-xml';
+export type { XmlNode } from './feed-xml';
 export type PublisherFeedId = 'techcrunch' | typeof ecbNewsId | FxFeedId | SecFeedId | YouTubeFeedId | SportsFeedId | WordPressFeedId | typeof vortexId;
 export type PublisherFeedItem = {
   id: string;
@@ -62,155 +64,21 @@ export function publisherFeedUrl(id: PublisherFeedId) {
   return id === 'techcrunch' || id === ecbNewsId ? PUBLISHER_FEEDS[id].feedUrl : isSportsFeedId(id) ? sportsFeedUrl(id) : youtubeChannelUrl(id);
 }
 
-const MAX_FEED_BYTES = 300_000;
+const MAX_FEED_BYTES = feedXmlLimits.publisher.bytes;
 const MAX_ITEMS = 50;
-const MAX_XML_NODES = 5000;
-const MAX_XML_DEPTH = 24;
 const MAX_TEXT = 8000;
-const INVALID_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
-const XML_WHITESPACE = /^[\t\n\r ]*$/;
-
-export type XmlNode = {
-  name: string;
-  attributes: Record<string, string>;
-  text: string;
-  contentText: string;
-  children: XmlNode[];
+const READ_ERRORS = {
+  size: 'The publisher feed exceeds the size limit.',
+  empty: 'The publisher returned an empty feed.',
+  encoding: 'The publisher returned invalid UTF-8.',
 };
-
 function localName(name: string): string {
   const colon = name.lastIndexOf(':');
   return colon < 0 ? name : name.slice(colon + 1);
 }
 
-function decodeXmlText(value: string): string {
-  if (INVALID_TEXT.test(value) || /&(?!amp;|lt;|gt;|quot;|apos;|#\d{1,7};|#x[0-9a-fA-F]{1,6};)/u.test(value)) {
-    throw new Error('The publisher feed contains invalid XML text.');
-  }
-  return value.replace(/&(amp|lt|gt|quot|apos|#\d{1,7}|#x[0-9a-fA-F]{1,6});/gu, (_match, entity: string) => {
-    const named: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-    if (Object.hasOwn(named, entity)) return named[entity];
-    const point = entity.startsWith('#x')
-      ? Number.parseInt(entity.slice(2), 16)
-      : Number.parseInt(entity.slice(1), 10);
-    if (!Number.isInteger(point)
-      || (point < 0x20 && ![9, 10, 13].includes(point))
-      || point > 0x10ffff
-      || (point >= 0xd800 && point <= 0xdfff)
-      || point === 0xfffe
-      || point === 0xffff) {
-      throw new Error('The publisher feed contains an invalid character reference.');
-    }
-    return String.fromCodePoint(point);
-  });
-}
-
-/** Small, non-expanding XML reader for bounded public feeds. DTDs and custom entities are refused. */
 export function parseXml(input: string): XmlNode {
-  if (input.length > MAX_FEED_BYTES || INVALID_TEXT.test(input) || /<!DOCTYPE|<!ENTITY/iu.test(input)) {
-    throw new Error('The publisher feed contains unsupported XML.');
-  }
-
-  const stack: XmlNode[] = [];
-  let root: XmlNode | null = null;
-  let cursor = 0;
-  let nodeCount = 0;
-
-  while (cursor < input.length) {
-    const nextTag = input.indexOf('<', cursor);
-    const textEnd = nextTag < 0 ? input.length : nextTag;
-    const rawText = input.slice(cursor, textEnd);
-    if (rawText.includes(']]>')) throw new Error('The publisher feed is malformed.');
-    if (stack.length) {
-      const decoded = decodeXmlText(rawText);
-      stack[stack.length - 1].text += decoded;
-      for (const parent of stack) parent.contentText += decoded;
-    }
-    else if (!XML_WHITESPACE.test(rawText.replace(/^\ufeff/u, ''))) throw new Error('The publisher feed has text outside its root.');
-    cursor = textEnd;
-    if (nextTag < 0) break;
-
-    if (!root && stack.length === 0 && cursor <= 1 && input.startsWith('<?xml', cursor)) {
-      const end = input.indexOf('?>', cursor + 5);
-      if (end < 0) throw new Error('The publisher feed has a malformed XML declaration.');
-      const declaration = input.slice(cursor, end + 2);
-      if (!/^<\?xml\s+version=(['"])1\.0\1(?:\s+encoding=(['"])UTF-8\2)?(?:\s+standalone=(['"])(?:yes|no)\3)?\s*\?>$/iu.test(declaration)) {
-        throw new Error('The publisher feed uses an unsupported XML declaration.');
-      }
-      cursor = end + 2;
-      continue;
-    }
-
-    if (input.startsWith('<!--', cursor)) {
-      const end = input.indexOf('-->', cursor + 4);
-      if (end < 0 || input.slice(cursor + 4, end).includes('--')) throw new Error('The publisher feed has a malformed comment.');
-      cursor = end + 3;
-      continue;
-    }
-
-    if (input.startsWith('<![CDATA[', cursor)) {
-      if (!stack.length) throw new Error('The publisher feed has data outside its root.');
-      const end = input.indexOf(']]>', cursor + 9);
-      if (end < 0) throw new Error('The publisher feed has malformed CDATA.');
-      const cdata = input.slice(cursor + 9, end);
-      if (INVALID_TEXT.test(cdata)) throw new Error('The publisher feed contains invalid text.');
-      stack[stack.length - 1].text += cdata;
-      for (const parent of stack) parent.contentText += cdata;
-      cursor = end + 3;
-      continue;
-    }
-
-    if (input.startsWith('<!', cursor) || input.startsWith('<?', cursor)) throw new Error('The publisher feed contains unsupported XML declarations.');
-    let end = cursor + 1;
-    let quote = '';
-    for (; end < input.length; end++) {
-      const character = input[end];
-      if (quote) {
-        if (character === quote) quote = '';
-      } else if (character === '"' || character === "'") {
-        quote = character;
-      } else if (character === '>') {
-        break;
-      } else if (character === '<') {
-        throw new Error('The publisher feed is malformed.');
-      }
-    }
-    if (end >= input.length || quote) throw new Error('The publisher feed is malformed.');
-
-    const tag = input.slice(cursor + 1, end);
-    cursor = end + 1;
-    const close = /^\/([A-Za-z_:][A-Za-z0-9_.:-]*)\s*$/u.exec(tag);
-    if (close) {
-      if (!stack.length || stack[stack.length - 1].name !== close[1]) throw new Error('The publisher feed has mismatched XML tags.');
-      stack.pop();
-      continue;
-    }
-
-    const open = /^([A-Za-z_:][A-Za-z0-9_.:-]*)([\s\S]*?)\s*(\/?)$/u.exec(tag);
-    if (!open || ++nodeCount > MAX_XML_NODES || stack.length >= MAX_XML_DEPTH) throw new Error('The publisher feed is malformed or too complex.');
-    const name = open[1];
-    const rawAttributes = open[2];
-    const selfClosing = open[3] === '/';
-    const attributes: Record<string, string> = {};
-    let remaining = rawAttributes;
-    while (remaining.trim()) {
-      const attribute = /^\s+([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(["'])([^<>]*?)\2/u.exec(remaining);
-      if (!attribute || Object.hasOwn(attributes, attribute[1])) throw new Error('The publisher feed has malformed XML attributes.');
-      attributes[attribute[1]] = decodeXmlText(attribute[3]);
-      remaining = remaining.slice(attribute[0].length);
-    }
-
-    const node: XmlNode = { name, attributes, text: '', contentText: '', children: [] };
-    if (stack.length) stack[stack.length - 1].children.push(node);
-    else {
-      if (root) throw new Error('The publisher feed has multiple XML roots.');
-      root = node;
-    }
-    if (!selfClosing) stack.push(node);
-  }
-
-  if (!root || stack.length) throw new Error('The publisher feed is incomplete.');
-  return root;
+  return parseFeedXml(input, 'publisher');
 }
 
 function childrenNamed(node: XmlNode, name: string): XmlNode[] {
@@ -330,43 +198,6 @@ function parseFeed(xml: string, metadata: PublisherFeedMetadata): { title: strin
   throw new Error('The publisher response is not RSS 2.0 or Atom.');
 }
 
-async function boundedText(response: Response, limit: number): Promise<string> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel();
-    throw new Error('The publisher feed exceeds the size limit.');
-  }
-  if (!response.body) throw new Error('The publisher returned an empty feed.');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      length += chunk.value.byteLength;
-      if (length > limit) {
-        await reader.cancel();
-        throw new Error('The publisher feed exceeds the size limit.');
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    throw new Error('The publisher returned invalid UTF-8.');
-  }
-}
-
 export function googleNewsFeedUrl(query:string){
   const value=query.trim();
   if(value.length<3||value.length>200||/[\u0000-\u001f\u007f]/u.test(value)||/(?:https?:\/\/|www\.|\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b|\b(?:api[-_ ]?key|password|secret|access[-_ ]?token)\s*[:=]\s*\S+|\bbearer\s+\S{8,}|\bsk-[a-z0-9_-]{8,})/iu.test(value))throw new TypeError('Choose a short public Google News query.');
@@ -395,7 +226,7 @@ async function readFeed(feedId:PublisherFeedId|'google-news',metadata:PublisherF
     await response.body?.cancel();
     throw new Error('The ' + metadata.publisher + ' returned an unsupported feed format.');
   }
-  const parsed = parseFeed(await boundedText(response, MAX_FEED_BYTES), metadata);
+  const parsed = parseFeed(await readFeedUtf8(response, MAX_FEED_BYTES, READ_ERRORS), metadata);
   return {
     feedId,
     feedTitle: parsed.title,

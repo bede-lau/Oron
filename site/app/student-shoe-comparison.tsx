@@ -1,10 +1,10 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useState} from 'react';
 import type {FormEvent} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import {request} from './oron-shared';
+import {londonCheckTime as timeText,useStudentRead} from './student-read-request';
 
 const endpoint='/api/student-workspace/shoe-comparison';
 const sizes=Array.from({length:39},(_,index)=>String(1+index/2));
@@ -12,28 +12,24 @@ type Offer={title:string;size:string;pence:number;url:string;observedAt:number;a
 type Comparison={status:'complete'|'incomplete';scope:string;offers:Offer[];message:string;checkedAt:number};
 type Search={size:string;capPence:number;inclusive:boolean};
 const pound=(pence:number)=>'£'+(pence/100).toFixed(2);
-const timeText=(value:number)=>new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/London'}).format(new Date(value));
 
 export default function StudentShoeComparison(){
  const [size,setSize]=useState(''),[cap,setCap]=useState(''),[inclusive,setInclusive]=useState(true);
- const [result,setResult]=useState<{data:Comparison;search:Search}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const requestSequence=useRef(0),controller=useRef<AbortController|null>(null);
- useEffect(()=>()=>{requestSequence.current++;controller.current?.abort();},[]);
- function clear(){requestSequence.current++;controller.current?.abort();controller.current=null;setResult(null);setError('');setBusy(false);}
+ const [result,setResult]=useState<{data:Comparison;search:Search}|null>(null);
+ const {busy:pending,error,setError,cancel,run}=useStudentRead(endpoint,'Could not check the shoe catalogue.');
+ const busy=!!pending;
+ function clear(){cancel();setResult(null);setError('');}
  function setField(change:()=>void){clear();change();}
  async function search(event:FormEvent<HTMLFormElement>){
   event.preventDefault();if(busy||!size||!/^\d{1,5}(?:\.\d{1,2})?$/.test(cap))return;
   const [whole,fraction='']=cap.split('.'),capPence=Number(whole)*100+Number(fraction.padEnd(2,'0'));
   if(!Number.isSafeInteger(capPence)||capPence<1||capPence>9_999_999)return;
-  const selected={size,capPence,inclusive},sequence=++requestSequence.current,c=new AbortController();
-  controller.current?.abort();controller.current=c;setBusy(true);setError('');setResult(null);
-  try{
-   const data=await request<Comparison>(endpoint,{method:'POST',signal:c.signal,body:JSON.stringify(selected)});
-   if(sequence!==requestSequence.current||c.signal.aborted)return;
+  const selected={size,capPence,inclusive};
+  setResult(null);
+  await run<Comparison>('check',selected,data=>{
    if(!data||!['complete','incomplete'].includes(data.status)||typeof data.scope!=='string'||!Array.isArray(data.offers)||typeof data.message!=='string'||!Number.isFinite(data.checkedAt))throw new Error('The shoe catalogue returned an incomplete result. Search again to refresh it.');
    setResult({data,search:selected});
-  }catch(e){if(sequence===requestSequence.current&&!c.signal.aborted)setError(e instanceof Error?e.message:'Could not check the shoe catalogue.');}
-  finally{if(sequence===requestSequence.current){controller.current=null;setBusy(false);}}
+  });
  }
  const searchLabel=result?`${result.search.inclusive?'At or below':'Under'} ${pound(result.search.capPence)} GBP`:'Your item-price cap';
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-shoes-heading">

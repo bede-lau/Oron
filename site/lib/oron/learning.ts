@@ -1,9 +1,8 @@
 import {sourceRevisionSql} from './source-revision-proof';
-import type {Data} from './store';
+import {getManyRecordRows,getRecordRow,type Data,type StoredRecordRow as Row} from './store';
 import {isSourceEligible} from './knowledge.ts';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
-type Row={id:string;data:string;created_at:number;updated_at:number};
 export type SkillDefinition={title:string;template:string;maxOutputChars:number;capabilities:['draft_reply'];fixtures:{id:string;input:string;expectedOutput:string;heldOut:boolean}[]};
 /** The initial skill engine is deliberately deterministic and has no tools or external side effects. */
 export function validateSkill(input:unknown):SkillDefinition{
@@ -32,7 +31,8 @@ export function learningStore(database:D1Database){
  // JSON can differ byte-for-byte from text written by SQL json functions (e.g.
  // numeric formatting) and would reject an unchanged dependency.
  const rawText=new WeakMap<object,string>(),rawUpdatedAt=new WeakMap<object,number>(),pinnedUpdatedAt=new WeakMap<object,number>();
- async function get(owner:string,kind:string,id:string){const row=await database.prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();if(!row)return null;const value={...JSON.parse(row.data),id:row.id};rawText.set(value,row.data);rawUpdatedAt.set(value,row.updated_at);return value;}
+ function snapshotRow(row:Row|null){if(!row)return null;const value={...JSON.parse(row.data),id:row.id};rawText.set(value,row.data);rawUpdatedAt.set(value,row.updated_at);return value;}
+ async function get(owner:string,kind:string,id:string){return snapshotRow(await getRecordRow(database,owner,kind,id));}
  async function guardedSave(owner:string,kind:string,value:Data,id:string,dependencies:{kind:string;record:Data}[],insertOnly=false){
   const snapshot=(record:Data)=>{const raw=rawText.get(record);if(raw!==undefined)return raw;const data={...record};delete data.id;return JSON.stringify(data);};
   // A pinned dependency must also still carry its exact revision timestamp (edit-then-restore races).
@@ -66,7 +66,9 @@ export function learningStore(database:D1Database){
   for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[])targets.push({kind,id});}
   for(let offset=0;offset<targets.length;offset+=4){
    const batch=targets.slice(offset,offset+4);
-   const records=await Promise.all(batch.map(target=>get(owner,target.kind,target.id)));
+   const records=batch.every(target=>target.kind==='source'&&typeof target.id==='string')
+    ?(await getManyRecordRows(database,owner,'source',batch.map(target=>target.id))).map(snapshotRow)
+    :await Promise.all(batch.map(target=>get(owner,target.kind,target.id)));
    for(let index=0;index<batch.length;index++){
     const {kind}=batch[index],item=records[index];
     if(!item||(kind==='source'&&!isSourceEligible(item)))throw new OutcomeRecordError('dependency_changed','A referenced '+kind+' was removed, changed or revoked.');

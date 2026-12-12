@@ -44,3 +44,25 @@ test('private draft boundaries, exact revisions and connection changes',async t=
  const reconnected=await connect(a,'fixture-a-111111');assert.equal((await op(a,{operation:'openReplyDraft',version:reconnected,selection:one.draftSelection})).status,409);
  assert.equal(f.inserts.length,0);
 });
+
+// Historical fix 40b5b598
+for(const body of ['Short synthetic reply','Line one\nLine two','日本語と café'])test('A private Gmail reply is durable only after its exact review is confirmed: '+JSON.stringify(body),async t=>{
+ const f=googleFixture();f.enableMail();t.after(f.close);const student='student-a';
+ const op=async(payload:object)=>{const response=await f.request(student,mailApi,'POST',payload);return {status:response.status,data:await response.json() as Reply};};
+ const start=await op({operation:'start'});assert.equal(start.status,200);
+ assert.equal((await f.request(student,await f.approvalPath(new URL(start.data.url),'fixture-a-111111'))).status,303);
+ const pending=await (await f.request(student,mailApi)).json() as {version:string};
+ assert.equal((await op({operation:'confirm',version:pending.version})).status,200);
+ const {version}=await (await f.request(student,mailApi)).json() as {version:string};
+ const selected=await op({operation:'read',mode:'recent',version});
+ const selection=selected.data.headers[0].draftSelection;assert.ok(selection);
+ const count=()=>f.sqlite.prepare("SELECT COUNT(*) n FROM records WHERE kind='student-gmail-reply-draft'").get()!.n;
+ const review=(text:string)=>op({operation:'reviewReplyDraft',version,selection,body:text});
+ const stale=await review(body+' draft');assert.equal(stale.status,200);
+ const current=await review(body);assert.equal(current.status,200);
+ assert.equal(count(),0,'neither client-only review persists a draft');
+ assert.equal((await op({operation:'confirmReplyDraft',version,token:stale.data.token,confirmed:true})).status,409);
+ const saves=await Promise.all([0,1].map(()=>op({operation:'confirmReplyDraft',version,token:current.data.token,confirmed:true})));
+ assert.deepEqual(saves.map(x=>[x.status,x.data.body]),[[200,body],[200,body]]);
+ assert.equal(count(),1);assert.equal(f.inserts.length,0,'private draft confirmation never inserts provider mail');
+});
