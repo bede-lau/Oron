@@ -78,18 +78,19 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 }
 
 /** The acknowledging chat pair and the new finish condition commit together. */
-export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number, conversationId: string) {
-  const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: 'tracking',
+export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number, conversationId: string, verified = false) {
+  const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: verified ? 'verified' : 'tracking',
     ...((plan.target === undefined ? plan.planScope : plan.actionScope) ? {instructionConversationId:conversationId} : {}) };
   if ('stopTracking' in binding) {
     if (binding.stopTracking) binding.state = 'stopped';
     delete binding.stopTracking;
   }
-  return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)),
+  const completion = verified ? ",'$.status','completed','$.completedAt',?" : '';
+  return database.prepare(`UPDATE records SET data=json_set(data,'$.commitment.completionPlan',json(?)${completion}),
     updated_at=MAX(updated_at+1,?) WHERE owner=? AND kind='followup' AND id=? AND updated_at=?
     AND json_extract(data,'$.status') IN ('active','snoozed')
     AND json_extract(data,'$.commitment.conversationId')=?
     AND EXISTS (SELECT 1 FROM records m WHERE m.owner=records.owner AND m.kind='message' AND m.id=?
       AND json_extract(m.data,'$.conversationId')=? AND json_extract(m.data,'$.role')='assistant')`)
-    .bind(JSON.stringify(binding), now, owner, snapshot.id, snapshot.updatedAt, snapshot.originConversationId??conversationId, messageId, conversationId);
+    .bind(JSON.stringify(binding), ...(verified?[now]:[]), now, owner, snapshot.id, snapshot.updatedAt, snapshot.originConversationId??conversationId, messageId, conversationId);
 }

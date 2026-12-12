@@ -2948,7 +2948,7 @@ On Wed, someone wrote:
  assert.equal(f.actionCount(),0);
 });
 
-async function signedWebCommitment(t:import('node:test').TestContext){
+async function signedWebCommitment(t:import('node:test').TestContext,linkFirst=true){
  const f=fixture(t),globals=globalThis as unknown as Data;
  const prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
@@ -2995,14 +2995,15 @@ async function signedWebCommitment(t:import('node:test').TestContext){
  const request='Add a Calendar event called “'+title+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
  await chat(request,'prepare_calendar_booking',{request,contextMode:'new_event',title,date:'2026-10-31',
   startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
- await chat('Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.',
+ const link=()=>chat('Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.',
   'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:title});
+ if(linkFirst)await link();
  const status=()=>chat('How’s “'+task+'” going?','read_owner_commitments',{operation:'named_status',position:null,title:task});
  const saved=()=>JSON.parse(String(f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get()?.data));
- assert.equal(saved().commitment.completionPlan.state,'tracking');
+ if(linkFirst)assert.equal(saved().commitment.completionPlan.state,'tracking');
  const [action]=await ownerActions().list('owner');
  const switchChat=async(id:string)=>{conversationId=id;await conversationStore(db()).create('owner',id);};
- return {f,post,chat,switchChat,status,action,source,saved,deferred,task};
+ return {f,link,post,chat,switchChat,status,action,source,saved,deferred,task};
 }
 
 for(const mode of ['named','numbered','local status','expired','interrupted','changed','conflict','removed','refresh','another chat','fixed expiry','number conflict','negated','completed'] as const)
@@ -3067,6 +3068,75 @@ test('selected commitment follow-up in web chat: '+mode,async t=>{
  assert.equal((await ownerActions().get('owner',action.id)).status,mode==='completed'?'succeeded':'draft');
  while(deferred.length)await Promise.allSettled(deferred.splice(0));
  assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,mode==='completed'?1:0);assert.equal(f.telegram.length,0);
+});
+
+for(const mode of ['verified','unknown','changed receipt','changed payload','withdrawn proof','snoozed','storage failure'] as const)
+test('web commitment readback when linked after Calendar execution: '+mode,async t=>{
+ const {f,post,status,action,source,saved,link}=await signedWebCommitment(t,false);
+ const path='actions/'+action.id+'/';
+ const inspected=await post(path+'inspect',{revision:action.revision});
+ f.loseWriteResponse=mode==='unknown';
+ const result=await post(path+'confirm',{revision:inspected.revision});
+ assert.equal(result.status,mode==='unknown'?'unknown':'succeeded');
+ assert.equal(saved().status,'active');
+ assert.equal(saved().commitment.completionPlan,undefined);
+ if(mode==='snoozed')f.sqlite.exec("UPDATE records SET data=json_set(data,'$.status','snoozed') WHERE kind='followup'");
+ const withdraw="UPDATE records SET data=json_set(data,'$.receipt.verified',json('false')) WHERE kind='action'";
+ if(mode==='changed receipt')f.sqlite.exec(withdraw);
+ if(mode==='changed payload')f.sqlite.exec("UPDATE records SET data=json_set(data,'$.payload.location','changed') WHERE kind='action'");
+ if(mode==='storage failure'){
+  const messages=()=>f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='message'").get()?.n;
+  const before=messages();
+  f.sqlite.exec(`CREATE TEMP TRIGGER fail_link BEFORE UPDATE ON records
+   WHEN OLD.kind='followup' AND json_extract(NEW.data,'$.status')='completed'
+   BEGIN SELECT RAISE(ABORT,'link storage failure'); END`);
+  await assert.rejects(link());
+  assert.equal(saved().status,'active');
+  assert.equal(saved().commitment.completionPlan,undefined);
+  assert.equal(messages(),before);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='commitment-proof'").get()?.n,0);
+  f.sqlite.exec('DROP TRIGGER fail_link');
+  assert.match((await link()).reply.summary,/^Done.*verified/);
+  assert.equal(saved().status,'completed');
+ }else if(mode==='withdrawn proof'){
+  const prepare=environment.DB.prepare;
+  let changed=false;
+  environment.DB.prepare=(sql:string)=>{
+   if(!changed&&sql.includes("SELECT ?,?,'commitment-proof'")){
+    changed=true;
+    f.sqlite.exec(withdraw);
+   }
+   return prepare(sql);
+  };
+  try { await assert.rejects(link(),/changed|conflict/i); } finally {environment.DB.prepare=prepare;}
+  assert.ok(changed);
+  assert.equal(saved().status,'active');
+  assert.equal(saved().commitment.completionPlan,undefined);
+  assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='commitment-proof'").get()?.n,0);
+ }else{
+  const answer=await link();
+  if(mode==='unknown'){
+   assert.equal(saved().status,'active');
+   assert.equal(saved().commitment.completionPlan.state,'tracking');
+   await post(path+'reconcile',{});
+   assert.equal(saved().status,'completed');
+  }else if(mode==='verified'||mode==='snoozed'){
+   assert.equal(saved().status,'completed',answer.reply.summary);
+   assert.equal(saved().commitment.completionPlan.state,'verified');
+   assert.equal(saved().commitment.completionPlan.instructionMessageId,answer.id);
+   assert.ok(Number.isSafeInteger(saved().completedAt));
+   assert.match(answer.reply.summary,/^Done.*verified/);
+   const url='https://calendar.google.com/event?eid='+f.inserted[0].id;
+   assert.deepEqual(answer.reply.sources.map((s:Data)=>s.url),[url]);
+   assert.deepEqual(new Set((await status()).reply.sources.map((s:Data)=>s.url)),new Set([source,url]));
+  }else{
+   assert.equal(saved().status,'active');
+   assert.equal(saved().commitment.completionPlan,undefined);
+   assert.doesNotMatch(answer.reply.summary,/^Done/);
+  }
+ }
+ assert.equal(f.inserted.length,1);
+ assert.equal(f.telegram.length,0);
 });
 
 for(const mode of ['confirm','execute','reconcile','repair'] as const)

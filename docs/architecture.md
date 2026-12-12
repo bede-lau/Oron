@@ -1056,3 +1056,7 @@ The model selects a link with a literal commitment name and no plan title for â€
 ## Single-plan completion
 
 The commitment policy checks the owner's full finish clause independently of the model's proposed plan name. Only verification of one reviewed plan can be represented by a plan binding. Additional requirements must leave the commitment unchanged, including when the owner explicitly names a plan in another chat. Provider dispatch and receipt checks use the existing interfaces.
+
+## Verify a finish condition at link time
+
+The outcome reader can return a verified binding within its private evidence guard. A direct effect requires an approved payload, exact target and verified provider receipt. A completed plan requires every action and its matching receipt, with the same transactional check used by scheduled settlement. The conversation transaction admits that proof and saves the reply, instruction and completion together. Pending results keep their existing recovery paths. A reply or Google Task completion always requires independent observation.

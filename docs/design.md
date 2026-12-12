@@ -1377,3 +1377,7 @@ Use the isolated web cases in workflow-chat.test.ts. Capture the promise in one 
 ## Compound commitment conditions
 
 Vary a named plan's verification clause through the signed owner web turn with two reviewed plans and a third conversation holding the commitment. Ordinary punctuation and a polite ending must preserve the exact named run. A second subject, a second verification, an alternative, a dependent event, a separate line or a receipt requirement must trigger clarification with no saved binding, action or provider call.
+
+## Check a commitment linked after execution
+
+Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.

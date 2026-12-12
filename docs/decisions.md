@@ -1430,3 +1430,7 @@ Local discovery could silently attach an unrelated plan after the owner viewed o
 ## A named plan must account for the whole finish condition
 
 A name identifies a plan. It cannot make unrelated requirements part of that plan's receipts. The existing single-plan policy now checks the full verification clause before saving a binding. A suffix-only check would still accept two subjects sharing the verb. Ask for clarification when a request exceeds the supported condition. Keep routing, provider adapters, confirmation and settlement unchanged.
+
+## Close a newly linked promise when its result is already verified
+
+An owner can link a commitment after approving and completing the action. Waiting for another scheduler pass leaves the next reply out of date. Add an optional verified binding to the internal transaction proof. Save the acknowledgement and completed commitment together only if the exact receipt and all existing authority checks still hold. A verified send or task creation is insufficient when the owner wants a reply or task completion. Those conditions stay with the existing observers. No tool schema, provider, model or execution policy changes.
