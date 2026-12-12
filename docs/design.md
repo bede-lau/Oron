@@ -1305,3 +1305,7 @@ Check exact equality, scope filters, mixed currency scales and category privacy 
 | From ranking to neighbor lookup | Preserve ranking, recheck each parent, pair by original slot even across missing neighbors or split reads. | Tied timestamps in 25 conversations, both directions, partial source admission, deletion and a scope change immediately before lookup. |
 | Bounded projections | Handle a D1 result-size failure by halving independent sets of keys. Keep their order and stop on a single failed key or any other error. | Conversation read counts, forced splits, unrelated storage failure, memory evidence, conflicts and legacy source hydration. |
 | Recall through chat | Return the same private history context, model requests and stored projection for equivalent fixtures. | Signed local Worker comparisons, simulated inference and actual local D1 queries. |
+
+### 12 December · Shell style ownership
+
+Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.

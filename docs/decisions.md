@@ -1358,3 +1358,7 @@ Keep the calculation and explanation separate. Use the saved target, month, curr
 ## Batch exact chronological neighbors after parent validation
 
 A read per hit repeated database trips within each ranked group. A join at initial selection would lose the later parent recheck. Instead, bind up to eight requested positions and use the existing directional tuple order for each one. Apply scope after selecting that one row, since filtering first can expose farther context. A common read-only split handles oversize independent projections without changing their SQL policies. Each successful subread has its own snapshot. Existing history revision checks still govern final use and persistence.
+
+### 12 December · Shell style ownership
+
+Remove the earlier rail, banner and typing indicator styles after checking the current class producers and compiled client. Keeping generic classes such as `.account` and `.banner` would style unrelated future elements. Retain shared navigation rules and prune only the retired members of selector lists. The remaining `.chat-context button` preserves the specificity contributed by `.banner button` in the transition list.

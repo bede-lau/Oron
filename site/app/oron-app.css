@@ -4,7 +4,7 @@
    1 Tokens      one scale for space, type, radius, elevation, motion
    2 Base        resets that survive Tailwind preflight
    3 Primitives  buttons, fields, cards, badges, empty states
-   4 Shell       sidebar, page frame, banners
+   4 Shell       workspace, page frame, feedback
    5 Surfaces    chat, brief, memory, sources, drafts, settings, wiki
    6 Motion      keyframes + the reduced-motion contract
    7 Responsive  tablet, phone, safe areas, forced colours
@@ -269,7 +269,6 @@ svg {
   stroke-width: 1.5px;
 }
 
-.brand svg,
 .primary-button svg,
 .message-avatar svg {
   stroke-width: 2px;
@@ -661,72 +660,10 @@ img {
   background: var(--bg);
 }
 
-/* --- Sidebar -------------------------------------------------------------- */
-
-.sidebar {
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  font-size: var(--fs-16);
-  font-weight: var(--fw-bold);
-  letter-spacing: var(--tracking-tighter);
-  flex: none;
-}
-
 nav {
   display: grid;
   gap: var(--s-1);
   flex: none;
-}
-
-/* A 2px rail scales in on the active row. Colour and weight also change, so
-   the rail is reinforcement rather than the only signal. */
-
-.account {
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
-  border-top: 1px solid var(--border);
-  padding-top: var(--s-5);
-  min-width: 0;
-}
-
-.avatar {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--surface-3);
-  font-size: var(--fs-12);
-  font-weight: var(--fw-bold);
-  color: var(--text-2);
-  flex: none;
-}
-
-.account > div {
-  min-width: 0;
-}
-.account strong,
-.account small {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.account strong {
-  font-size: var(--fs-13);
-  font-weight: var(--fw-semibold);
-}
-.account small {
-  margin-top: var(--s-1);
 }
 
 /* --- Page frame ----------------------------------------------------------- */
@@ -783,65 +720,6 @@ nav {
   color: var(--text-3);
   max-width: var(--measure);
 }
-
-/* --- Banners -------------------------------------------------------------- */
-
-.banner {
-  position: fixed;
-  z-index: 50;
-  top: var(--s-5);
-  left: 50%;
-  transform: translateX(-50%);
-  padding: var(--s-4) var(--s-4) var(--s-4) var(--s-5);
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
-  font-size: var(--fs-13);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-snug);
-  border-radius: var(--r-lg);
-  box-shadow: var(--sh-4);
-  max-width: min(520px, calc(100vw - var(--s-8)));
-  transform-origin: top center;
-  animation: banner-in var(--d-enter) var(--ease-out) both;
-}
-
-.banner > span {
-  flex: 1;
-}
-
-.banner button {
-  border: 0;
-  padding: var(--s-2);
-  margin: calc(var(--s-2) * -1) calc(var(--s-2) * -1) calc(var(--s-2) * -1) 0;
-  background: transparent;
-  display: grid;
-  place-items: center;
-  color: inherit;
-  border-radius: var(--r-sm);
-  opacity: 0.65;
-  transition:
-    opacity var(--d-hover) ease,
-    background-color var(--d-hover) ease;
-}
-.banner button:hover {
-  opacity: 1;
-  background: rgb(0 0 0 / 0.06);
-}
-
-.error-banner {
-  background: var(--danger-soft);
-  color: var(--danger);
-  border: 1px solid var(--danger-border);
-}
-
-.notice-banner {
-  background: var(--success-soft);
-  color: var(--success);
-  border: 1px solid var(--success-border);
-}
-
-/* Inline variant for feedback that belongs beside the control that caused it. */
 
 /* --- Boot / error --------------------------------------------------------- */
 
@@ -1122,25 +1000,6 @@ nav {
   font-size: var(--reply-body-size, 1rem);
   line-height: var(--reply-body-leading, 1.7);
   font-style: italic;
-}
-
-.thinking {
-  padding: var(--s-4) var(--s-5);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  display: inline-flex;
-  gap: var(--s-2);
-  align-items: center;
-  box-shadow: var(--sh-1);
-  align-self: flex-start;
-}
-.thinking i {
-  width: 5px;
-  height: 5px;
-  background: var(--text-4);
-  border-radius: 50%;
-  animation: thinking-pulse 1.3s var(--ease-inout) infinite;
 }
 
 .empty-chat {
@@ -1763,50 +1622,6 @@ nav {
    Every keyframe moves transform and opacity only. Nothing starts at scale 0.
    ========================================================================== */
 
-@keyframes message-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 8px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes fade-rise {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 6px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, -6px, 0) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes banner-in {
-  from {
-    opacity: 0;
-    transform: translate3d(-50%, -10px, 0) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(-50%, 0, 0) scale(1);
-  }
-}
-
 @keyframes pop-in {
   from {
     opacity: 0;
@@ -1815,18 +1630,6 @@ nav {
   to {
     opacity: 1;
     transform: translateX(-50%) scale(1);
-  }
-}
-
-@keyframes thinking-pulse {
-  0%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  40% {
-    transform: translateY(-3px);
-    opacity: 1;
   }
 }
 
@@ -1854,21 +1657,6 @@ nav {
   .oron-shell {
     display: block;
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
-  }
-
-  /* The sidebar becomes a bottom tab bar that grows with the safe area. */
-  .sidebar {
-    position: fixed;
-    z-index: 30;
-    bottom: 0;
-    top: auto;
-    display: block;
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-  }
-
-  .brand {
-    display: none;
   }
 
   nav {
@@ -1976,22 +1764,10 @@ nav {
 
 [hidden] { display: none !important; }
 .eyebrow { font-size: var(--fs-12); letter-spacing: .1em; }
-.section-description { color: var(--text-3); font-size: var(--fs-14); margin: 0; }
 .page-header h1:focus { outline: none; }
-
-/* Deep navigation anchors the quieter working canvas. */
-.sidebar {
-  gap: 0;
-}
-.brand { height: auto; padding: 0 12px; }
-.brand > div { display: grid; gap: 2px; }
-.brand > div > span { line-height: 1.2; }
-.brand small { font-weight: 400; letter-spacing: 0; }
 
 /* Toasts share one stack, so simultaneous feedback cannot cover itself. */
 .notification-stack { position: fixed; z-index: 50; top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
-.notification-stack .banner { position: relative; top: auto; left: auto; transform: none; width: 100%; max-width: none; pointer-events: auto; }
-.banner button { min-width: 32px; min-height: 32px; }
 
 /* The first conversation has useful starting points, with context one tap away. */
 .chat-head { padding-inline: 32px; background: var(--surface); }
@@ -2020,7 +1796,6 @@ nav {
 /* The brief has an editorial reading surface and a practical context column. */
 .brief-overview { overflow: hidden; }
 .brief-intro { display: flex; align-items: flex-start; flex-direction: column; }
-.brief-sun { display: grid; place-items: center; width: 62px; height: 62px; background: var(--warn-soft); color: var(--warn); border-radius: 20px; margin-bottom: 32px; }
 .brief-intro > p { line-height: 1.7; }
 .brief-intro small { font-size: 12px; color: var(--text-3); margin-top: 16px; max-width: 38ch; }
 .brief-context { display: flex; flex-direction: column; align-items: flex-start; }
@@ -2047,13 +1822,11 @@ nav {
 }
 
 @media (max-width: 760px) {
-  .sidebar { border-top: 1px solid var(--border); }
   .empty-chat > p { margin-top: 12px; }
   .suggestions button { display: grid; grid-template-columns: 24px 1fr; column-gap: 12px; row-gap: 2px; min-height: 68px; padding: 12px 16px; border-radius: 12px; }
   .suggestions button > svg { align-self: center; }
   .suggestions button strong { font-size: 14px; margin: 0; }
   .suggestions button > span { font-size: 12px; }
-  .brief-sun { margin-bottom: 20px; }
   .brief-context > p { width: 100%; }
   .settings-actions { flex-wrap: wrap; }
   .notification-stack { top: 8px; }
