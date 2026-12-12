@@ -1025,6 +1025,10 @@ Student admission combines static and active invited access. The existing STUDEN
 
 The appointment workflow runs the existing signed student tests on a clean Ubuntu runner. Pull the MySQL and Easy!Appointments images by digest before constructing the internal Docker network. The current harness exposes only the loopback bridge with the test instance identity. No new app permission, connector, dependency or deployed service.
 
+## Resume a reviewed plan from its status
+
+A direct owner turn can refer to the immediately preceding plan status or review. The router sees an availability flag and a private placeholder. The server resolves the run, source conversation, original message pair, plan hash and revision from the saved reply. Every read checks current privacy, lineage, account and action state. A review also checks the displayed action, revision and kind. A receipt check cannot replace an approval. The original 15-minute deadline survives status refreshes. After expiry, a status request may freshly resolve a single plan in the current conversation. The preceding run ID can only veto a mismatch. An expired reference cannot reopen an approval or search a different conversation.
+
 ### 12 December · Answer retries and root styles
 
 The learning store owns discovery and atomic lease claims after a reply. Its shared storage predicate lets D1 limit discovery to a sparse subset of the owner's outbox. Only the existing eligibility and lease checks decide whether a record can be processed. The summary still counts all failed entries, including terminal failures. The schema extension is additive, and older Workers can ignore it.

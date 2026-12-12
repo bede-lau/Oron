@@ -1395,6 +1395,10 @@ Docker Desktop failed a bounded engine check and a direct socket ping. Keep Oron
 
 Run only on relevant pull requests or manual dispatch. The job needs read-only checkout, no hosted secrets and no deployed provider. Leave the laptop's Docker state alone. Exercise test bookings and a move without requesting a cancellation.
 
+## Preserve the selected plan across short follow-ups
+
+A named status from another conversation could be followed by a review of the newest local plan. Store a short-lived reference on the status reply and resolve the original run directly, even when newer plans exist. Repeating a title can be ambiguous and exposing private history to the selector is unnecessary. If the draft or check changed, request a fresh review. Execution still requires separate approval.
+
 ### 12 December · 1. Skip terminal outbox history in retry discovery
 
 Two candidate claims after an answer could require inspecting every older failure. An index on raw JSON status would risk failing migration on old malformed payloads. A separate queue would require another transactional write and recovery path. Instead migration 0017 adds a partial index with the same owner, kind and update-time keys as the owner record index. It retains noncanonical data so eligibility and error handling stay in the original predicate. The additional cost is index maintenance on eligible or noncanonical records and a filter on outbox writes. The planner can fall back to the previous index before migration. Existing writes, expiry, diagnostics and retry limits keep their contracts.
