@@ -916,3 +916,9 @@ A direct reference such as “the talk” can bind a single upload on the curren
 The student workspace selects the capture capability from the current grant. The composer mounts one capture panel beside the unsent message. Students who have capture without chat retain their standalone panel. The panel sends evidence only through the signed capture route. Explicit extraction uses the existing restricted attachment reader. XLSX inspection runs in memory. Public links use the bounded event readers. None of those sources are copied to the conversation or grant Google access.
 
 For an approved timed event, the server reconstructs a one-time study reminder from the sealed title, start and zone. The local time must map back to exactly the reviewed instant. The event UID and review revision fence a single encrypted record and a content-free receipt. Existing deadline batches use the same workspace-only restriction. No new database, provider, job, Google permission or outbound delivery path is introduced.
+
+## Sourced Calendar answers in owner chat
+
+The chat handler offers a scoped model choice for a short answer to the immediately preceding review. Only the pending state and redacted reply go to this selector. The file, question and conversation history stay outside it. Other workspace requests take priority. The model can return to ordinary chat or ask for clarity. Selecting review carries no permission to create a draft, write an event or make a booking.
+
+The existing private review stores a parallel array of questions beside the owner's corrections. Extraction uses corresponding entries to distinguish a start time from an end time. Questions are untrusted context. Original evidence is rechecked and the original 15-minute deadline stays fixed. A changed saved document requires a new review. No migration, new provider, new storage or change to pricing is required.

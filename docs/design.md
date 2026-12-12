@@ -1178,3 +1178,13 @@ The router may see a bounded description of a provider request. The caption and 
 | Recovery | A lost receipt offers the same request again. Stale or expired reviews require a new source review. | Synthetic signed requests and compiled Worker with two separate granted accounts |
 
 Existing active event reviews keep their original format for static roster accounts. Invited students had no prior capture tickets. The change adds no migration. Live enrollment, provider accuracy and production latency remain separately measured.
+
+## Sourced Calendar clarification checks
+
+| Component | Contract and extension | Protected behavior | Local evidence |
+| --- | --- | --- | --- |
+| Owner chat and turn router | A pending question adds an isolated selection between review, ordinary chat and clarification | No review after expiry or a different source selection. The selector receives no file metadata or history. | Plain time, prefixed time, greeting, ambiguity and expiry fixtures |
+| Attachment extraction | The review carries up to eight answers and their questions. Old answers have a null question when unknown. | The model sees only the selected evidence and review context. A question cannot authorize a write. | Two distinct times, original title, citation, one unapproved draft and zero provider writes |
+| Source and presentation | Validate the original revision before extraction. Use the question as both summary and follow-up for existing duplicate suppression. | Revision changes require a fresh selection. Unresolved booking offers keep their separate warning. | Changed revision, changed selection and exact summary checks |
+
+The direct local checks exercise the shared chat entry point with simulated model choices. Production interpretation accuracy and response latency require separate evidence.

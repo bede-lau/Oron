@@ -1252,3 +1252,13 @@ Accept current invitation-backed grants for capture and deadline review. Retain 
 ### 12 December · Check notice expiry at the database write
 
 An expiry check using only the Worker's earlier timestamp let a review expire while the write queued. The API returned a conflict but the database contained a reminder and receipt. The single conditional insert now compares the database clock with the earlier of the review expiry and first due instant. At equality it writes neither row. This applies to both single notices and workbook batches.
+
+## 2026-12-12 · Keep sourced Calendar questions paired with their answers
+
+A time alone can answer either the start or the end question. Keep the ordered question alongside each correction in the existing private review, bounded by the same eight corrections and original expiry. Legacy corrections have unknown questions. An isolated model selection may pass the current text to the existing review when a question is open. Its alternatives are clarification and ordinary chat. A time parser could confuse the fields and a general conversation replay would disclose unrelated history. The router needs only the pending state. Original evidence and question text stay inside extraction. The actual question is the reply, with the old prefixed control still accepted. Preparation, provider booking and approval remain separate.
+
+## 12 December · Preserve v401 and pair Calendar answers with their questions
+
+Build the student release on the exact published v401 source (Desktop 5fb91a58, Sites ab4d475d). The shared route guard checks the specific capability against the signed grant before and after work. Only the explicit invitation capabilities use grant-based checks. The owner privacy revision, prior student admission, provider permissions and the write-time source and notice expiry rules remain in force.
+
+Include the Calendar correction from aa083209. A short answer can complete the previous unexpired question about a selected source. Provider offers retain their separate booking limits, and answering never approves a Calendar write. Local response checks use Node, SQLite and the compiled Worker. The existing hosted UI fixtures use headless WebKit to keep Chrome out of this test path.

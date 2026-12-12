@@ -453,3 +453,7 @@ Invited students can open Attach a notice without sending a message. A notice, p
 The focused signed checks passed 31 cases with two optional skips. The first local Worker run encountered a SQLite shared-memory disk error during setup. The rerun passed all three compiled cases, including an actual XLSX file, a peer denial and repeat approval returning the same private reminder. TypeScript passed after correcting the receipt type. The account tests used fixtures. Production and two real student accounts remain separate gates.
 
 The additional exact-expiry test first reproduced two hidden rows after a rejected review. With the database clock guard, the same test found zero rows. The focused lightweight suite now passes 32 cases with two optional skips. The combined release preserves v400 and uses signed HTTP, SQLite and compiled Worker tests without starting a browser.
+
+### 12 December · Student workflows and Calendar replies on v401
+
+The initial #290 head 4f869201 passed hosted CI on the v400 base. Production advanced independently to v401. Reconciled 14 conflicting files on 5fb91a58 and included Calendar correction aa083209. Early attempts during the merge encountered unresolved imports. After resolution 71 owner checks and 157 student checks passed, with six skips, and TypeScript passed. With the Calendar changes in place 128 local response and routing checks passed with two skips. Compiled and hosted verification of the combination remain release gates. No real student accounts or live Telegram messages were used.
