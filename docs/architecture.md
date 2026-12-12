@@ -974,3 +974,7 @@ The Telegram relay is a separately packaged, stateless webhook worker. Its entry
 Source reads and guarded writes accept numeric milliseconds or valid calendar instants. An absent deadline stays unrestricted. A date or clock without a zone uses UTC. Explicit offsets may include or omit their colon. Only exact midnight may use hour 24. Inside a write, evaluate the source and inherited references at the existing admission cutoff with no separate permission read. The SQL predicate keeps parsing in single-row common table expressions so that nested proofs fit D1's expression limit.
 
 Memory review expiry and watch tombstone expiry use separate partial indexes on update time. They cover only the retained record kind for the respective cleanup. Existing expiry predicates and the 100-row watch cap remain authoritative. No new provider route or permission is introduced.
+
+## Immediate web commitment settlement
+
+The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.
