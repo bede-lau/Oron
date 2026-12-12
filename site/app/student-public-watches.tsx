@@ -13,6 +13,7 @@ const techCrunchFeedUrl='https://techcrunch.com/feed/';
 const oglUrl='https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/';
 type RetailMerchant='swish'|'hoopsfix';
 const clothingSizes=['S','M','L','XL','XXL'] as const;
+type ReviewDetails=Omit<StudentWatchReview,'channel'>;
 type Source=NonNullable<StudentWatchReview['source']>|'page';
 type YouTubeVideoProof=NonNullable<StudentWatchReview['youtubeVideo']>;
 const reviewNames:Record<Source,string>={'public-topic':'Review topic watch','vortex-concerts':'Review concert watch','hope-anchor-concerts':'Review Hope & Anchor watch','sec-filings':'Review filing watch',page:'Review public page watch','retail-price':'Review price watch','wordpress-posts':'Review blog watch','techcrunch-news':'Review TechCrunch news watch','govuk-apprenticeships':'Review GOV.UK apprenticeship news watch','google-news':'Review Google News watch','slc-news':'Review news watch','youtube-uploads':'Review channel watch','tfl-line':'Review Tube watch','premier-league-results':'Review Premier League results watch','premier-league-fixtures':'Review Premier League fixtures watch','lemmy-community':'Review Lemmy.World community watch'};
@@ -29,20 +30,20 @@ function venueWatchName(phrase?:string,source:Source='vortex-concerts'){return (
 function venueRowName(row:StudentWatchView){const name=row.source==='hope-anchor-concerts'?'Hope & Anchor (Islington)':'Vortex Jazz Club';return row.status==='revoked'?'Revoked '+name+' watch':venueWatchName(row.phrase,row.source);}
 function verifiesChannel(source:Source){return source==='sec-filings'||venueSource(source)||source==='public-topic';}
 const topicName=(row:StudentWatchView)=>row.query||'Public topic watch';
-function wordpressBlogName(value:StudentWatchReview|StudentWatchView){return value.blog?.title||(value.url==='https://terrytao.wordpress.com/'?'What’s new by Terence Tao':'WordPress.com blog');}
+function wordpressBlogName(value:ReviewDetails|StudentWatchView){return value.blog?.title||(value.url==='https://terrytao.wordpress.com/'?'What’s new by Terence Tao':'WordPress.com blog');}
 function retailerFromUrl(value:string):RetailMerchant|null{
  try{const url=new URL(value);if(url.protocol!=='https:')return null;if(url.hostname==='hoopsfix.store')return 'hoopsfix';if(url.hostname==='swishbasketball.co.uk')return 'swish';}catch{}
  return null;
 }
-function retailMerchant(value:StudentWatchReview|StudentWatchView):RetailMerchant{return value.terms?.merchant==='hoopsfix'||retailerFromUrl(value.url)==='hoopsfix'?'hoopsfix':'swish';}
-function retailSize(value:StudentWatchReview|StudentWatchView){return retailMerchant(value)==='hoopsfix'?'size '+value.terms?.size:'UK '+value.terms?.size;}
-function retailIdentity(value:StudentWatchReview|StudentWatchView){return retailMerchant(value)==='hoopsfix'?'Same Hoopsfix product: '+value.terms?.title+' · size '+value.terms?.size:'Same SwiSh variant: '+value.terms?.title+' · UK size '+value.terms?.size;}
-function retailWatchName(value:StudentWatchReview|StudentWatchView){return (retailMerchant(value)==='hoopsfix'?'Hoopsfix':'SwiSh')+' · '+value.terms?.title+' · '+retailSize(value)+' · target £'+((value.terms?.targetPence??0)/100).toFixed(2)+' GBP';}
+function retailMerchant(value:ReviewDetails|StudentWatchView):RetailMerchant{return value.terms?.merchant==='hoopsfix'||retailerFromUrl(value.url)==='hoopsfix'?'hoopsfix':'swish';}
+function retailSize(value:ReviewDetails|StudentWatchView){return retailMerchant(value)==='hoopsfix'?'size '+value.terms?.size:'UK '+value.terms?.size;}
+function retailIdentity(value:ReviewDetails|StudentWatchView){return retailMerchant(value)==='hoopsfix'?'Same Hoopsfix product: '+value.terms?.title+' · size '+value.terms?.size:'Same SwiSh variant: '+value.terms?.title+' · UK size '+value.terms?.size;}
+function retailWatchName(value:ReviewDetails|StudentWatchView){return (retailMerchant(value)==='hoopsfix'?'Hoopsfix':'SwiSh')+' · '+value.terms?.title+' · '+retailSize(value)+' · target £'+((value.terms?.targetPence??0)/100).toFixed(2)+' GBP';}
 function hoopsfixSizeFromUrl(value:string):string{
  try{const size=new URL(value).searchParams.get('attribute_pa_size');return size&&clothingSizes.includes(size.toUpperCase() as typeof clothingSizes[number])?size.toUpperCase():'';}catch{return '';}
 }
 function googleNewsName(value:{query?:string}){return value.query?'Google News (UK) · '+value.query:'Google News (UK)';}
-function youtubeVideoProof(value:StudentWatchReview):YouTubeVideoProof|null{
+function youtubeVideoProof(value:ReviewDetails):YouTubeVideoProof|null{
  const proof=value.youtubeVideo;
  if(!proof||typeof proof!=='object'||typeof proof.url!=='string'||typeof proof.channelUrl!=='string'||typeof proof.channelName!=='string'||!proof.channelName.trim()||typeof proof.title!=='string'||!proof.title.trim()||!Number.isFinite(proof.checkedAt))return null;
  try{
@@ -76,8 +77,8 @@ const isFootballFixture=(value:unknown):value is FootballFixture=>{
 };
 const footballFixtures=(value:{source?:Source})=>value.source==='premier-league-fixtures';
 const footballSource=(value:Source|undefined)=>value==='premier-league-results'||value==='premier-league-fixtures';
-function footballName(value:StudentWatchReview|StudentWatchView){return footballOf(value)?.name||(footballFixtures(value)?'Premier League fixtures':'Premier League results');}
-function footballSeason(value:StudentWatchReview|StudentWatchView){const football=footballOf(value);return football?'Season '+football.season+'/'+String(football.season+1).slice(-2):null;}
+function footballName(value:ReviewDetails|StudentWatchView){return footballOf(value)?.name||(footballFixtures(value)?'Premier League fixtures':'Premier League results');}
+function footballSeason(value:ReviewDetails|StudentWatchView){const football=footballOf(value);return football?'Season '+football.season+'/'+String(football.season+1).slice(-2):null;}
 function deleteWatchName(value:DeleteWatch){
  if(value.source==='public-topic')return value.query||'Public topic watch';
  if(venueSource(value.source))return venueWatchName(value.phrase,value.source);
@@ -219,6 +220,15 @@ function ScheduleEditor({row,onSaved}:{row:StudentWatchView;onSaved:(row:Student
   {error&&<p role="alert">{error}</p>}
  </form>;
 }
+export function WatchReviewDetails({review,telegram}:{review:ReviewDetails;telegram:boolean}){
+ const reviewedYouTubeVideo=youtubeVideoProof(review);
+ return <>
+  <h3>Review your watch</h3>{review.source==='public-topic'?<><p>Public topic</p><p>{review.query}</p><p>After confirmation, the search provider receives this topic on each check. Keep personal details out of the query.</p></>:review.source==='hope-anchor-concerts'?<><p>{venueWatchName(review.phrase,review.source)}</p><p>Official event listings: <a href={review.url} target="_blank" rel="noopener noreferrer">Hope &amp; Anchor, Islington</a></p></>:review.source==='retail-price'?<><p>{retailWatchName(review)}</p><p>Verified retailer URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='govuk-apprenticeships'?<><p>GOV.UK apprenticeship news</p><p><a href={review.url} target="_blank" rel="noopener noreferrer">Open the official GOV.UK feed</a></p><p>Contains public sector information licensed under the <a href={oglUrl} target="_blank" rel="noopener noreferrer">Open Government Licence v3.0</a></p></>:review.source==='wordpress-posts'?<><p>{wordpressBlogName(review)}</p><p>Canonical blog URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='techcrunch-news'?<><p>TechCrunch news</p><p>Official RSS feed: <a href={techCrunchFeedUrl} target="_blank" rel="noopener noreferrer">{techCrunchFeedUrl}</a></p></>:review.source==='lemmy-community'?<><p>{review.lemmy?.title??'Lemmy.World community'}</p><p>Community: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='google-news'?<><p>{googleNewsName(review)}</p><p>UK English RSS: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:footballSource(review.source)?<><p>{footballName(review)} · {footballSeason(review)}</p><p>{review.source==='premier-league-fixtures'?'Upcoming fixtures and kickoff changes from the current and next matchweeks. OpenLigaDB is community-maintained; timing and coverage can be incomplete or delayed.':'Final scores from the current and previous matchweeks only.'} <a href={review.url} target="_blank" rel="noopener noreferrer">OpenLigaDB</a> · ODbL 1.0</p></>:<>{review.source&&<p>{venueSource(review.source)?venueWatchName(review.phrase,review.source):review.source==='sec-filings'?filingWatchName(review.url):review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.source==='youtube-uploads'&&reviewedYouTubeVideo?null:review.url}</p></>}{review.source==='youtube-uploads'&&reviewedYouTubeVideo&&<div className="grid gap-1"><p>Selected public video: <a href={reviewedYouTubeVideo.url} target="_blank" rel="noopener noreferrer">{reviewedYouTubeVideo.title}</a></p><p>Verified channel: <a href={reviewedYouTubeVideo.channelUrl} target="_blank" rel="noopener noreferrer">{reviewedYouTubeVideo.channelName}</a></p><p>This watch checks future public uploads from this channel. Edited videos and changes to the selected video are outside this watch.</p></div>}<p>{review.coverage}</p>{review.source==='wordpress-posts'&&<p>Only this verified blog is monitored.</p>}<p>Every {watchInterval(review.hours)} · {telegram?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
+   {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
+   <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
+ </>;
+}
+
 export default function StudentWatches({telegram=false,secFilings=false,studyGoals=false}:{telegram?:boolean;secFilings?:boolean;studyGoals?:boolean}){
  const [rows,setRows]=useState<StudentWatchView[]>([]),[url,setUrl]=useState(''),[hours,setHours]=useState(6),[notify,setNotify]=useState(false);
  const [endDate,setEndDate]=useState(''),[endZone,setEndZone]=useState('Europe/London');
@@ -261,7 +271,11 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
  useEffect(()=>{
   const controller=new AbortController();
   void readWatchList(controller.signal).catch(()=>{if(!controller.signal.aborted)setError('Could not load your watches.');});
-  return ()=>controller.abort();
+  const saved=()=>{void readWatchList(controller.signal).catch(()=>{
+   if(!controller.signal.aborted)setError('Could not refresh saved watches. Reload to see the latest list.');
+  });};
+  window.addEventListener('oron-student-watch-saved',saved);
+  return ()=>{controller.abort();window.removeEventListener('oron-student-watch-saved',saved);};
  },[readWatchList]);
  async function act(fn:()=>Promise<void>){
   if(busy)return;
@@ -368,7 +382,6 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
    }catch{setError('We could not confirm deletion. Refresh the saved watch status before trying again.');}
   }finally{setBusy(false);}
  };
- const reviewedYouTubeVideo=review?youtubeVideoProof(review):null;
  return <Card render={<section/>} className="settings-card space-y-3" aria-labelledby="student-watches-title">
   <h2 ref={watchTitle} id="student-watches-title" tabIndex={-1} className="text-lg font-semibold">Public page watches</h2>
   <p>Choose a source and how often Oron should check it.</p>
@@ -400,9 +413,7 @@ export default function StudentWatches({telegram=false,secFilings=false,studyGoa
   {error&&<p role="alert">{error}</p>}
   <p role="status" className="sr-only">{notice?.message}</p>
   {review?<section aria-label={reviewNames[review.source??'page']}>
-  <h3>Review your watch</h3>{review.source==='public-topic'?<p>{review.query}</p>:review.source==='hope-anchor-concerts'?<><p>{venueWatchName(review.phrase,review.source)}</p><p>Official event listings: <a href={review.url} target="_blank" rel="noopener noreferrer">Hope &amp; Anchor, Islington</a></p></>:review.source==='retail-price'?<><p>{retailWatchName(review)}</p><p>Verified retailer URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='govuk-apprenticeships'?<><p>GOV.UK apprenticeship news</p><p><a href={review.url} target="_blank" rel="noopener noreferrer">Open the official GOV.UK feed</a></p><p>Contains public sector information licensed under the <a href={oglUrl} target="_blank" rel="noopener noreferrer">Open Government Licence v3.0</a></p></>:review.source==='wordpress-posts'?<><p>{wordpressBlogName(review)}</p><p>Canonical blog URL: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='techcrunch-news'?<><p>TechCrunch news</p><p>Official RSS feed: <a href={techCrunchFeedUrl} target="_blank" rel="noopener noreferrer">{techCrunchFeedUrl}</a></p></>:review.source==='lemmy-community'?<><p>{review.lemmy?.title??'Lemmy.World community'}</p><p>Community: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:review.source==='google-news'?<><p>{googleNewsName(review)}</p><p>UK English RSS: <a href={review.url} target="_blank" rel="noopener noreferrer">{review.url}</a></p></>:footballSource(review.source)?<><p>{footballName(review)} · {footballSeason(review)}</p><p>{review.source==='premier-league-fixtures'?'Upcoming fixtures and kickoff changes from the current and next matchweeks. OpenLigaDB is community-maintained; timing and coverage can be incomplete or delayed.':'Final scores from the current and previous matchweeks only.'} <a href={review.url} target="_blank" rel="noopener noreferrer">OpenLigaDB</a> · ODbL 1.0</p></>:<>{review.source&&<p>{venueSource(review.source)?venueWatchName(review.phrase,review.source):review.source==='sec-filings'?filingWatchName(review.url):review.source==='tfl-line'?tubeName(review.url):review.source==='slc-news'?'Student Loans Company news':'YouTube channel uploads'}</p>}<p>{review.source==='youtube-uploads'&&reviewedYouTubeVideo?null:review.url}</p></>}{review.source==='youtube-uploads'&&reviewedYouTubeVideo&&<div className="grid gap-1"><p>Selected public video: <a href={reviewedYouTubeVideo.url} target="_blank" rel="noopener noreferrer">{reviewedYouTubeVideo.title}</a></p><p>Verified channel: <a href={reviewedYouTubeVideo.channelUrl} target="_blank" rel="noopener noreferrer">{reviewedYouTubeVideo.channelName}</a></p><p>This watch checks future public uploads from this channel. Edited videos and changes to the selected video are outside this watch.</p></div>}<p>{review.coverage}</p>{review.source==='wordpress-posts'&&<p>Only this verified blog is monitored.</p>}<p>Every {watchInterval(review.hours)} · {review.channel?'Your verified private chat ending in '+review.chatSuffix+' and workspace':'Workspace only'}</p>
-   {review.end&&<p>Watch through {review.end.date} in {review.end.zone}. Checks and alerts stop at <time dateTime={new Date(review.end.at).toISOString()}>{new Date(review.end.at).toISOString()}</time>.</p>}
-   <p>The first successful check sets a quiet baseline. Later changes appear here. Telegram groups changes detected during your quiet hours into one alert.</p>
+   <WatchReviewDetails review={review} telegram={!!review.channel}/>
    <Button type="button" disabled={busy} onClick={()=>void act(async()=>{await post({operation:'confirm',token:review.token});if(review.source==='public-topic')setNotify(false);setReview(null);setUrl('');setPhrase('');setWatchTopic('');setNewsQuery('');setEndDate('');await refresh();})}>Confirm watch</Button>
    <Button type="button" variant="outline" disabled={busy} onClick={()=>setReview(null)}>Edit watch review</Button>
   </section>:<form className="grid gap-2" onSubmit={e=>{e.preventDefault();const team=premierLeagueTeams?.teams.find(item=>String(item.id)===premierLeagueTeamId);const context=source==='public-topic'?{query:watchTopic.trim()}:source==='google-news'?{query:newsQuery.trim()}:venueSource(source)?{phrase:phrase.trim()}:footballSource(source)&&team?{teamId:team.id}:source==='slc-news'||source==='techcrunch-news'||source==='govuk-apprenticeships'?{}:{url};void act(async()=>setReview(await post<StudentWatchReview>({operation:'review',...(source==='page'?{}:{source}),...(source==='retail-price'?{size,target,region:'GB',currency:'GBP'}:{}),...context,hours,telegram:canNotify&&notify,...(endDate?{endDate,endZone}:{})})));}}>

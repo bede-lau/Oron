@@ -1451,6 +1451,18 @@ A student can ask for one saved name in Contacts or explicitly ask for that pers
 
 [Google Workspace CLI](https://github.com/googleworkspace/cli/blob/main/skills/gws-people/SKILL.md) separates People resources. [Khard](https://github.com/lucc/khard) works with a local vCard address book. Oron uses the existing separate student Contacts connection and avoids a duplicate personal address book. [People search](https://developers.google.com/people/api/rest/v1/people/searchContacts) is prefix-based, so use the existing exact-name filter and independently verify that record before returning any saved details. A second provider read costs a round trip and catches changes after indexing.
 
+### 12 December · v421 private results and release order
+
+Only an explicit personal email or named Contacts request uses the existing student Contacts read grant. Recheck a single unambiguous selection against the provider. Never choose a duplicate on the student's behalf. Clear sensitive results on hide, local connection notices, a new request or one minute. Browser tabs invalidate local commitment snapshots through a payload-free signal. Other devices do not get immediate revocation of already displayed content. A local-only agenda still closes after five minutes.
+
+When separate releases share multiple merge bases, reconcile the latest release in Git before publishing. #305 preserved the exact tested application tree when v420 was joined, then passed a fresh hosted run. No remote work remains on #304 or #305 outside their merge commits. Leave branch cleanup to the coordinating owner.
+
+### 12 December · F01 watch proposals in student chat
+
+Use the same signed review and scheduler for a watch started in chat or from the watch panel. [changedetection.io](https://github.com/dgtlmoon/changedetection.io) ties an alert to a source and its change conditions. [Huginn](https://github.com/huginn/huginn) separates source observations from downstream actions. Oron already checks sources, establishes quiet baselines and deduplicates alerts, so a second chat scheduler would make pauses and receipts harder to reason about. Share the Telegram source grammar while preserving independent confirmation authority on each channel.
+
+“Here” in web chat means the private workspace. Only explicit Telegram wording selects a linked private destination. A public topic is a search query. A chosen product variant, price threshold, private source or unsupported schedule must not silently become a broader search. Show the destination and coverage before activation. No model decides to create a watch. An uncertain confirmation is retried with the original sealed token and the receipt must match the proposed watch ID.
+
 ### Keep scheduler positions stable as optional work changes
 
 A saved position in a compact list can silently change meaning when watch eligibility changes. In a signed fixture with one available task per wake, the last maintenance task never ran in 22 wakes. Reserve fixed numeric slots for optional work after the existing permanent prefix. Skip a missing slot forward on read. This preserves numeric storage and the no-option order, unlike storing handler names, and avoids running dummy jobs that would consume the only available turn. Existing values from a different list shape may change the first starting position once. No cursor grants authority to execute a task. Keep the existing registration and credential checks, reserve before work, and record the next position after the completed prefix.

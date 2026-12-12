@@ -32,7 +32,7 @@ export default function StudentJournal({scope,groups=false,socialRead=false,appo
   <StudentWorkspaceAccessShell scope={scope}>
    <h1 className="text-2xl font-semibold">Your student workspace</h1>
    {groups&&<Link className="inline-block underline underline-offset-2" href="/group-coordination" prefetch={false}>My groups</Link>}
-   {(studyGoals||invitedStudy)&&<StudentWebChat socialRead={socialRead} calendarCapture={calendarCapture} googleEvent={googleCalendar&&googleEvent}/>}
+   {(studyGoals||invitedStudy)&&<StudentWebChat watches={watches} socialRead={socialRead} calendarCapture={calendarCapture} googleEvent={googleCalendar&&googleEvent}/>}
    {telegram&&<StudentTelegram/>}
    {socialRead&&!studyGoals&&!invitedStudy&&<StudentSocialRead/>}
    {watches&&<StudentWatches telegram={telegram} secFilings={secFilings} studyGoals={studyGoals||invitedStudy}/>}

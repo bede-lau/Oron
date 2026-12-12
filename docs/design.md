@@ -1396,6 +1396,12 @@ Run the isolated web readback and plan approval fixtures. Link after a verified 
 3. For a single verified result, show the checked time and saved detail in a private card. Keep any pending task edits. Closing the card returns focus to the composer.
 4. Test name-only and explicit email masks, identical names across accounts, revoked access, changed email, Unicode names, unsupported compound requests, account changes during a slow reply, cross-tab task updates and a fresh transcript. Run phone-width WebKit and the compiled signed Worker with simulated providers.
 
+### F01 · Review a watch in the conversation
+
+Start with “Watch Google News for London gigs daily” or “Keep an eye on https://www.gov.uk/student-finance every 6 hours and alert me on Telegram”. A topic search is available only when enabled. The review shows the exact subject, coverage, interval, destination and optional end. Students can edit the original request, dismiss the review without saving or confirm the terms. A pending study draft stays intact. A late response after the page hides cannot reopen a review.
+
+Verify a lost response after the database write, a receipt with a different watch ID, a successful retry returning the only watch and a refreshed list. Check expired terms, unlinked destinations, revocation, unavailable sources, duplicate destinations, unsupported schedules, cross-student replay and explicit public search. Run the compiled signed chat and scheduler against simulated public content and Telegram. Expect a quiet baseline, one changed-page receipt and no additional alert on an unchanged read.
+
 ### Scheduler rotation and eligibility changes
 
 Reserve the successor of the first available task before work. After processing a nonempty prefix, save its next eligible slot. An overload after reservation leaves the rotation advanced. The deferral count includes eligible work only. A pre-existing numeric cursor may resume at a different position on the first wake. The signed scheduler regression changes watch membership over 22 exhausted-budget wakes. Verify maintenance is reached twice, only one eligible task consumes each remaining turn, and existing overload, delivery order and scheduled check-in tests still pass. The progress claim assumes serialized successful wakes and durable cursor updates. It does not promise provider completion.

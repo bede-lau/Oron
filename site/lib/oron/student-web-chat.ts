@@ -6,6 +6,7 @@ import {
 } from './student-commitment-capture';
 import { containsSocialUrl } from './social-link';
 import { commitmentQuestion, openStudentCommitments } from './student-open-commitments';
+import { chatWatchRequest } from './student-chat-watch';
 import { chatContact, contactQuestion } from './student-chat-contacts';
 import { attentionQuestion, studentAttentionBrief } from './student-attention-brief';
 import { confirmStudyGoal, reviewStudyGoal } from './student-study-goals';
@@ -115,6 +116,14 @@ export async function studentWebChat(grant: StudentGrant, input: unknown, signal
     const reminder = /^(?:please )?remind me to\s+([\s\S]+)$/iu.exec(prompt);
     const activeDraft = chat.review?.stage === 'draft' && chat.review.expiresAt > Date.now() ? chat.review : null;
     const deadline = activeDraft && /^(?:actually[, ]+)?((?:today|tomorrow|\d{4}-\d{2}-\d{2})(?:\s+at\s+[^\n]+)?)[.!]?$/iu.exec(prompt);
+    // Keep monitoring requests out of one-off social reads and model history.
+    const watch = !reminder && !startsStudentCommitment(prompt) && chatWatchRequest(prompt,timeZone);
+    if (watch) {
+      if ('error' in watch) throw new HttpError(400,watch.error);
+      const {reviewChatWatch} = await import('./student-public-watch');
+      const watchReview = await reviewChatWatch(grant,watch.command,watch.telegram);
+      return { ...await view(chat), watchReview };
+    }
     // Explicit reminder notes are local. A social link must otherwise enter
     // the dedicated review, never the conversation model or persisted turns.
     if (!reminder && !startsStudentCommitment(prompt) && containsSocialUrl(prompt)) {
