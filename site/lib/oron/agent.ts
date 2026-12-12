@@ -1623,6 +1623,15 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details,reason:'owner_commitments',sourceRevisions:[],...provenance,
    contextMessageRefs,anchor:false,modelAccounting:{stages:dispatchReceipts},conflict:'A commitment changed while I was checking. Ask me again'});
  };
+ if(dispatch?.tool==='prepare_commitment_task'&&inventoryAllowed&&selection&&previousAssistant&&options.turn){
+  const {prepareCommitmentTask}=await import('./commitment-task');
+  const result=await prepareCommitmentTask(owner,options.turn,previousAssistant.id,selection,message,dispatch.arguments,options.telegramCommitmentPair);
+  if(result.error!==undefined)return saveCalendarRoutingNotice(result.error,'commitment_task_needs_input');
+  return saveDeterministicAnswer({reply:{summary:result.summary,sections:[],sources:result.sources,followUp:null},actionIds:[result.actionId],
+   completion:{status:'approval_required',checks:[],limitations:[]},details:result.details,guard:result.guard,
+   reason:'commitment_task_review',sourceRevisions:[],contextMessageRefs:result.refs,anchor:false,modelAccounting:{stages:dispatchReceipts},
+   conflict:'That commitment or source changed. Open it again'});
+ }
  if(dispatch?.tool==='read_owner_commitments'){
   const {commitmentInventoryRequest}=await import('./commitment-inventory');
   const request=commitmentInventoryRequest(message,dispatch.arguments);

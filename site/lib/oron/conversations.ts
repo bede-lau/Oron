@@ -441,6 +441,7 @@ export function conversationStore(database: D1Database) {
       SELECT ?,?,'message',?,updated_at-?,updated_at-? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}${claimSql}`)
       .bind(messageId, owner, JSON.stringify(data), offset, offset, owner, id, ...provenanceBindings, ...claimBindings);
     const safeDetails={...details};delete safeDetails.autoMemoryGuards;delete safeDetails.inheritedSourceProof;delete safeDetails.actionGuards;delete safeDetails.workflowProgressGuard;delete safeDetails.workflowProgressPair;delete safeDetails.workflowStopChange;delete safeDetails.commitmentSnapshot;delete safeDetails.commitmentCapture;delete safeDetails.commitmentSourcePair;delete safeDetails.commitmentCompletionPlan;delete safeDetails.commitmentProofGuard;delete safeDetails.lumaSignupChange;delete safeDetails.lumaSignupGuard;delete safeDetails.rideOutcomeHead;
+    if(capture)safeDetails.ownerCommitmentSelection={id:capture.draft.id,confirmationId:assistantId,updatedAt:now,expiresAt:now+15*60_000};
     const claim=commit?[database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
       SELECT ?,?,'workflow-commit',json_object('nonce',?,'conversationId',?),?,? FROM records WHERE owner=? AND kind='conversation' AND id=? ${provenanceGuard}
         AND COALESCE((SELECT h.id FROM records h WHERE h.owner=? AND h.kind='message' AND ${messageConversation('h.data')}=? ORDER BY h.created_at DESC,h.id DESC LIMIT 1),'')=?

@@ -102,6 +102,12 @@ async function recheckDuplicate(owner:string,payload:ActionPayload,identity:Even
  return recheckCalendarDuplicate(owner,payload,identity);
 }
 async function executionGuard(owner:string,action:import('./action-types').ActionRecord) {
+ if(action.commitmentTask){
+  const {commitmentTaskExecutionGuard}=await import('./commitment-task');
+  const guard=await commitmentTaskExecutionGuard(owner,action);
+  if(!guard)throw new ActionError(409,'That commitment or its source changed. Review it again.');
+  return guard;
+ }
  if(action.workflowRunId){
   const { workflowActionExecutionGuard } = await import('./workflow-store');
   return workflowActionExecutionGuard(owner,action.workflowRunId,action.conversationId??'',action.id);

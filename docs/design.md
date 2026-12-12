@@ -1381,3 +1381,7 @@ Vary a named plan's verification clause through the signed owner web turn with t
 ## Check a commitment linked after execution
 
 Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.
+
+## From a promise to a reviewed Google Task
+
+After confirmation or an explicit status lookup, ask to put that commitment in Google Tasks. Show a single review for the default list, with the saved title and due date and no private notes. Only start tracking when asked. Task creation leaves the promise open until a separate read proves completion. Exercise signed web requests with simulated Gmail, Notion, Drive and Tasks, including changed access, stale selections, missing reviews, repeat approvals, cross-chat duplicates, revoked tracking and expired credentials.
