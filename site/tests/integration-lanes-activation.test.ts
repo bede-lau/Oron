@@ -404,3 +404,33 @@ test('a bare greeting after a persisted question (no needs_input, no actions) ke
  assert.equal(f.routerCalls(),1,'the router sees the greeting together with the open question');
  assert.equal(result.route.reason,'model_selected_direct_reply');
 });
+
+for(const router of ['server_error','malformed'] as const)test('historical failed read detour holds Calendar state during '+router,async t=>{
+ const f=fixture(t,{router,modelFirst:true});await f.connect();seedAll(f);
+ const {conversation,pendingTurn,chats}=await pendingLanesCreate(),before=await pendingTurn();
+ assert.ok(before);
+ const prompts=['from my Drive file Q3 Plan what is the launch date','search my Second Brain vault for Atlas'];
+ for(const prompt of prompts){
+  const result=await Promise.allSettled([ask('owner',prompt,false,undefined,conversation.id)]);
+  assert.equal(result[0].status,'fulfilled','the failed source read has a user-visible retry answer');
+  if(result[0].status!=='fulfilled')assert.fail('expected a retry response');
+  const retry=result[0].value;
+  assert.equal(retry.route.reason,'calendar_routing_retry');
+  assert.match(retry.reply.summary,/couldn’t check that.*try it again/i);
+  const message=(await chats.messages('owner',conversation.id,null,50))!.messages.at(-1) as Data;
+  assert.deepEqual(message.pausedEvent,{v:1,eventTurnId:before.id});
+  assert.equal(message.actionIntent,undefined);
+  assert.equal(message.id,retry.id);
+  assert.deepEqual(await pendingTurn(),before);
+ }
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.providerRequests(/googleapis|notion\.com|api\.github\.com/).length,0);
+ assert.deepEqual(f.synthesisInputs,[]);
+});
+
+test('a superlative source query goes through the normal router',async t=>{
+ const f=fixture(t,{router:'personal_sources'});await f.connect();mailbox(f);
+ await ask('owner','find the longest layover in my Gmail',false,undefined,'conversation');
+ assert.equal(f.routerCalls(),1,'the query needs comparison instead of a literal source read');
+ assert.equal(f.actionCount(),0);
+});

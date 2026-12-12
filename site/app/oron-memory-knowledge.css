@@ -40,8 +40,7 @@
 .memory-origin { display: inline-block; margin-top: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; }
 @media (max-width: 600px) {
   .memory-view-switcher .rubber-segment__item { padding-inline: 8px; font-size: 12px; }
-  .memory-view-switcher .rubber-segment__item > svg { display: none; }
-  .memory-view-switcher .memory-tab-count { display: none; }
+  .memory-view-switcher .rubber-segment__item > svg, .memory-view-switcher .memory-tab-count { display: none; }
   .memory-knowledge-heading { align-items: flex-start; flex-direction: column; }
   .memory-knowledge-heading > button { align-self: flex-start; }
   .memory-knowledge { gap: 18px; }

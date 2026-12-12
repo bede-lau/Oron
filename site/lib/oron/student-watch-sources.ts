@@ -1,14 +1,14 @@
 import {HttpError} from './auth';
 import {agentRuntimeConfig} from './agent-runtime-client';
 import {runtime,type Data} from './store';
-import {studentGrantCurrent,studentWatchEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentWatchGrantEnabled,type StudentGrant} from './student-workspace';
 import {claimMonitorFetch,releaseMonitorFetch,reserveMonitorRead} from './monitor-limits';
 import {researchWeb} from './web-research';
 import {canonicalPublicSearchUrl} from './public-search-watch';
 import {publicWatchUrl} from './public-page-watch';
 
 const unavailable=()=>new HttpError(404,'Student public watches unavailable.');
-async function allowed(g:StudentGrant){if(!studentWatchEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();}
+async function allowed(g:StudentGrant){if(!studentWatchGrantEnabled(g)||!await studentGrantCurrent(g))throw unavailable();}
 function topic(input:Data){
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['query','consent'].includes(k))||input.consent!=='search-public'||typeof input.query!=='string')throw new HttpError(400,'Enter a public topic and choose to search public sources.');
  const q=input.query.trim();
@@ -40,7 +40,11 @@ export async function findStudentWatchSources(g:StudentGrant,input:Data,signal?:
   await allowed(g);
   const results:{title:string;url:string;watchable:boolean}[]=[],seen=new Set<string>();
   for(const citation of research.citations){
-   const url=safeStudentWatchLead(citation.url);if(!url||seen.has(url))continue;seen.add(url);
+   // Both published pages declare the same canonical link. Discovery cannot fetch
+   // candidates before review, so keep this alias exact and local to watch setup.
+   const lead=safeStudentWatchLead(citation.url);
+   const url=lead==='https://www.gov.uk/student-finance/overview'?'https://www.gov.uk/student-finance':lead;
+   if(!url||seen.has(url))continue;seen.add(url);
    let watchable=false;try{publicWatchUrl(url);watchable=true;}catch{}
    const raw=citation.title.trim(),title=!raw||/[\u0000-\u001f\u007f]/.test(raw)||/\b(?:ignore (?:all |previous |prior )?instructions|system prompt|developer message|reveal (?:the )?(?:secret|password))\b/i.test(raw)?new URL(url).hostname:raw.slice(0,160);
    results.push({title,url,watchable});if(results.length===8)break;

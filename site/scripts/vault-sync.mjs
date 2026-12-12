@@ -4,6 +4,7 @@ import {join,resolve,relative} from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
+import {execFileSync} from 'node:child_process';
 
 export const VAULT=join(homedir(),'Desktop','2nd Brain');
 const ORIGIN='https://oron-assistant-260929.bedelau59.chatgpt.site';
@@ -49,10 +50,41 @@ export async function collectVaultNotes(root=VAULT){
 }
 const inventoryDigest=notes=>hash(JSON.stringify(notes.map(({reference,title,content})=>[reference,hash(JSON.stringify([title,content]))])
  .sort(([a],[b])=>a<b?-1:a>b?1:0)));
-export async function syncVault(token,fetcher=fetch,root=VAULT,{expectedIdentity,sourcesOnly=false}={}){
+export const MAX_SERVICE_TOKEN_BYTES=8192;
+export function validServiceToken(value){
+ return typeof value==='string'&&value.length<=MAX_SERVICE_TOKEN_BYTES&&/^[\x21-\x7e]+$/.test(value);
+}
+
+export async function readHiddenVaultInput(prompt){
+ const terminal=process.stdin.isTTY
+  ?execFileSync('stty',['-g'],{stdio:['inherit','pipe','ignore'],encoding:'utf8'}).trim()
+  :null;
+ const lines=createInterface({input:process.stdin,terminal:false});
+ const stop=()=>lines.close();
+ process.once('SIGINT',stop);
+ process.once('SIGTERM',stop);
+ try{
+  if(terminal)execFileSync('stty',['-echo'],{stdio:['inherit','ignore','ignore']});
+  console.log(prompt);
+  for await(const line of lines)return line;
+  throw new Error('No credential was read from stdin.');
+ }finally{
+  process.removeListener('SIGINT',stop);
+  process.removeListener('SIGTERM',stop);
+  lines.close();
+  if(terminal)execFileSync('stty',[terminal],{stdio:['inherit','ignore','ignore']});
+ }
+}
+
+export async function syncVault(token,fetcher=fetch,root=VAULT,{expectedIdentity,sourcesOnly=false,serviceToken}={}){
  if(typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))throw new Error('Provide the paired Oron vault token through stdin.');
+ if(!validServiceToken(serviceToken))throw new Error('Provide the private Sites service token through stdin.');
  const request=async(path,data)=>{
-  const response=await fetcher(ORIGIN+'/api/service/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Oron-Vault-Token':token},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(90000)});
+  const response=await fetcher(ORIGIN+'/api/service/'+path,{method:'POST',headers:{
+   'Content-Type':'application/json',
+   'OAI-Sites-Authorization':'Bearer '+serviceToken,
+   'X-Oron-Vault-Token':token,
+  },body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(90000)});
   const result=await response.json();if(!response.ok)throw new Error(result.error||'Vault service request failed. No local notes were overwritten.');return result;
  };
  const rootIdentity=await vaultIdentity(root);
@@ -151,9 +183,17 @@ export async function syncVault(token,fetcher=fetch,root=VAULT,{expectedIdentity
 if(process.argv[1]&&resolve(process.argv[1])===resolve(new URL(import.meta.url).pathname)){
  if(process.argv.includes('--check'))console.log(JSON.stringify({notes:(await collectVaultNotes()).length,scope:'Desktop/2nd Brain',originalVaultFilesChanged:0}));
  else{
-  // Credential is never a command argument or a saved file. Disable terminal echo for a PTY.
-  if(process.stdin.isTTY){const {execFileSync}=await import('node:child_process');execFileSync('stty',['-echo'],{stdio:['inherit','ignore','ignore']});}
-  console.log('Ready for private vault sync JSON on stdin (input is hidden).');
-  const lines=createInterface({input:process.stdin});for await(const line of lines){try{const input=JSON.parse(line);console.log(JSON.stringify(await syncVault(input.vaultToken)));}catch{console.error('Vault sync failed. Review the Mac pairing and preserved conflicts.');process.exitCode=1;}finally{lines.close();if(process.stdin.isTTY){const {execFileSync}=await import('node:child_process');execFileSync('stty',['echo'],{stdio:['inherit','ignore','ignore']});}}break;}
+  try{
+   const input=JSON.parse(await readHiddenVaultInput('Enter private JSON with serviceToken and vaultToken. Input is hidden.'));
+   if(!validServiceToken(input?.serviceToken)){
+    console.error('Provide the private Sites service token in the serviceToken field.');
+    process.exitCode=1;
+   }else{
+    console.log(JSON.stringify(await syncVault(input.vaultToken,fetch,VAULT,{serviceToken:input.serviceToken})));
+   }
+  }catch{
+   console.error('Vault sync failed. Check the private Sites service token, Mac pairing, and preserved conflicts.');
+   process.exitCode=1;
+  }
  }
 }

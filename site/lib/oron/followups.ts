@@ -18,6 +18,7 @@ import { isPublisherFeedId, type PublisherFeedItem, type PublisherFeedSnapshot }
 import type { MastodonWatchItem } from './mastodon-watch';
 import type { BlueskyWatchItem } from './bluesky-watch';
 import { chatCommitmentConfirmed } from './commitment-capture-store';
+import { followupDeliveryAt, pendingFollowupDelivery } from '../../db/followup-delivery-sql';
 
 export type FollowupStatus = 'active' | 'snoozed' | 'dismissed' | 'stopped' | 'completed';
 export type FollowupKind = 'followup' | 'watch' | 'decision';
@@ -211,25 +212,8 @@ type DeliveryState = { status: 'sending' | 'sent' | 'uncertain' | 'failed'; star
 function reminderKey(item: RecordItem) {
   return item.reminderRevision ? `followup-delivery:${item.id}:revision:${item.reminderRevision}` : `followup-delivery:${item.id}`;
 }
-async function claimReminder(key: string, now: number): Promise<boolean> {
-  const current = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
-  if (!current) {
-    const state: DeliveryState = { status: 'sending', startedAt: now };
-    const inserted = await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key, JSON.stringify(state), now).run();
-    return !!inserted.meta.changes;
-  }
-  let prior: DeliveryState | null = null;
-  try { prior = JSON.parse(current.value) as DeliveryState; } catch { /* Claim a corrupt legacy state safely. */ }
-  if (prior?.status === 'sent' || prior?.status === 'uncertain') return false;
-  if (prior?.status === 'sending' && now - prior.startedAt < 4 * 60_000) return false;
-  // A prior sending state may have reached Telegram; record uncertainty instead of replaying it.
-  if (prior?.status === 'sending') {
-    await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify({ ...prior, status: 'uncertain' }), now, key, current.value).run();
-    return false;
-  }
-  const next: DeliveryState = { status: 'sending', startedAt: now };
-  const updated = await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?').bind(JSON.stringify(next), now, key, current.value).run();
-  return !!updated.meta.changes;
+function readDeliveryState(value: string): DeliveryState | null {
+  try { return JSON.parse(value) as DeliveryState; } catch { return null; }
 }
 
 // Recheck admission and update only delivery fields, so a concurrent edit or
@@ -244,17 +228,19 @@ async function markReminder(owner: string, item: RecordItem, state: 'sent' | 'un
 
 export async function deliverDueFollowups(owner: string, now = Date.now(), timeZone = 'Europe/London', quietHours: QuietHours = { start: '22:00', end: '07:00' }) {
   const prefs = await settings(owner);
-  if (!prefs.telegramChatId || (!prefs.telegramToken && !runtime().TELEGRAM_BOT_TOKEN)) return 0;
+  if (!telegramDeliveryConfigured(prefs)) return 0;
   // Leave due items in place during quiet hours. The next ordinary tick will
   // recheck them, including across midnight and a daylight-saving change.
   if (isQuietTime(now, timeZone, quietHours)) return 0;
-  const due = "CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
   const pair = prefs.telegramUserId ? { chatId:prefs.telegramChatId, userId:prefs.telegramUserId } : undefined;
   const reminderContext = `${chatCommitmentConfirmed('pending')}
     AND (json_extract(data,'$.commitment.reminderPair') IS NULL
       OR (json_extract(data,'$.commitment.reminderPair.chatId')=? AND json_extract(data,'$.commitment.reminderPair.userId')=?))`;
   const pairValues=[pair?.chatId??'',pair?.userId??''];
-  const rows = await db().prepare(`SELECT id FROM records pending WHERE owner=? AND kind='followup' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status') IN ('active','snoozed') AND json_extract(data,'$.reminderSentAt') IS NULL AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain' AND typeof(${due}) IN ('integer','real') AND ${due}>0 AND ${due}<=? AND ${reminderContext} ELSE 0 END ORDER BY ${due},id LIMIT 20`)
+  const rows = await db().prepare(`SELECT id FROM records pending
+    WHERE owner=? AND ${pendingFollowupDelivery} AND ${followupDeliveryAt}<=?
+      AND CASE WHEN json_valid(data) THEN ${reminderContext} ELSE 0 END
+    ORDER BY ${followupDeliveryAt},id LIMIT 20`)
     .bind(owner, now, ...pairValues).all<{id:string}>();
   let sent = 0;
   for (const row of rows.results ?? []) {
@@ -263,10 +249,9 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
     const key = reminderKey(item);
-    if (!await claimReminder(key, now)) {
+    if (await claimDelivery(key, now, 'recover') !== 'claimed') {
       const state = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
-      let delivery: DeliveryState | null = null;
-      try { delivery = state ? JSON.parse(state.value) as DeliveryState : null; } catch { /* Keep the reminder available for review. */ }
+      const delivery = state ? readDeliveryState(state.value) : null;
       if (delivery?.status === 'sent') await markReminder(owner, item, 'sent', delivery.sentAt || now);
       else if (delivery?.status === 'uncertain') await markReminder(owner, item, 'uncertain', now);
       continue;
@@ -277,7 +262,7 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
       WHERE owner=? AND kind='followup' AND id=? AND updated_at=? AND ${reminderContext}`)
       .bind(owner,item.id,item.updatedAt,...pairValues).first();
     if (!checked || !current || current.updatedAt !== item.updatedAt || current.status !== item.status || current.reminderRevision !== item.reminderRevision || current.dueAt !== item.dueAt || current.snoozedUntil !== item.snoozedUntil || current.reminderSentAt || current.deliveryState === 'uncertain') {
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),now,key).run();
+      await writeDeliveryReceipt(key, {status:'failed',startedAt:now}, now);
       continue;
     }
     try {
@@ -285,14 +270,14 @@ export async function deliverDueFollowups(owner: string, now = Date.now(), timeZ
       await sendPlainText(owner, `${label}: ${current.title}${current.detail ? `\n${current.detail}` : ''}`, pair);
     } catch (error) {
       const uncertain = error instanceof Error && 'uncertain' in error && error.uncertain === true;
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: uncertain ? 'uncertain' : 'failed', startedAt: now }), Date.now(), key).run();
+      await writeDeliveryReceipt(key, { status: uncertain ? 'uncertain' : 'failed', startedAt: now });
       if (uncertain) await markReminder(owner, current, 'uncertain', now);
       continue;
     }
     // Keep a claim in sending if receipt persistence throws. A later runner
     // classifies it as uncertain, so an accepted send can't be replayed.
     const sentAt = Date.now();
-    await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'sent', startedAt: now, sentAt } satisfies DeliveryState), sentAt, key).run();
+    await writeDeliveryReceipt(key, { status: 'sent', startedAt: now, sentAt }, sentAt);
     await markReminder(owner, current, 'sent', sentAt);
     sent++;
   }
@@ -325,21 +310,24 @@ async function saveWatchProgress(owner: string, item: RecordItem, patch: Record<
 
 const WATCH_LEASE_MS = 4 * 60_000;
 const DEFAULT_WATCH_INTERVAL_MINUTES = 360;
+function watchInterval(item: RecordItem, minimum = 60) {
+  return Number.isInteger(item.intervalMinutes) && item.intervalMinutes >= minimum && item.intervalMinutes <= 10080 ? item.intervalMinutes : DEFAULT_WATCH_INTERVAL_MINUTES;
+}
 type WatchRunOptions = {
   sendDigest?: boolean;
   automatic?: { quietUntil: number | null };
 };
 
-async function claimWatchNotification(key: string, now: number): Promise<'claimed' | 'busy' | 'sent' | 'uncertain'> {
+async function claimDelivery(key: string, now: number, malformed: 'hold' | 'recover' = 'hold'): Promise<'claimed' | 'busy' | 'sent' | 'uncertain'> {
   const current = await db().prepare('SELECT value FROM keys WHERE key=?').bind(key).first<{ value: string }>();
   if (!current) {
     const state: DeliveryState = { status: 'sending', startedAt: now };
     const result = await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind(key, JSON.stringify(state), now).run();
     return result.meta.changes ? 'claimed' : 'busy';
   }
-  let state: DeliveryState | null = null;
-  try { state = JSON.parse(current.value) as DeliveryState; } catch { return 'uncertain'; }
-  if (!state || !['sending','sent','uncertain','failed'].includes(state.status)) return 'uncertain';
+  const state = readDeliveryState(current.value);
+  // Legacy reminders can reclaim malformed rows. Public watches suppress uncertain replay.
+  if (malformed === 'hold' && (!state || !['sending','sent','uncertain','failed'].includes(state.status))) return 'uncertain';
   if (state?.status === 'sent') return 'sent';
   if (state?.status === 'uncertain') return 'uncertain';
   if (state?.status === 'sending' && now - state.startedAt < WATCH_LEASE_MS) return 'busy';
@@ -352,11 +340,30 @@ async function claimWatchNotification(key: string, now: number): Promise<'claime
   return result.meta.changes ? 'claimed' : 'busy';
 }
 
+function watchReceiptKey(id:string,sequence:number,hash:string,manual:boolean){
+  return (manual?'watch-manual:':'watch-delivery:')+id+':'+sequence+':'+hash;
+}
+
+async function writeDeliveryReceipt(key:string,state:DeliveryState,updatedAt?:number){
+  await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify(state),updatedAt??Date.now(),key).run();
+}
+
+async function sendWatchNotification(owner:string,item:RecordItem,source:RecordItem,key:string,startedAt:number,format:()=>string,progress:Record<string,unknown>={}){
+  try {
+    await sendPlainText(owner,format());
+    return null;
+  } catch(error) {
+    const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
+    await writeDeliveryReceipt(key,{status:uncertain?'uncertain':'failed',startedAt});
+    await saveWatchProgress(owner,item,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',...progress},source);
+    return uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.';
+  }
+}
+
 async function recordAcceptedWatch(key: string, startedAt: number, saveBaseline: () => Promise<boolean>): Promise<boolean> {
   const now = Date.now();
   try {
-    await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?')
-      .bind(JSON.stringify({status:'sent',startedAt,sentAt:now} satisfies DeliveryState),now,key).run();
+    await writeDeliveryReceipt(key,{status:'sent',startedAt,sentAt:now},now);
     return await saveBaseline();
   } catch (error) {
     // Telegram already accepted. Leave either the sending claim or the sent
@@ -366,25 +373,28 @@ async function recordAcceptedWatch(key: string, startedAt: number, saveBaseline:
   }
 }
 
+const WATCH_DUE_AT="CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
+const CONVENTIONAL_WATCH="COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account','bluesky_account')";
+const MANAGED_WATCH_SOURCES=new Set(['public-page','apple-price','gov-news','mastodon-account','bluesky-account']);
+
 /** Check saved-source revisions and alert only when the watched content changes. */
 export async function checkDueWatches(owner: string, now = Date.now(), timeZone = 'Europe/London', quietHours: QuietHours = { start: '22:00', end: '07:00' }, limit = 20) {
   const prefs = await settings(owner);
   // Query due watches directly. Limiting the newest updated records first can
   // permanently starve older watches as their peers keep updating.
-  const dueExpr = "CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
   const rows = await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='watch'
-    AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account','bluesky_account')
-    AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real')
-    AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT ?`).bind(owner, now, Math.max(1,Math.min(20,Math.floor(limit)||1))).all<{id:string;data:string;created_at:number;updated_at:number}>();
+    AND ${CONVENTIONAL_WATCH}
+    AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${WATCH_DUE_AT}) IN ('integer','real')
+    AND ${WATCH_DUE_AT}>0 AND ${WATCH_DUE_AT}<=? ORDER BY ${WATCH_DUE_AT},id LIMIT ?`).bind(owner, now, Math.max(1,Math.min(20,Math.floor(limit)||1))).all<{id:string;data:string;created_at:number;updated_at:number}>();
   const dueWatches = (rows.results || []).map(row => ({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}));
-  if (!prefs.telegramChatId || (!prefs.telegramToken && !runtime().TELEGRAM_BOT_TOKEN)) {
+  if (!telegramDeliveryConfigured(prefs)) {
     for (const item of dueWatches) if (item.monitorState !== 'delivery_not_ready') await saveWatchProgress(owner, item, { monitorState: 'delivery_not_ready' });
     return 0;
   }
   let notified = 0;
   for (const item of dueWatches) {
     if (item.status !== 'active' && item.status !== 'snoozed') continue;
-    if (item.condition === 'topic_watch'||item.condition==='publisher_feed'||item.condition==='mastodon_account'||item.condition==='bluesky_account') continue; // handled by the source-specific monitor route
+    if (publicWatchHandlers.has(item.condition)) continue;
     if(item.status==='snoozed'&&!await saveWatchProgress(owner,item,{status:'active',snoozedUntil:null}))continue;
     const dueAt = item.status === 'snoozed' ? item.snoozedUntil : item.dueAt;
     if (!validDue(dueAt) || dueAt > now) continue;
@@ -398,11 +408,11 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
       await saveWatchProgress(owner, item, { status: 'stopped', stopReason: 'The watched source is no longer available.', stoppedAt: now });
       continue;
     }
-    if (source.status !== 'ready' && !(['public-page','apple-price','gov-news','mastodon-account','bluesky-account'].includes(source.provider) && source.status === 'stale')) {
+    const managed = MANAGED_WATCH_SOURCES.has(source.provider);
+    if (source.status !== 'ready' && !(managed && source.status === 'stale')) {
       await saveWatchProgress(owner, item, { monitorState: 'waiting_for_source', dueAt: now + 60 * 60_000 });
       continue;
     }
-    const managed = ['public-page','apple-price','gov-news','mastodon-account','bluesky-account'].includes(source.provider);
     const lease = managed ? await claimMonitorFetch(item.id) : null;
     if (managed && !lease) continue;
     try {
@@ -417,7 +427,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
         }
       }
       const currentHash = await hashContent(source.content || '');
-      const interval = Number.isInteger(item.intervalMinutes) && item.intervalMinutes >= 15 && item.intervalMinutes <= 10080 ? item.intervalMinutes : DEFAULT_WATCH_INTERVAL_MINUTES;
+      const interval = watchInterval(item, 15);
       if (currentHash === item.observedHash) {
         await saveWatchProgress(owner, item, { monitorState: 'watching', lastCheckedAt: now, dueAt: now + interval * 60_000 });
         continue;
@@ -425,43 +435,44 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
       const version = Number.isSafeInteger(item.observationVersion) && item.observationVersion >= 0 ? item.observationVersion : 0;
       let statePatch: Record<string, unknown> = {};
       let specificMessage: string | null = null;
-      if (source.provider === 'apple-price') {
-        let value: { pricePence:number;currency:string;title:string };
-        try { value = JSON.parse(source.content); } catch { await saveWatchProgress(owner,item,{monitorState:'source_check_failed',lastCheckAttemptAt:now,dueAt:now+60*60_000}); continue; }
-        if (!Number.isSafeInteger(value.pricePence) || value.pricePence < 0 || value.currency !== 'GBP' || !Number.isSafeInteger(item.thresholdPence) || item.thresholdPence <= 0 || typeof item.priceMatched !== 'boolean') {
-          await saveWatchProgress(owner,item,{monitorState:'source_check_failed',lastCheckAttemptAt:now,dueAt:now+60*60_000}); continue;
+      if (source.provider === 'apple-price' || source.provider === 'gov-news') {
+        const failure = {monitorState:'source_check_failed',lastCheckAttemptAt:now,dueAt:now+60*60_000};
+        let value;
+        try { value = JSON.parse(source.content); } catch { await saveWatchProgress(owner,item,failure); continue; }
+        let shouldNotify: boolean;
+        if (source.provider === 'apple-price') {
+          if (!Number.isSafeInteger(value.pricePence) || value.pricePence < 0 || value.currency !== 'GBP' || !Number.isSafeInteger(item.thresholdPence) || item.thresholdPence <= 0 || typeof item.priceMatched !== 'boolean') {
+            await saveWatchProgress(owner,item,failure); continue;
+          }
+          const matched = value.pricePence < item.thresholdPence;
+          statePatch = {priceMatched:matched,lastPricePence:value.pricePence};
+          shouldNotify=matched&&!item.priceMatched;
+          if(shouldNotify)specificMessage=formatApplePriceAlert({title:value.title,pricePence:value.pricePence,thresholdPence:item.thresholdPence,sourceUrl:source.url,checkedAt:source.syncedAt});
+        } else {
+          if (!Array.isArray(value) || !Array.isArray(item.seenNewsIds) || item.seenNewsIds.some((id:unknown)=>typeof id!=='string')) {
+            await saveWatchProgress(owner,item,failure); continue;
+          }
+          const seen=new Set<string>(item.seenNewsIds),fresh=value.filter(article=>!seen.has(article.id));
+          statePatch={seenNewsIds:[...new Set([...item.seenNewsIds,...value.map(article=>article.id)])].slice(-500)};
+          shouldNotify=fresh.length>0;
+          if(shouldNotify)specificMessage=formatGovNewsAlert({topic:source.topic,items:fresh,sourceUrl:source.url,checkedAt:source.syncedAt});
         }
-        const matched = value.pricePence < item.thresholdPence;
-        statePatch = { priceMatched: matched, lastPricePence: value.pricePence };
-        if (!matched || item.priceMatched) {
+        if(!shouldNotify){
           await saveWatchProgress(owner,item,{...statePatch,observedHash:currentHash,observationVersion:version+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000}); continue;
         }
-        specificMessage = formatApplePriceAlert({title:value.title,pricePence:value.pricePence,thresholdPence:item.thresholdPence,sourceUrl:source.url,checkedAt:source.syncedAt});
-      } else if (source.provider === 'gov-news') {
-        let articles: {id:string;title:string;url:string;updatedAt:string}[];
-        try { articles = JSON.parse(source.content); } catch { await saveWatchProgress(owner,item,{monitorState:'source_check_failed',lastCheckAttemptAt:now,dueAt:now+60*60_000}); continue; }
-        if (!Array.isArray(articles) || !Array.isArray(item.seenNewsIds) || item.seenNewsIds.some((id:unknown)=>typeof id!=='string')) {
-          await saveWatchProgress(owner,item,{monitorState:'source_check_failed',lastCheckAttemptAt:now,dueAt:now+60*60_000}); continue;
-        }
-        const seen = new Set<string>(item.seenNewsIds); const fresh = articles.filter(article=>!seen.has(article.id));
-        statePatch = { seenNewsIds: [...new Set([...item.seenNewsIds,...articles.map(article=>article.id)])].slice(-500) };
-        if (!fresh.length) {
-          await saveWatchProgress(owner,item,{...statePatch,observedHash:currentHash,observationVersion:version+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000}); continue;
-        }
-        specificMessage = formatGovNewsAlert({topic:source.topic,items:fresh,sourceUrl:source.url,checkedAt:source.syncedAt});
       }
       // Continue a legacy in-flight receipt before switching that watch to versioned keys.
       const legacyKey = `watch-delivery:${item.id}:${currentHash}`;
       const legacyReceipt = item.observationVersion === undefined ? await db().prepare('SELECT value FROM keys WHERE key=?').bind(legacyKey).first<{value:string}>() : null;
       const receiptKey = legacyReceipt ? legacyKey : `watch-delivery:${item.id}:${version}:${currentHash}`;
-      const claim = await claimWatchNotification(receiptKey, now);
+      const claim = await claimDelivery(receiptKey, now);
       if (claim === 'busy') continue;
       if (claim === 'sent' || claim === 'uncertain') {
         await saveWatchProgress(owner, item, { ...statePatch, observedHash: currentHash, observationVersion: version + 1, lastNotifiedHash: claim === 'sent' ? currentHash : item.lastNotifiedHash, monitorState: claim === 'sent' ? 'watching' : 'delivery_uncertain', lastCheckedAt: now, dueAt: now + interval * 60_000 });
         continue;
       }
       if (!await saveWatchProgress(owner, item, { monitorState: 'sending' }, source)) {
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({ status: 'failed', startedAt: now } satisfies DeliveryState), Date.now(), receiptKey).run();
+        await writeDeliveryReceipt(receiptKey, { status: 'failed', startedAt: now });
         continue;
       }
       try {
@@ -473,8 +484,7 @@ export async function checkDueWatches(owner: string, now = Date.now(), timeZone 
         await sendPlainText(owner, specificMessage || formatWatchAlert({ title: item.title, sourceTitle: title, sourceUrl: sourceLink, refreshedAt: sourceTime, excerpt }));
       } catch (error) {
         const uncertain = error instanceof Error && 'uncertain' in error && error.uncertain === true;
-        const state: DeliveryState = { status: uncertain ? 'uncertain' : 'failed', startedAt: now };
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify(state), Date.now(), receiptKey).run();
+        await writeDeliveryReceipt(receiptKey, { status: uncertain ? 'uncertain' : 'failed', startedAt: now });
         await saveWatchProgress(owner, item, { monitorState: uncertain ? 'delivery_uncertain' : 'delivery_failed', lastCheckedAt: now, dueAt: now + interval * 60_000 });
         try { const { emitEvent } = await import('./events'); await emitEvent(owner, { type: 'followup.delivery.failed', key: `${item.id}:${currentHash}`, note: uncertain ? 'delivery uncertain' : 'delivery failed' }); } catch { /* telemetry never blocks the monitor */ }
         continue;
@@ -516,16 +526,51 @@ function publisherMatches(item:PublisherFeedItem,query:string|null):boolean {
   return terms.length===0||terms.every(term=>`${item.title} ${item.summary}`.toLocaleLowerCase('en-GB').includes(term));
 }
 async function deferWatchRetry(owner:string,item:RecordItem,now:number,reason:string,state='source_check_failed') {
-  const interval=Number.isInteger(item.intervalMinutes)&&item.intervalMinutes>=60&&item.intervalMinutes<=10080?item.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
+  const interval=watchInterval(item);
   await saveWatchProgress(owner,item,{monitorState:state,lastCheckAttemptAt:now,lastCheckError:reason.slice(0,400),dueAt:now+Math.min(interval,60)*60_000});
 }
+const watchDeliveryUnavailable='Telegram delivery is not configured.';
+const telegramDeliveryConfigured=(prefs:Awaited<ReturnType<typeof settings>>)=>!!(prefs.telegramChatId&&(prefs.telegramToken||runtime().TELEGRAM_BOT_TOKEN));
+
+const uncheckedWatch=(reason:string):PublicWatchRunResult=>({checked:false,notified:false,reason});
+
+async function observePublicWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number,policy:{
+  provider:string; sourceLabel:string; sourceMatches?:(source:RecordItem)=>boolean;
+  busy:string; changed:string; matches:(latest:RecordItem)=>boolean; settingsFirst?:boolean; leaseMs?:number;
+},observe:(latest:RecordItem,source:RecordItem)=>Promise<PublicWatchRunResult>,onError:(error:unknown)=>Promise<PublicWatchRunResult>){
+  const allowDelivery=async(prefs:Awaited<ReturnType<typeof settings>>)=>{
+    if(!(options.sendDigest||options.automatic)||telegramDeliveryConfigured(prefs))return true;
+    if(options.automatic)await deferWatchRetry(owner,item,now,watchDeliveryUnavailable,'delivery_not_ready');
+    return false;
+  };
+  if(policy.settingsFirst&&!await allowDelivery(await settings(owner)))return uncheckedWatch(watchDeliveryUnavailable);
+  const source=await get(owner,'source',item.sourceId),label=policy.sourceLabel;
+  if(!source||source.provider!==policy.provider||(policy.sourceMatches&&!policy.sourceMatches(source))||source.status==='revoked'||source.accessStatus==='revoked'){
+    await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:label+' is no longer available.'});
+    return uncheckedWatch(label+' is unavailable.');
+  }
+  if(source.status!=='ready'&&source.status!=='stale'){
+    const reason=label+' is not ready.';
+    await deferWatchRetry(owner,item,now,reason);
+    return uncheckedWatch(reason);
+  }
+  if(!policy.settingsFirst&&(options.sendDigest||options.automatic)&&!await allowDelivery(await settings(owner)))return uncheckedWatch(watchDeliveryUnavailable);
+  const lease=await claimMonitorFetch(item.id,now,policy.leaseMs??60_000);
+  if(!lease)return uncheckedWatch(policy.busy);
+  try{
+    const latest=await get(owner,'watch',item.id);
+    if(!latest||latest.status!=='active'||latest.condition!==item.condition||!policy.matches(latest)||latest.sourceId!==source.id)return uncheckedWatch(policy.changed);
+    return await observe(latest,source);
+  }catch(error){return await onError(error);}
+  finally{await releaseMonitorFetch(item.id,lease);}
+}
+
 async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='publisher_feed'||item.status!=='active'||(item.feedId!==undefined&&!isPublisherFeedId(item.feedId))||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This publisher feed watch is unavailable.'};
   if(options.automatic?.quietUntil){
     await saveWatchProgress(owner,item,{dueAt:options.automatic.quietUntil,monitorState:'quiet_hours_deferred'});
     return {checked:false,notified:false,reason:'New posts are held until quiet hours end.'};
   }
-  const source=await get(owner,'source',item.sourceId);
   // Early TechCrunch watches stored the feed ID only on the owned source.
   const feedId=item.feedId??'techcrunch';
   const venue=feedId===vortexId;
@@ -536,13 +581,10 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
   const ecb=fx||feedId===ecbNewsId;
   const sec=isSecId(feedId);
   const publisher=venue?'Vortex Jazz Club':wordpress?'WordPress.com':sec?'U.S. Securities and Exchange Commission':ecb?'European Central Bank':sports?'OpenLigaDB':youtube?'YouTube':'TechCrunch';
-  if(!source||source.provider!=='publisher-feed'||source.feedId!==feedId||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The publisher feed source is no longer available.'});return {checked:false,notified:false,reason:'The publisher feed source is unavailable.'};}
-  if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The publisher feed source is not ready.');return {checked:false,notified:false,reason:'The publisher feed source is not ready.'};}
-  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
-  const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This publisher feed is already checking.'};
-  try {
-    const latest=await get(owner,'watch',item.id);
-    if(!latest||latest.status!=='active'||latest.condition!=='publisher_feed'||latest.sourceId!==source.id||latest.feedId!==item.feedId)return {checked:false,notified:false,reason:'The feed watch changed before its check began.'};
+  return observePublicWatch(owner,item,options,now,{
+    provider:'publisher-feed',sourceLabel:'The publisher feed source',sourceMatches:source=>source.feedId===feedId,
+    busy:'This publisher feed is already checking.',changed:'The feed watch changed before its check began.',matches:latest=>latest.feedId===item.feedId,
+  },async (latest,source)=>{
     let content: string | undefined;
     const push=youtube?{reference:{scope:owner,watchId:latest.id,kind:'watch' as const},notBefore:Math.max(latest.createdAt,Number(latest.youtubeNotBefore)||0),now}:undefined;
     const refreshed=await refreshPublicWatchSource(owner,source,undefined,value=>{ content=value; },push);
@@ -559,36 +601,33 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     // must not be presented as newly published.
     const oldestUnseen = (wordpress || youtube) && previous.size >= 500 ? Math.floor(Number(latest.lastCheckedAt || started)/1000)*1000 : publicationFloor;
     const fresh=threshold?threshold.fresh:recent.filter(feedItem=>!previous.has(feedItem.id) && (!(wordpress || youtube) || Date.parse(feedItem.publishedAt || '') >= oldestUnseen));
-    const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
+    const interval=watchInterval(latest);
     const previewItems=options.sendDigest?recent:fresh;
     const preview=previewItems.slice(0,10).map(feedItem=>({title:feedItem.title,url:feedItem.url,summary:feedItem.summary,publishedAt:feedItem.publishedAt,eventDate:feedItem.eventDate||null,location:feedItem.location||null,price:null,availability:null,evidenceLevel:'publisher_feed' as const}));
     if(!options.automatic&&!options.sendDigest)return {checked:true,notified:false,reason:`Preview of new matching ${publisher} items.`,matchCount:previewItems.length,preview};
     if(options.sendDigest&&!recent.length)return {checked:true,notified:false,reason:`No current ${publisher} feed items met this topic.`,matchCount:0,preview:[]};
     if(options.sendDigest||fresh.length) {
       const manual=options.sendDigest===true;
-      const receiptKey=manual?`watch-manual:${item.id}:${now}:${await hashContent(recent.map(feedItem=>feedItem.id).sort().join('\n'))}`:`watch-delivery:${item.id}:${Number(latest.observationVersion||0)}:${await hashContent(fresh.map(feedItem=>feedItem.id).sort().join('\n'))}`;
-      const claim=await claimWatchNotification(receiptKey,now);
+      const hash=await hashContent((manual?recent:fresh).map(feedItem=>feedItem.id).sort().join('\n'));
+      const receiptKey=watchReceiptKey(item.id,manual?now:Number(latest.observationVersion||0),hash,manual);
+      const claim=await claimDelivery(receiptKey,now);
       if(claim!=='claimed'){
         if(!manual&&claim!=='busy')await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:claim==='sent'?'watching':'delivery_uncertain',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
         else if(!manual&&claim==='busy')await deferWatchRetry(owner,latest,now,'A publisher feed alert is already in progress.','sending');
         return {checked:true,notified:false,reason:'This feed digest was already sent or its delivery status is uncertain.',matchCount:previewItems.length,preview};
       }
       if(!await saveWatchProgress(owner,latest,{monitorState:manual?'sending_manual':'sending'},refreshed))return {checked:false,notified:false,reason:'The feed watch changed during its check.'};
-      try {
-        await sendPlainText(owner,formatPublisherFeedAlert({publisher,feedTitle:snapshot.feedTitle,feedUrl:snapshot.feedUrl,items:previewItems,checkedAt:snapshot.checkedAt,query,currentMatches:manual}));
-      } catch(error) {
-        const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
-        await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
-        return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:previewItems.length,preview};
-      }
+      const failure=await sendWatchNotification(owner,latest,refreshed,receiptKey,now,()=>formatPublisherFeedAlert({
+        publisher,feedTitle:snapshot.feedTitle,feedUrl:snapshot.feedUrl,items:previewItems,checkedAt:snapshot.checkedAt,query,currentMatches:manual,
+      }),{lastCheckedAt:now,dueAt:now+interval*60_000});
+      if(failure)return {checked:true,notified:false,reason:failure,matchCount:previewItems.length,preview};
       const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed));
       return {checked:true,notified:true,reason:recorded?(manual?`Sent a requested ${publisher} feed digest.`:`Sent new ${publisher} feed items.`):'Telegram accepted the feed digest. Watch bookkeeping will reconcile on the next check.',matchCount:previewItems.length,preview};
     }
     const observed=snapshot.items.length>0||refreshed.youtubeMode==='push';
     const saved=await saveWatchProgress(owner,latest,{publisherItemIds:baselineIds,monitorState:observed?'watching':'partial',lastCheckedAt:now,lastCheckError:null,dueAt:now+interval*60_000,partialReason:observed?null:'The feed returned an empty snapshot; prior item IDs were preserved.'},refreshed);
     return {checked:saved,notified:false,reason:`No new ${publisher} feed items matched this watch.`,matchCount:0,preview:[]};
-  } catch(error) {
+  },async error=>{
     if(isOverloadError(error))throw error;
     if(error instanceof YouTubePushUnavailable){
       await saveWatchProgress(owner,item,{monitorState:'subscription_pending',lastCheckAttemptAt:now,lastCheckError:error.message,dueAt:error.retryAt});
@@ -597,134 +636,84 @@ async function runPublisherWatch(owner:string,item:RecordItem,options:WatchRunOp
     const reason=`The ${publisher} feed could not be refreshed.`;
     await deferWatchRetry(owner,item,now,reason);
     return {checked:false,notified:false,reason};
-  }
-  finally {await releaseMonitorFetch(item.id,lease);}
+  });
 }
-async function runMastodonWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
-  if(item.kind!=='watch'||item.condition!=='mastodon_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string')return {checked:false,notified:false,reason:'This active Mastodon account watch is unavailable.'};
+type SocialCondition='mastodon_account'|'bluesky_account';
+type SocialSnapshot={account:{handle:string;did?:string};items:Array<MastodonWatchItem|BlueskyWatchItem>;coverage:string};
+
+async function runSocialWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number,condition:SocialCondition):Promise<PublicWatchRunResult> {
+  const mastodon=condition==='mastodon_account',service=mastodon?'Mastodon':'Bluesky';
+  const provider=mastodon?'mastodon-account':'bluesky-account',history=mastodon?'mastodonStatusHashes':'blueskyPostHashes';
+  const sameAccount=(row:RecordItem)=>row.username===item.username&&(mastodon||row.did===item.did);
+  if(item.kind!=='watch'||item.condition!==condition||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string'||(!mastodon&&typeof item.did!=='string'))return {checked:false,notified:false,reason:'This active '+service+' account watch is unavailable.'};
   if(options.automatic?.quietUntil){
-    const dueAt=options.automatic.quietUntil;
-    const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
-    return {checked:saved,notified:false,reason:'Automatic Mastodon checks are held until quiet hours end.'};
+    const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt:options.automatic.quietUntil,lastCheckAttemptAt:now});
+    return {checked:saved,notified:false,reason:'Automatic '+service+' checks are held until quiet hours end.'};
   }
-  const source=await get(owner,'source',item.sourceId);
-  if(!source||source.provider!=='mastodon-account'||source.username!==item.username||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The Mastodon account source is no longer available.'});return {checked:false,notified:false,reason:'The Mastodon account source is unavailable.'};}
-  if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The Mastodon account source is not ready.');return {checked:false,notified:false,reason:'The Mastodon account source is not ready.'};}
-  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
-  const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This Mastodon watch is already checking.'};
-  try {
-    const latest=await get(owner,'watch',item.id);
-    if(!latest||latest.status!=='active'||latest.condition!=='mastodon_account'||latest.sourceId!==source.id||latest.username!==item.username)return {checked:false,notified:false,reason:'The Mastodon watch changed before its check began.'};
+  return observePublicWatch(owner,item,options,now,{
+    provider,sourceLabel:'The '+service+' account source',sourceMatches:sameAccount,matches:sameAccount,
+    busy:'This '+service+' watch is already checking.',changed:'The '+service+' watch changed before its check began.',
+  },async (latest,source)=>{
     const refreshed=await refreshPublicWatchSource(owner,source);
-    let snapshot:{account:{handle:string};items:MastodonWatchItem[];coverage:string};
-    try { snapshot=JSON.parse(refreshed.content) as typeof snapshot; } catch { throw new HttpError(503,'Mastodon returned an invalid watch snapshot. The previous baseline was kept.'); }
-    if(!snapshot||snapshot.account?.handle!==`@${item.username}@mastodon.social`||!Array.isArray(snapshot.items)||!Number.isFinite(refreshed.syncedAt)||snapshot.items.some(status=>!status||typeof status.id!=='string'||typeof status.contentHash!=='string'||typeof status.url!=='string'))throw new HttpError(503,'Mastodon returned an invalid watch snapshot. The previous baseline was kept.');
-    const previous=Array.isArray(latest.mastodonStatusHashes)?latest.mastodonStatusHashes.filter((row:unknown):row is [string,string]=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];
-    const prior=new Map(previous);
-    const changed=snapshot.items.filter(status=>prior.get(status.id)!==status.contentHash);
-    const currentMatches=options.sendDigest===true;
-    const visible=currentMatches?snapshot.items:changed;
-    if(!currentMatches&&!options.automatic)return {checked:true,notified:false,reason:'Mastodon preview only; use the explicit current-status digest to send to Telegram.',matchCount:visible.length,preview:[]};
-    const merged=new Map(previous);for(const status of snapshot.items)merged.set(status.id,status.contentHash);
-    const hashes=[...merged.entries()].slice(-500);
-    const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=15&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
-    const baselinePatch={mastodonStatusHashes:hashes,observedHash:await hashContent(refreshed.content),observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000,coverage:snapshot.coverage};
-    if(!visible.length){const saved=await saveWatchProgress(owner,latest,baselinePatch,refreshed);return {checked:saved,notified:false,reason:'No new public statuses were found in the current Mastodon window.',matchCount:0,preview:[]};}
-    const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN))return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};
-    const semanticHash=await hashContent(visible.map(status=>`${status.id}:${status.contentHash}`).sort().join('\n'));
-    const receiptKey=currentMatches?`watch-manual:${item.id}:${now}:${semanticHash}`:`watch-delivery:${item.id}:${Number(latest.observationVersion||0)}:${semanticHash}`;
-    const claim=await claimWatchNotification(receiptKey,now);
-    if(claim!=='claimed')return {checked:true,notified:false,reason:'This Mastodon digest was already sent or its delivery status is uncertain.',matchCount:visible.length,preview:[]};
-    if(!await saveWatchProgress(owner,latest,{monitorState:currentMatches?'sending_manual':'sending'},refreshed)){await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();return {checked:false,notified:false,reason:'The Mastodon watch changed during its check.'};}
-    try { await sendPlainText(owner,formatMastodonDigest({handle:snapshot.account.handle,items:visible,checkedAt:Number(refreshed.syncedAt),currentMatches})); }
-    catch(error) {
-      const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
-      await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
-      return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:visible.length,preview:[]};
+    const invalid=()=>new HttpError(503,service+' returned an invalid watch snapshot. The previous baseline was kept.');
+    let snapshot:SocialSnapshot;
+    try {snapshot=JSON.parse(refreshed.content) as SocialSnapshot;} catch {throw invalid();}
+    const matched=mastodon?snapshot?.account?.handle==='@'+item.username+'@mastodon.social':snapshot?.account?.did===item.did;
+    if(!snapshot||!matched||!Array.isArray(snapshot.items)||!Number.isFinite(refreshed.syncedAt)||snapshot.items.some(post=>!post||typeof post.id!=='string'||typeof post.contentHash!=='string'||typeof post.url!=='string'))throw invalid();
+    const savedHistory=latest[history];
+    const previous=Array.isArray(savedHistory)?savedHistory.filter((row:unknown):row is [string,string]=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];
+    const currentMatches=options.sendDigest===true,prior=new Map(previous);
+    const visible=currentMatches?snapshot.items:snapshot.items.filter(post=>prior.get(post.id)!==post.contentHash);
+    const observation={matchCount:visible.length,preview:[]};
+    if(!currentMatches&&!options.automatic)return {checked:true,notified:false,reason:service+' preview only; use the explicit current-'+(mastodon?'status':'post')+' digest to send to Telegram.',...observation};
+    for(const post of snapshot.items)prior.set(post.id,post.contentHash);
+    const interval=watchInterval(latest, mastodon?15:60);
+    const timing={lastCheckedAt:now,dueAt:now+interval*60_000},version=Number(latest.observationVersion||0);
+    const baselinePatch={[history]:[...prior.entries()].slice(-500),observedHash:await hashContent(refreshed.content),observationVersion:version+1,monitorState:'watching',...timing,coverage:snapshot.coverage};
+    if(!visible.length){
+      const saved=await saveWatchProgress(owner,latest,baselinePatch,refreshed);
+      const reason=mastodon?'No new public statuses were found in the current Mastodon window.':'No new public Bluesky posts were found in the current feed window.';
+      return {checked:saved,notified:false,reason,...observation};
     }
-    try { await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),receiptKey).run(); }
-    catch { return {checked:true,notified:true,reason:'Telegram accepted the Mastodon digest; its receipt could not be updated, so duplicate delivery is suppressed.',matchCount:visible.length,preview:[]}; }
+    if(!telegramDeliveryConfigured(await settings(owner)))return {checked:false,notified:false,reason:watchDeliveryUnavailable};
+    const semanticHash=await hashContent(visible.map(post=>post.id+':'+post.contentHash).sort().join('\n'));
+    const receiptKey=watchReceiptKey(item.id,currentMatches?now:version,semanticHash,currentMatches);
+    if(await claimDelivery(receiptKey,now)!=='claimed')return {checked:true,notified:false,reason:'This '+service+' digest was already sent or its delivery status is uncertain.',...observation};
+    if(!await saveWatchProgress(owner,latest,{monitorState:currentMatches?'sending_manual':'sending'},refreshed)){
+      await writeDeliveryReceipt(receiptKey,{status:'failed',startedAt:now});
+      return {checked:false,notified:false,reason:'The '+service+' watch changed during its check.'};
+    }
+    const failure=await sendWatchNotification(owner,latest,refreshed,receiptKey,now,()=>{
+      const checkedAt=Number(refreshed.syncedAt);
+      return mastodon?formatMastodonDigest({handle:snapshot.account.handle,items:visible as MastodonWatchItem[],checkedAt,currentMatches})
+        :formatBlueskyDigest({handle:'@'+snapshot.account.handle,items:visible as BlueskyWatchItem[],checkedAt,currentMatches});
+    },timing);
+    if(failure)return {checked:true,notified:false,reason:failure,...observation};
+    try {await writeDeliveryReceipt(receiptKey,{status:'sent',startedAt:now,sentAt:Date.now()});}
+    catch {return {checked:true,notified:true,reason:'Telegram accepted the '+service+' digest; its receipt could not be updated, so duplicate delivery is suppressed.',...observation};}
     try {
       const saved=await saveWatchProgress(owner,latest,{...baselinePatch,lastNotifiedHash:semanticHash},refreshed);
-      return {checked:saved,notified:true,reason:currentMatches?'Sent a requested digest of current public Mastodon statuses.':'Sent new or edited public Mastodon statuses.',matchCount:visible.length,preview:[]};
+      const publication=mastodon?'Mastodon statuses':'Bluesky posts';
+      return {checked:saved,notified:true,reason:(currentMatches?'Sent a requested digest of current public ':'Sent new or edited public ')+publication+'.',...observation};
     } catch {
-      return {checked:false,notified:true,reason:'Telegram accepted the Mastodon digest; watch progress could not be saved, and its sent receipt prevents duplicate delivery.',matchCount:visible.length,preview:[]};
+      return {checked:false,notified:true,reason:'Telegram accepted the '+service+' digest; watch progress could not be saved, and its sent receipt prevents duplicate delivery.',...observation};
     }
-  } catch(error) {
+  },async error=>{
     const rateLimited=error instanceof HttpError&&error.status===429;
-    const reason=rateLimited?'The Mastodon instance is rate limited; the previous baseline was kept.':error instanceof HttpError?(error.message.includes('previous baseline was kept')?error.message:`${error.message} The previous baseline was kept.`):'The Mastodon account could not be refreshed; the previous baseline was kept.';
+    const reason=rateLimited?'The '+(mastodon?'Mastodon instance':'Bluesky API')+' is rate limited; the previous baseline was kept.':error instanceof HttpError?(error.message.includes('previous baseline was kept')?error.message:error.message+' The previous baseline was kept.'):'The '+service+' account could not be refreshed; the previous baseline was kept.';
     await deferWatchRetry(owner,item,now,reason,rateLimited?'rate_limited':'source_check_failed');
     return {checked:false,notified:false,reason};
-  } finally {await releaseMonitorFetch(item.id,lease);}
-}
-async function runBlueskyWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
-  if(item.kind!=='watch'||item.condition!=='bluesky_account'||item.status!=='active'||typeof item.sourceId!=='string'||typeof item.username!=='string'||typeof item.did!=='string')return {checked:false,notified:false,reason:'This active Bluesky account watch is unavailable.'};
-  if(options.automatic?.quietUntil){
-    const dueAt=options.automatic.quietUntil;
-    const saved=await saveWatchProgress(owner,item,{monitorState:'quiet_hours_deferred',dueAt,lastCheckAttemptAt:now});
-    return {checked:saved,notified:false,reason:'Automatic Bluesky checks are held until quiet hours end.'};
-  }
-  const source=await get(owner,'source',item.sourceId);
-  if(!source||source.provider!=='bluesky-account'||source.username!==item.username||source.did!==item.did||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The Bluesky account source is no longer available.'});return {checked:false,notified:false,reason:'The Bluesky account source is unavailable.'};}
-  if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The Bluesky account source is not ready.');return {checked:false,notified:false,reason:'The Bluesky account source is not ready.'};}
-  if(options.sendDigest||options.automatic){const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN)){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}}
-  const lease=await claimMonitorFetch(item.id,now,60_000);if(!lease)return {checked:false,notified:false,reason:'This Bluesky watch is already checking.'};
-  try {
-    const latest=await get(owner,'watch',item.id);
-    if(!latest||latest.status!=='active'||latest.condition!=='bluesky_account'||latest.sourceId!==source.id||latest.username!==item.username||latest.did!==item.did)return {checked:false,notified:false,reason:'The Bluesky watch changed before its check began.'};
-    const refreshed=await refreshPublicWatchSource(owner,source);
-    let snapshot:{account:{handle:string;did:string};items:BlueskyWatchItem[];coverage:string};
-    try { snapshot=JSON.parse(refreshed.content) as typeof snapshot; } catch { throw new HttpError(503,'Bluesky returned an invalid watch snapshot. The previous baseline was kept.'); }
-    if(!snapshot||snapshot.account?.did!==item.did||!Array.isArray(snapshot.items)||!Number.isFinite(refreshed.syncedAt)||snapshot.items.some(post=>!post||typeof post.id!=='string'||typeof post.contentHash!=='string'||typeof post.url!=='string'))throw new HttpError(503,'Bluesky returned an invalid watch snapshot. The previous baseline was kept.');
-    const previous=Array.isArray(latest.blueskyPostHashes)?latest.blueskyPostHashes.filter((row:unknown):row is [string,string]=>Array.isArray(row)&&typeof row[0]==='string'&&typeof row[1]==='string'):[];
-    const prior=new Map(previous);const changed=snapshot.items.filter(post=>prior.get(post.id)!==post.contentHash);
-    const currentMatches=options.sendDigest===true;const visible=currentMatches?snapshot.items:changed;
-    if(!currentMatches&&!options.automatic)return {checked:true,notified:false,reason:'Bluesky preview only; use the explicit current-post digest to send to Telegram.',matchCount:visible.length,preview:[]};
-    const merged=new Map(previous);for(const post of snapshot.items)merged.set(post.id,post.contentHash);const hashes=[...merged.entries()].slice(-500);
-    const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
-    const baselinePatch={blueskyPostHashes:hashes,observedHash:await hashContent(refreshed.content),observationVersion:Number(latest.observationVersion||0)+1,monitorState:'watching',lastCheckedAt:now,dueAt:now+interval*60_000,coverage:snapshot.coverage};
-    if(!visible.length){const saved=await saveWatchProgress(owner,latest,baselinePatch,refreshed);return {checked:saved,notified:false,reason:'No new public Bluesky posts were found in the current feed window.',matchCount:0,preview:[]};}
-    const prefs=await settings(owner);if(!prefs.telegramChatId||(!prefs.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN))return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};
-    const semanticHash=await hashContent(visible.map(post=>`${post.id}:${post.contentHash}`).sort().join('\n'));
-    const receiptKey=currentMatches?`watch-manual:${item.id}:${now}:${semanticHash}`:`watch-delivery:${item.id}:${Number(latest.observationVersion||0)}:${semanticHash}`;
-    const claim=await claimWatchNotification(receiptKey,now);
-    if(claim!=='claimed')return {checked:true,notified:false,reason:'This Bluesky digest was already sent or its delivery status is uncertain.',matchCount:visible.length,preview:[]};
-    if(!await saveWatchProgress(owner,latest,{monitorState:currentMatches?'sending_manual':'sending'},refreshed)){await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();return {checked:false,notified:false,reason:'The Bluesky watch changed during its check.'};}
-    try { await sendPlainText(owner,formatBlueskyDigest({handle:`@${snapshot.account.handle}`,items:visible,checkedAt:Number(refreshed.syncedAt),currentMatches})); }
-    catch(error) {
-      const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
-      await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
-      return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:visible.length,preview:[]};
-    }
-    try { await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'sent',startedAt:now,sentAt:Date.now()} satisfies DeliveryState),Date.now(),receiptKey).run(); }
-    catch { return {checked:true,notified:true,reason:'Telegram accepted the Bluesky digest; its receipt could not be updated, so duplicate delivery is suppressed.',matchCount:visible.length,preview:[]}; }
-    try {
-      const saved=await saveWatchProgress(owner,latest,{...baselinePatch,lastNotifiedHash:semanticHash},refreshed);
-      return {checked:saved,notified:true,reason:currentMatches?'Sent a requested digest of current public Bluesky posts.':'Sent new or edited public Bluesky posts.',matchCount:visible.length,preview:[]};
-    } catch { return {checked:false,notified:true,reason:'Telegram accepted the Bluesky digest; watch progress could not be saved, and its sent receipt prevents duplicate delivery.',matchCount:visible.length,preview:[]}; }
-  } catch(error) {
-    const rateLimited=error instanceof HttpError&&error.status===429;
-    const reason=rateLimited?'The Bluesky API is rate limited; the previous baseline was kept.':error instanceof HttpError?(error.message.includes('previous baseline was kept')?error.message:`${error.message} The previous baseline was kept.`):'The Bluesky account could not be refreshed; the previous baseline was kept.';
-    await deferWatchRetry(owner,item,now,reason,rateLimited?'rate_limited':'source_check_failed');return {checked:false,notified:false,reason};
-  } finally {await releaseMonitorFetch(item.id,lease);}
+  });
 }
 
 async function runSearchWatch(owner:string,item:RecordItem,options:WatchRunOptions,now:number):Promise<PublicWatchRunResult> {
   if(item.kind!=='watch'||item.condition!=='topic_watch'||item.status!=='active'||typeof item.sourceId!=='string')return {checked:false,notified:false,reason:'This active public search watch is unavailable.'};
   const originalQuery=typeof item.query==='string'?item.query:'';
   if(originalQuery.length<3||originalQuery.length>240)return {checked:false,notified:false,reason:'The saved search query is invalid.'};
-  const settingsValue=await settings(owner);
-  if((options.sendDigest||options.automatic)&&(!settingsValue.telegramChatId||(!settingsValue.telegramToken&&!runtime().TELEGRAM_BOT_TOKEN))){if(options.automatic)await deferWatchRetry(owner,item,now,'Telegram delivery is not configured.','delivery_not_ready');return {checked:false,notified:false,reason:'Telegram delivery is not configured.'};}
-  const source=await get(owner,'source',item.sourceId);
-  if(!source||source.provider!=='web-search-watch'||source.status==='revoked'||source.accessStatus==='revoked'){await saveWatchProgress(owner,item,{status:'stopped',stoppedAt:now,stopReason:'The public search source is no longer available.'});return {checked:false,notified:false,reason:'The public search source is unavailable.'};}
-  if(source.status!=='ready'&&source.status!=='stale'){await deferWatchRetry(owner,item,now,'The public search source is not ready.');return {checked:false,notified:false,reason:'The public search source is not ready.'};}
-  const lease=await claimMonitorFetch(item.id,now,240_000);
-  if(!lease)return {checked:false,notified:false,reason:'This watch is already checking.'};
-  try {
-    const latest=await get(owner,'watch',item.id);
-    if(!latest||latest.status!=='active'||latest.condition!=='topic_watch'||latest.query!==originalQuery||latest.sourceId!==source.id)return {checked:false,notified:false,reason:'The watch changed before its check began.'};
+  return observePublicWatch(owner,item,options,now,{
+    provider:'web-search-watch',sourceLabel:'The public search source',settingsFirst:true,leaseMs:240_000,
+    busy:'This watch is already checking.',changed:'The watch changed before its check began.',matches:latest=>latest.query===originalQuery,
+  },async (latest,source)=>{
     const refreshed=await refreshPublicWatchSource(owner,source,Number(latest.createdAt||item.createdAt));
     const snapshot=searchSnapshot(refreshed.content);
     if(!snapshot||snapshot.query!==originalQuery){await deferWatchRetry(owner,latest,now,'The search provider returned an invalid watch snapshot.');return {checked:false,notified:false,reason:'The search provider returned an invalid watch snapshot.'};}
@@ -736,94 +725,83 @@ async function runSearchWatch(owner:string,item:RecordItem,options:WatchRunOptio
     if(limitation){for(const candidate of snapshot.items)if(!baselineMap.has(candidate.id))baselineMap.set(candidate.id,candidate);for(const candidate of changed)baselineMap.set(candidate.id,candidate);}
     const baselineItems=limitation||!snapshot.items.length?[...baselineMap.values()]:snapshot.items;
     const baselineSnapshot={...snapshot,items:baselineItems,...(limitation?{limitation}:{})};
-    const interval=Number.isInteger(latest.intervalMinutes)&&latest.intervalMinutes>=60&&latest.intervalMinutes<=10080?latest.intervalMinutes:DEFAULT_WATCH_INTERVAL_MINUTES;
+    const interval=watchInterval(latest);
     const version=Number.isSafeInteger(latest.observationVersion)&&latest.observationVersion>=0?latest.observationVersion:0;
-    const baselinePending=latest.baselinePending===true;
-    const previewItems=options.sendDigest?current:changed;
-    const preview=searchPreview(previewItems);
+    const manual=!!options.sendDigest,baselinePending=latest.baselinePending===true;
+    const previewItems=manual?current:changed,preview=searchPreview(previewItems);
+    const result=(reason:string,checked=true,notified=false):PublicWatchRunResult=>({checked,notified,reason,matchCount:previewItems.length,preview});
+    const timing={lastCheckedAt:now,dueAt:now+interval*60_000};
+    const monitorState=limitation?'partial':'watching';
+    const evidence=()=>({searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash])});
     const semanticHash=await hashContent(previewItems.map(candidate=>`${candidate.id}:${candidate.contentHash}`).sort().join('\n'));
-    if(baselinePending&&!options.sendDigest&&snapshot.items.length>0) {
-      const saved=await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),baselinePending:false,observedHash:await hashContent(refreshed.content),monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed);
-      return {checked:saved,notified:false,reason:limitation||'Initial search baseline saved; existing results will not trigger an alert.',matchCount:current.length,preview:searchPreview(current)};
+    if(baselinePending&&snapshot.items.length>0&&(!manual||!current.length)){
+      const saved=await saveWatchProgress(owner,latest,{...evidence(),baselinePending:false,observedHash:await hashContent(refreshed.content),monitorState,...timing,partialReason:limitation},refreshed);
+      if(!manual)return {checked:saved,notified:false,reason:limitation||'Initial search baseline saved; existing results will not trigger an alert.',matchCount:current.length,preview:searchPreview(current)};
     }
-    if(options.sendDigest) {
-      if(!current.length){
-        if(baselinePending&&snapshot.items.length>0)await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),baselinePending:false,observedHash:await hashContent(refreshed.content),monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed);
-        return {checked:true,notified:false,reason:limitation||'No current search-cited matches met the watch conditions.',matchCount:0,preview:[]};
+    if(manual&&!current.length)return result(limitation||'No current search-cited matches met the watch conditions.');
+    if(!manual){
+      if(!options.automatic)return result(limitation||'Preview of new or changed search results.');
+      if(options.automatic.quietUntil&&changed.length){
+        await saveWatchProgress(owner,latest,{lastCheckedAt:now,dueAt:options.automatic.quietUntil,monitorState:'quiet_hours_deferred'},refreshed);
+        return result('New matches are held until quiet hours end.');
       }
-      const manualReceiptKey=`watch-manual:${item.id}:${now}:${semanticHash}`;
-      const manualClaim=await claimWatchNotification(manualReceiptKey,now);
-      if(manualClaim!=='claimed')return {checked:true,notified:false,reason:'This current-match digest was already requested or its delivery status is uncertain.',matchCount:current.length,preview};
-      if(!await saveWatchProgress(owner,latest,{monitorState:'sending_manual'},refreshed)) {
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:'failed',startedAt:now} satisfies DeliveryState),Date.now(),manualReceiptKey).run();
-        return {checked:false,notified:false,reason:'The watch changed during its check.'};
+      if(!changed.length){
+        const baselinePatch=limitation||!snapshot.items.length?{}:evidence();
+        const saved=await saveWatchProgress(owner,latest,{...baselinePatch,observedHash:await hashContent(refreshed.content),observationVersion:version,monitorState,...timing,partialReason:limitation},refreshed);
+        return result(limitation||'No new or changed qualifying search results.',saved);
       }
-      const message=formatPublicSearchDigest({query:originalQuery,items:current,checkedAt:snapshot.checkedAt,coverage:[snapshot.coverage,refreshed.coverage].filter(Boolean).join(' '),currentMatches:true});
-      try {
-        await sendPlainText(owner,message);
-      } catch(error) {
-        const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
-        await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),manualReceiptKey).run();
-        await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed'},refreshed);
-        return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:current.length,preview};
-      }
-      const manualHash=await hashContent(refreshed.content);
-      const recorded=await recordAcceptedWatch(manualReceiptKey,now,()=>saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),baselinePending:false,observedHash:manualHash,monitorState:limitation?'partial':'watching',lastCheckedAt:now,partialReason:limitation},refreshed));
-      return {checked:true,notified:true,reason:recorded?'Sent a user-requested digest of current search-cited matches.':'Telegram accepted the digest. Watch bookkeeping will reconcile on the next check.',matchCount:current.length,preview};
     }
-    if(!options.automatic)return {checked:true,notified:false,reason:limitation||'Preview of new or changed search results.',matchCount:changed.length,preview};
-    if(options.automatic.quietUntil && changed.length) {
-      const dueAt=options.automatic.quietUntil;
-      await saveWatchProgress(owner,latest,{lastCheckedAt:now,dueAt,monitorState:'quiet_hours_deferred'},refreshed);
-      return {checked:true,notified:false,reason:'New matches are held until quiet hours end.',matchCount:changed.length,preview};
+    const receiptKey=watchReceiptKey(item.id,manual?now:version,semanticHash,manual);
+    const claim=await claimDelivery(receiptKey,now);
+    if(manual&&claim!=='claimed')return result('This current-match digest was already requested or its delivery status is uncertain.');
+    if(claim==='busy')return result('A matching alert is already being delivered.');
+    if(claim==='sent'||claim==='uncertain'){
+      await saveWatchProgress(owner,latest,{...evidence(),observedHash:await hashContent(refreshed.content),observationVersion:version+1,...timing,monitorState:claim==='sent'?'watching':'delivery_uncertain'},refreshed);
+      return result(claim==='sent'?'This match was already delivered.':'Delivery status is uncertain; duplicate alert suppressed.');
     }
-    if(!changed.length) {
-      const baselinePatch=limitation||!snapshot.items.length?{}:{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash])};
-      const saved=await saveWatchProgress(owner,latest,{...baselinePatch,observedHash:await hashContent(refreshed.content),observationVersion:version,monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed);
-      return {checked:saved,notified:false,reason:limitation||'No new or changed qualifying search results.',matchCount:0,preview:[]};
+    if(!await saveWatchProgress(owner,latest,{monitorState:manual?'sending_manual':'sending'},refreshed)){
+      if(manual)await writeDeliveryReceipt(receiptKey,{status:'failed',startedAt:now});
+      return uncheckedWatch('The watch changed during its check.');
     }
-    const receiptKey=`watch-delivery:${item.id}:${version}:${semanticHash}`;
-    const claim=await claimWatchNotification(receiptKey,now);
-    if(claim==='busy')return {checked:true,notified:false,reason:'A matching alert is already being delivered.',matchCount:changed.length,preview};
-    if(claim==='sent'||claim==='uncertain') {
-      await saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),observedHash:await hashContent(refreshed.content),observationVersion:version+1,lastCheckedAt:now,dueAt:now+interval*60_000,monitorState:claim==='sent'?'watching':'delivery_uncertain'},refreshed);
-      return {checked:true,notified:false,reason:claim==='sent'?'This match was already delivered.':'Delivery status is uncertain; duplicate alert suppressed.',matchCount:changed.length,preview};
-    }
-    if(!await saveWatchProgress(owner,latest,{monitorState:'sending'},refreshed))return {checked:false,notified:false,reason:'The watch changed during its check.'};
-    try {
-      await sendPlainText(owner,formatPublicSearchDigest({query:originalQuery,items:changed,checkedAt:snapshot.checkedAt,coverage:[snapshot.coverage,refreshed.coverage].filter(Boolean).join(' ')}));
-    } catch(error) {
-      const uncertain=error instanceof Error&&'uncertain' in error&&error.uncertain===true;
-      await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=?').bind(JSON.stringify({status:uncertain?'uncertain':'failed',startedAt:now} satisfies DeliveryState),Date.now(),receiptKey).run();
-      await saveWatchProgress(owner,latest,{monitorState:uncertain?'delivery_uncertain':'delivery_failed',lastCheckedAt:now,dueAt:now+interval*60_000},refreshed);
-      return {checked:true,notified:false,reason:uncertain?'Telegram delivery is uncertain; duplicate send suppressed.':'Telegram delivery failed.',matchCount:changed.length,preview};
-    }
+    const format=()=>formatPublicSearchDigest({query:originalQuery,items:previewItems,checkedAt:snapshot.checkedAt,coverage:[snapshot.coverage,refreshed.coverage].filter(Boolean).join(' '),...(manual?{currentMatches:true}:{})});
+    // Manual formatting failures reach the refresh error handler. Automatic ones settle the receipt.
+    const message=manual?format():undefined;
+    const failure=await sendWatchNotification(owner,latest,refreshed,receiptKey,now,()=>message??format(),manual?undefined:timing);
+    if(failure)return result(failure);
     const observedHash=await hashContent(refreshed.content);
-    const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,{searchSnapshot:baselineSnapshot,searchItemHashes:baselineItems.map(candidate=>[candidate.id,candidate.contentHash]),observedHash,observationVersion:version+1,lastNotifiedHash:semanticHash,monitorState:limitation?'partial':'watching',lastCheckedAt:now,dueAt:now+interval*60_000,partialReason:limitation},refreshed));
-    return {checked:true,notified:true,reason:recorded?'Sent new or changed citation-linked search results.':'Telegram accepted the alert. Watch bookkeeping will reconcile on the next check.',matchCount:changed.length,preview};
-  } catch(error) {
+    const recorded=await recordAcceptedWatch(receiptKey,now,()=>saveWatchProgress(owner,latest,manual
+      ?{...evidence(),baselinePending:false,observedHash,monitorState,lastCheckedAt:now,partialReason:limitation}
+      :{...evidence(),observedHash,observationVersion:version+1,lastNotifiedHash:semanticHash,monitorState,...timing,partialReason:limitation},refreshed));
+    return result(manual
+      ?(recorded?'Sent a user-requested digest of current search-cited matches.':'Telegram accepted the digest. Watch bookkeeping will reconcile on the next check.')
+      :(recorded?'Sent new or changed citation-linked search results.':'Telegram accepted the alert. Watch bookkeeping will reconcile on the next check.'),true,true);
+  },async error=>{
     if(isOverloadError(error))throw error;
     const rateLimited=error instanceof HttpError&&error.status===429;
     const reason=rateLimited?'The public search watch is rate limited; retry on its next scheduled check.':'The public search watch could not be refreshed.';
     await deferWatchRetry(owner,item,now,reason,rateLimited?'rate_limited':'source_check_failed');
     return {checked:false,notified:false,reason};
-  } finally { await releaseMonitorFetch(item.id,lease); }
+  });
 }
+
+const publicWatchHandlers=new Map<string,typeof runSearchWatch>([
+  ['publisher_feed',runPublisherWatch],
+  ['mastodon_account',(owner,item,options,now)=>runSocialWatch(owner,item,options,now,'mastodon_account')],
+  ['bluesky_account',(owner,item,options,now)=>runSocialWatch(owner,item,options,now,'bluesky_account')],
+  ['topic_watch',runSearchWatch],
+]);
 
 /** Run an exact owner watch only; it never executes the general scheduler. */
 export async function runPublicWatchNow(owner:string,watchId:string,options:{sendDigest?:boolean}={},now=Date.now()):Promise<PublicWatchRunResult> {
   const item=validId(watchId)?await get(owner,'watch',watchId):null;
   if(!item)return {checked:false,notified:false,reason:'Watch not found.'};
-  if(item.condition==='publisher_feed')return runPublisherWatch(owner,item,options,now);
-  if(item.condition==='mastodon_account')return runMastodonWatch(owner,item,{sendDigest:options.sendDigest===true},now);
-  if(item.condition==='bluesky_account')return runBlueskyWatch(owner,item,{sendDigest:options.sendDigest===true},now);
-  return runSearchWatch(owner,item,{sendDigest:options.sendDigest===true},now);
+  const run=publicWatchHandlers.get(item.condition)??runSearchWatch;
+  return run(owner,item,item.condition==='publisher_feed'?options:{sendDigest:options.sendDigest===true},now);
 }
 
 /** Process one expensive search watch OR a small conventional watch batch per invocation. */
 export async function checkDuePublicWatches(owner:string,now=Date.now()):Promise<{checked:number;notified:number}> {
-  const dueExpr="CASE WHEN json_extract(data,'$.status')='snoozed' THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END";
-  const rows=await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='watch' AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real') AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT 1`).bind(owner,now).all<{id:string;data:string;created_at:number;updated_at:number}>();
+  const rows=await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='watch' AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${WATCH_DUE_AT}) IN ('integer','real') AND ${WATCH_DUE_AT}>0 AND ${WATCH_DUE_AT}<=? ORDER BY ${WATCH_DUE_AT},id LIMIT 1`).bind(owner,now).all<{id:string;data:string;created_at:number;updated_at:number}>();
   const row=rows.results?.[0];
   if(!row)return {checked:0,notified:0};
   let item={...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at} as RecordItem;
@@ -833,17 +811,14 @@ export async function checkDuePublicWatches(owner:string,now=Date.now()):Promise
     const resumed=await get(owner,'watch',item.id);if(!resumed)return {checked:0,notified:0};item=resumed;
   }
   const { timeZone, quietHours } = deliverySchedule(await settings(owner));
-  if(item.condition!=='topic_watch'&&item.condition!=='publisher_feed'&&item.condition!=='mastodon_account'&&item.condition!=='bluesky_account') {
-    const conventional=await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='watch' AND COALESCE(json_extract(data,'$.condition'),'') NOT IN ('topic_watch','publisher_feed','mastodon_account','bluesky_account') AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${dueExpr}) IN ('integer','real') AND ${dueExpr}>0 AND ${dueExpr}<=? ORDER BY ${dueExpr},id LIMIT 2`).bind(owner,now).all<{id:string}>();
+  const run=publicWatchHandlers.get(item.condition);
+  if(!run) {
+    const conventional=await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='watch' AND ${CONVENTIONAL_WATCH} AND json_extract(data,'$.status') IN ('active','snoozed') AND typeof(${WATCH_DUE_AT}) IN ('integer','real') AND ${WATCH_DUE_AT}>0 AND ${WATCH_DUE_AT}<=? ORDER BY ${WATCH_DUE_AT},id LIMIT 2`).bind(owner,now).all<{id:string}>();
     const checked=conventional.results?.length||0;
     const notified=checked?await checkDueWatches(owner, now, timeZone, quietHours, 2):0;
     return {checked,notified};
   }
   const quietUntil = isQuietTime(now, timeZone, quietHours) ? quietHoursEnd(now, timeZone, quietHours) : null;
-  const options = { automatic: { quietUntil } };
-  const run = item.condition === 'publisher_feed' ? runPublisherWatch
-    : item.condition === 'mastodon_account' ? runMastodonWatch
-    : item.condition === 'bluesky_account' ? runBlueskyWatch : runSearchWatch;
-  const result = await run(owner, item, options, now);
+  const result=await run(owner,item,{automatic:{quietUntil}},now);
   return {checked:result.checked?1:0,notified:result.notified?1:0};
 }

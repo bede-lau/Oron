@@ -15,14 +15,15 @@ type Statement={bind:(...values:SQLInputValue[])=>Statement;first:<T>()=>Promise
 function fixture(t:{after:(fn:()=>void)=>void}){
  const sqlite=new DatabaseSync(':memory:');sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER); CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)');t.after(()=>sqlite.close());
  const queryCounts={prepared:0,reads:0};
- const statement=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...v)=>statement(sql,v),first:async<T>()=>{queryCounts.reads++;return (sqlite.prepare(sql).get(...values) as T|undefined)??null;},all:async<T>()=>{queryCounts.reads++;return {results:sqlite.prepare(sql).all(...values) as T[]};},run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ const hooks:{beforeRun?:(sql:string)=>void;beforeBatch?:()=>void}={};
+ const statement=(sql:string,values:SQLInputValue[]=[]):Statement=>({bind:(...v)=>statement(sql,v),first:async<T>()=>{queryCounts.reads++;return (sqlite.prepare(sql).get(...values) as T|undefined)??null;},all:async<T>()=>{queryCounts.reads++;return {results:sqlite.prepare(sql).all(...values) as T[]};},run:async()=>{hooks.beforeRun?.(sql);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  const prepare=(sql:string)=>{queryCounts.prepared++;return statement(sql);};
- env.DB={prepare,batch:async(statements:Statement[])=>{sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
+ env.DB={prepare,batch:async(statements:Statement[])=>{hooks.beforeBatch?.();sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}};
  const insert=(id:string,kind:string,data:Data,time=100)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),time,time);
  const rows=(kind:string)=>(sqlite.prepare('SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind=?').all('owner',kind) as Data[]).map(r=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at}));
- return {sqlite,insert,rows,queryCounts,resetDbCounts:()=>{queryCounts.prepared=0;queryCounts.reads=0;}};
+ return {sqlite,insert,rows,hooks,queryCounts,resetDbCounts:()=>{queryCounts.prepared=0;queryCounts.reads=0;}};
 }
-function fakeModel(t:{after:(fn:()=>void)=>void},onFetch?:()=>void){const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});globalThis.fetch=async (_url,init)=>{onFetch?.();const request=JSON.parse(String(init?.body));const input=JSON.parse(request.input);const e=input.evidence[0],long=e.content.includes('My emails are usually long.');const quote=long?'My emails are usually long.':e.content.includes('My emails are usually short.')?'My emails are usually short.':'Bede Lau prefers short emails.';return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({facts:[{factKey:'preference.writing.email_length',category:'preference',title:'Email length',content:long?'The owner prefers long emails.':'The owner prefers short emails.',quote,evidenceId:e.evidenceId,confidence:0.95}]})}]}]});};}
+function fakeModel(t:{after:(fn:()=>void)=>void},onFetch?:()=>void){const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});globalThis.fetch=async (_url,init)=>{onFetch?.();const request=JSON.parse(String(init?.body));const input=JSON.parse(request.input);const e=input.evidence[0],long=e.content.includes('My emails are usually long.')||e.content.includes('Bede Lau prefers long emails.');const quote=e.content.includes('Bede Lau prefers long emails.')?'Bede Lau prefers long emails.':long?'My emails are usually long.':e.content.includes('My emails are usually short.')?'My emails are usually short.':'Bede Lau prefers short emails.';return Response.json({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({facts:[{factKey:'preference.writing.email_length',category:'preference',title:'Email length',content:long?'The owner prefers long emails.':'The owner prefers short emails.',quote,evidenceId:e.evidenceId,confidence:0.95}]})}]}]});};}
 
 test('learning is disabled by default, saves original owner chat with exact evidence, and suppression blocks rescans',async t=>{
  const {insert,rows,sqlite}=fixture(t);insert('conversation','conversation',{title:'Chat'});insert('message','message',{role:'user',conversationId:'conversation',content:'My emails are usually short.'});fakeModel(t);
@@ -61,6 +62,24 @@ test('source changes during extraction block persistence; unchanged reindex dedu
  const {insert,rows,sqlite}=fixture(t);insert('source','source',{status:'ready',provider:'drive',revision:1,docSyncToken:'one'});insert('document','source-document',{provider:'drive',sourceId:'source',documentId:'drive:file',parentRevision:1,syncToken:'one',url:'https://drive.google.com/file/d/file/view',learningBody:'Bede Lau prefers short emails.'});
  await setMemoryLearning('owner',true,'Bede Lau');fakeModel(t,()=>sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',2) WHERE id='source'").run());await refreshAutoMemory('owner');assert.equal(rows('memory').length,0);
  sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',1) WHERE id='source'").run();await enqueueMemoryAnchor('owner','source-document','document');assert.equal(rows('memory-learning-job').length,1);
+});
+
+for(const timing of ['at candidate read','during extraction'])test(`memory learning rejects a malformed source deadline ${timing}`,async t=>{
+ const {insert,rows,sqlite}=fixture(t);
+ const malformed='9999999999999garbage';
+ insert('source','source',{status:'ready',provider:'drive',revision:1,docSyncToken:'one',
+  expiresAt:timing==='at candidate read'?malformed:Date.now()+3_600_000});
+ insert('document','source-document',{provider:'drive',sourceId:'source',documentId:'drive:file',parentRevision:1,syncToken:'one',
+  url:'https://example.com/drive',learningBody:'Bede Lau prefers short emails.'});
+ await setMemoryLearning('owner',true,'Bede Lau');
+ let calls=0;
+ fakeModel(t,()=>{
+  calls++;
+  if(timing==='during extraction')sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id='source'").run(malformed);
+ });
+ await refreshAutoMemory('owner');
+ assert.equal(calls,timing==='at candidate read'?0:1);
+ assert.equal(rows('memory').length,0);
 });
 
 test('provider evidence requires sent Gmail or an explicitly named owner in Drive and Notion',async t=>{
@@ -171,4 +190,64 @@ test('an identical pending legacy conflict is retained during an extraction retr
  sqlite.prepare("DELETE FROM records WHERE kind='memory-learning-job'").run();
  assert.equal((await refreshAutoMemory('owner')).conflicts,0);
  assert.deepEqual(rows('memory-conflict').map(row=>row.id),[legacyId]);
+});
+
+
+for(const operation of ['create','update','conflict','rebase'] as const)test(`automatic memory ${operation} requires a current source at its write statement`,async t=>{
+ const {sqlite,rows,insert,hooks}=fixture(t);
+ let clock=Date.now();
+ t.mock.method(Date,'now',()=>clock);
+ sqlite.function('unixepoch',format=>{assert.equal(format,'subsec');return clock/1000;});
+ const expiresAt=clock+10_000;
+ const oldParent={status:'ready',provider:'drive',revision:1,docSyncToken:'one'};
+ const doc={provider:'drive',sourceId:'source',documentId:'drive:file',parentRevision:1,syncToken:'one',url:'https://example.com/first',learningBody:'Bede Lau prefers short emails.'};
+ insert('source','source',oldParent);
+ await setMemoryLearning('owner',true,'Bede Lau');
+ fakeModel(t);
+ if(operation==='conflict')insert('manual','memory',{title:'Email length',content:'My detailed email preference',origin:'user',reviewed:true});
+ if(operation==='update'||operation==='rebase'){
+  insert('old','source-document',doc);
+  assert.equal((await refreshAutoMemory('owner')).saved,1);
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.revision',2,'$.docSyncToken','two') WHERE id='source'").run();
+ }
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id='source'").run(expiresAt);
+ const newer={...doc,parentRevision:2,syncToken:'two',url:'https://example.com/next'};
+ insert('new','source-document',operation==='update'?{...newer,learningBody:'Bede Lau prefers long emails.'}:operation==='rebase'?newer:doc,200);
+ const starting=rows('memory');
+ let reached=false;
+ const expire=()=>{clock=expiresAt;reached=true;};
+ if(operation==='rebase'){
+  hooks.beforeRun=sql=>{if(sql.startsWith('UPDATE records SET data=?,updated_at=?')&&sql.includes("kind='memory'"))expire();};
+  await enqueueMemoryAnchor('owner','source-document','new');
+  assert.equal(rows('memory-learning-job')[0].anchorId,'old');
+ }else{
+  if(operation==='conflict')hooks.beforeRun=sql=>{if(sql.includes("'memory-conflict',?,?,? WHERE"))expire();};
+  else hooks.beforeBatch=expire;
+  const result=await refreshAutoMemory('owner');
+  assert.ok(reached,'extraction must reach the fact write');
+  assert.equal(result.rejected,1);
+  assert.equal(result.saved+result.updated+result.conflicts,0);
+ }
+ assert.ok(reached,'fixture must advance time inside the chosen write boundary');
+ assert.deepEqual(rows('memory'),starting);
+ assert.deepEqual(rows('memory-version'),[]);
+ assert.deepEqual(rows('memory-conflict'),[]);
+});
+
+test('a concurrent duplicate prevents both automatic overwrite and a false version entry',async t=>{
+ const {insert,rows,hooks}=fixture(t);
+ insert('conversation','conversation',{title:'Chat'});
+ insert('first','message',{role:'user',conversationId:'conversation',content:'My emails are usually short.'},100);
+ await setMemoryLearning('owner',true,'Bede Lau');
+ fakeModel(t);
+ assert.equal((await refreshAutoMemory('owner')).saved,1);
+ insert('next','message',{role:'user',conversationId:'conversation',content:'My emails are usually long.'},200);
+ const original=rows('memory')[0];
+ hooks.beforeBatch=()=>{
+  delete hooks.beforeBatch;
+  insert('alternate','memory',{title:'Email length',content:'The owner prefers long emails.',origin:'auto'});
+ };
+ assert.equal((await refreshAutoMemory('owner')).rejected,1);
+ assert.deepEqual(rows('memory').find(row=>row.id===original.id),original);
+ assert.deepEqual(rows('memory-version'),[]);
 });

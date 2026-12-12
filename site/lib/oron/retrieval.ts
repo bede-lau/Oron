@@ -1,8 +1,9 @@
 import { isSourceEligible } from "./knowledge";
-import { get, listSourceMetadata, type RecordItem } from "./store";
+import { db, listSourceMetadata, type RecordItem } from "./store";
 
 type SourceDocumentCandidate = { sourceId: string };
-const FALLBACK_HYDRATION_CONCURRENCY = 4;
+const FALLBACK_HYDRATION_BATCH_KEYS = 64;
+type SourceRow = { id: string; data: string; created_at: number; updated_at: number };
 
 function sourceVersion(source: RecordItem): string | number {
   return source.revision || source.syncedAt || source.updatedAt;
@@ -18,19 +19,25 @@ function sameSourceGeneration(
   );
 }
 
-async function currentEligibleSource(
-  owner: string,
-  source: RecordItem,
-): Promise<RecordItem | null> {
-  if (!isSourceEligible(source)) return null;
-  const current = await get(owner, "source", source.id);
-  if (
-    !current ||
-    !isSourceEligible(current) ||
-    !sameSourceGeneration(source, current)
-  )
-    return null;
-  return current;
+async function readLegacySourceRows(owner: string, ids: string[]): Promise<SourceRow[]> {
+  try {
+    const result = await db().prepare(`WITH requested_legacy_sources AS (SELECT value AS id FROM json_each(?))
+      SELECT s.id,s.data,s.created_at,s.updated_at
+      FROM requested_legacy_sources r CROSS JOIN records s ON s.id=r.id AND s.owner=? AND s.kind='source'`)
+      .bind(JSON.stringify(ids), owner).all<SourceRow>();
+    return result.results || [];
+  } catch (error) {
+    if (
+      ids.length < 2 ||
+      !(error instanceof Error) ||
+      !error.message.includes("D1 query result exceeded the maximum response size limit")
+    ) throw error;
+    const middle = Math.floor(ids.length / 2);
+    return [
+      ...await readLegacySourceRows(owner, ids.slice(0, middle)),
+      ...await readLegacySourceRows(owner, ids.slice(middle)),
+    ];
+  }
 }
 
 /** Loads source state and provenance without transferring aggregate bodies. */
@@ -61,12 +68,22 @@ export async function hydrateLegacySourceFallback(
         (!options.liveMailbox || source.provider !== "gmail"),
     );
   const hydrated: RecordItem[] = [];
-  for (let start = 0; start < candidates.length; start += FALLBACK_HYDRATION_CONCURRENCY) {
-    const batch = candidates.slice(start, start + FALLBACK_HYDRATION_CONCURRENCY);
-    const current = await Promise.all(
-      batch.map((source) => currentEligibleSource(owner, source)),
-    );
-    hydrated.push(...current.filter((source): source is RecordItem => source !== null));
+  for (let start = 0; start < candidates.length; start += FALLBACK_HYDRATION_BATCH_KEYS) {
+    const batch = candidates.slice(start, start + FALLBACK_HYDRATION_BATCH_KEYS)
+      .filter((source) => isSourceEligible(source));
+    if (!batch.length) continue;
+    const rows = await readLegacySourceRows(owner, [...new Set(batch.map((source) => source.id))]);
+    const latest = new Map(rows.map((row) => [row.id, row]));
+    for (const expected of batch) {
+      const row = latest.get(expected.id);
+      if (!row) continue;
+      const current: RecordItem = {
+        ...JSON.parse(row.data), id: row.id, createdAt: row.created_at, updatedAt: row.updated_at,
+      };
+      if (isSourceEligible(current) && sameSourceGeneration(expected, current)) {
+        hydrated.push(current);
+      }
+    }
   }
   return hydrated;
 }

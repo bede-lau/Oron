@@ -73,4 +73,15 @@ const immutable = [...personalRecords];
 rankKnowledgeRecords(immutable, "", 8);
 assert.deepEqual(immutable, personalRecords);
 
+for (const [term, letter] of [["permit", "𐐨"], ["𐐀𐐀", "a"], ["四五六", "京"], ["copper", "9"]]) {
+  const records = [
+    { id: "adjacent-letter", content: `${letter}${term} ${term}${letter}` },
+    { id: "three-occurrences", content: `${term} ${term} ${term}` },
+    { id: "extra-occurrences", content: `${term} `.repeat(30) },
+    { id: "after-line-break", content: `${letter}\n${term}!` },
+  ];
+  assert.deepEqual(rankKnowledgeRecords(records, term, 8, false).map(record => record.id),
+    ["three-occurrences", "extra-occurrences", "after-line-break"], term);
+}
+
 console.log("Oron shared knowledge retrieval tests passed.");

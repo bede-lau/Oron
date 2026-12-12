@@ -57,3 +57,28 @@ test('student reviews one exact public WordPress.com blog URL and sees its verif
  assert.equal(calls.filter(x=>x.method==='POST'&&x.payload.operation==='confirm').length,1);
  assert.deepEqual(errors,[]);
 });
+
+test('historical Tao watch keeps the canonical link for legacy and verified rows',{timeout:60_000},async t=>{
+ const entry='/student-tao-labels-fixture.js',canonical='https://terrytao.wordpress.com/';
+ const name='What’s new by Terence Tao',verifiedTitle='Synthetic verified blog title';
+ const bundle=await build({root:process.cwd(),configFile:false,appType:'custom',resolve:{alias:{'@':process.cwd()}},plugins:[react(),{
+  name:'student-tao-labels-fixture',resolveId(id){if(id===entry)return '\0student-tao-labels-fixture';},
+  load(id){if(id==='\0student-tao-labels-fixture')return `import React from 'react';import {createRoot} from 'react-dom/client';import StudentWatches from '/app/student-public-watches.tsx';createRoot(document.querySelector('#root')).render(React.createElement(StudentWatches));`;}
+ }],build:{write:false,minify:false,rollupOptions:{input:entry}}});
+ const script=(Array.isArray(bundle)?bundle[0]:bundle).output.find(part=>part.isEntry).code;
+ const browser=await playwright.chromium.launch({headless:true});t.after(()=>browser.close());
+ const page=await browser.newPage();page.setDefaultTimeout(4000);
+ const other='https://synthetic-notes.wordpress.com/';
+ const row=(id,url,blog)=>({id,version:'v1',source:'wordpress-posts',url,blog,hours:6,telegram:false,status:'active',outcome:'Baseline saved',news:[]});
+ await page.route('http://localhost/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><div id="root"></div><script type="module" src="'+entry+'"></script>'}));
+ await page.route('**'+entry,route=>route.fulfill({contentType:'application/javascript',body:script}));
+ await page.route('**/api/student-workspace/watches',route=>route.fulfill({json:{watches:[
+  row('legacy',canonical),row('verified',other,{siteId:771234,title:verifiedTitle}),
+ ]}}));
+ await page.goto('http://localhost/');
+ const panel=page.getByRole('region',{name:'Public page watches'});await panel.waitFor();
+ await panel.getByRole('article',{name:verifiedTitle,exact:true}).waitFor();
+ assert.equal(await panel.getByRole('article',{name:canonical,exact:true}).count(),1);
+ assert.equal(await panel.getByRole('article',{name:canonical,exact:true}).getByRole('link',{name,exact:true}).getAttribute('href'),canonical);
+ assert.equal(await panel.getByRole('article',{name:verifiedTitle,exact:true}).getByRole('link',{name:verifiedTitle,exact:true}).getAttribute('href'),other);
+});

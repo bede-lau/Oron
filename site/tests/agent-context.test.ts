@@ -463,3 +463,46 @@ test('model-first watch preparation makes no provider read and leaves confirmati
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='watch'").get()?.n,0);
  if(result.kind==='completed')assert.match(result.result.reply.followUp||'',/confirm watch/i);
 });
+
+test('routed ordinary chat preserves punctuation outside the final rendered segment',async t=>{
+ const {insert,sqlite}=fixture(t);
+ const previous=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const request='What comes after checking the first result?';
+ const cases=[
+  {summary:'First sentence. Final sentence.',sections:[],followUp:null,expected:'First sentence. Final sentence'},
+  {summary:'The answer is ready.',sections:[{title:'Details',items:['First point.','Last point.']}],followUp:'There is one more choice.',
+   expected:'The answer is ready.\n\nDetails\n• First point.\n• Last point.\n\nThere is one more choice'},
+  {summary:'One final check.',sections:[],followUp:'Which result matters?',expected:'One final check.\n\nWhich result matters?'},
+  {summary:'Pause here...',sections:[],followUp:null,expected:'Pause here...'},
+  {summary:'See the stages.',sections:[{title:'Details',items:['First point.','Last point.']}],followUp:null,
+   expected:'See the stages.\n\nDetails\n• First point.\n• Last point'},
+  {summary:'Review the outcome.',sections:[],followUp:'Review the outcome.',expected:'Review the outcome'},
+ ];
+ for(const [index,{expected,...answer}] of cases.entries()){
+  const conversation='punctuation-current-'+index;
+  insert(conversation,'conversation',{title:'Punctuation fixture',preview:'',messageCount:0});
+  const calls:string[]=[];
+  globalThis.fetch=(async(input,init)=>{
+   const url=new URL(String(input));
+   assert.equal(url.href,'https://api.openai.com/v1/responses');
+   const body=JSON.parse(String(init?.body));
+   if(body.tools?.some((tool:Data)=>tool.name==='answer_with_context')){
+    calls.push('router');
+    return Response.json({output:[{type:'function_call',name:'answer_with_context',call_id:'fixture-route',
+     arguments:JSON.stringify({request,needsCalculation:false})}]});
+   }
+   assert.equal(body.text?.format?.name,'oron_reply');
+   calls.push('synthesis');
+   return modelResponse({...answer,sources:[]});
+  }) as typeof fetch;
+  const result=await ask('owner',request,false,undefined,conversation);
+  assert.deepEqual(calls,['router','synthesis']);
+  assert.equal(renderAssistantReply(result.reply).text,expected);
+  const saved=sqlite.prepare("SELECT data FROM records WHERE owner='owner' AND kind='message' AND id=?").get(result.id);
+  const content=JSON.parse(String(saved?.data)).content;
+  assert.deepEqual(content,result.reply);
+  assert.equal(renderAssistantReply(content).text,expected);
+ }
+});

@@ -537,3 +537,19 @@ test('a changed account generation cannot approve a prepared invitation', async 
   await assert.rejects(() => actions.confirmAndExecute(OWNER, action.id, action.revision));
   assert.equal(writes(), 0);
 });
+
+for (const replays of [1, 3]) test('Retained WhatsApp exact-time replies await signed review across ' + replays + ' duplicate deliveries', async t => {
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-11-06T12:00:00Z')});
+  await readyForTimeReply();
+  const {writes} = await installRealActionsStore();
+  const update = {update_id:273, message:{text:'10:00–12:00',from:{id:USER},chat:{id:CHAT,type:'private'},reply_to_message:{message_id:300}}};
+  await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update);
+  assert.equal(writes(),0,'an exact time does not replace signed approval');
+  for(let n=0;n<replays;n++) await handleWhatsAppAdvisoryTelegramUpdate(OWNER, update);
+  const actions=sqlite.prepare("SELECT data FROM records WHERE owner=? AND kind='action'").all(OWNER);
+  assert.equal(actions.length,1);
+  const draft=JSON.parse(String(actions[0].data));
+  assert.equal(draft.status,'draft');
+  assert.deepEqual(draft.sourceRevisions,[{id:'wa-evidence-one',revision:1}]);
+  assert.equal(writes(),0);
+});

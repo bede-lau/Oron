@@ -27,4 +27,7 @@ From the built copy's `site` directory, run the compiled fixture with:
 node --test --test-name-pattern='compiled Telegram routes attachment requests' tests/private-providers-workerd.e2e.mjs
 ```
 
+
 A later exact release-source rerun also reproduced clarification before any extraction for an explicit photo request. The scoped release passes a separate fixed instruction for accepted attachments, and only when the owner explicitly refers to the attached material. Missing details are still resolved by the same handler. The supervised Calendar action and distinct external-provider controls retain their existing scope.
+
+Sites deployed v382 at 09:41:45 London from `80d68b559ee8ad7fd391f780fc160b286ac2662b`. The exact commit passed the backend, live synthetic and compiled scope checks. [Published Oron](https://oron-assistant-260929.bedelau59.chatgpt.site) · [Merged PR](https://github.com/bede-lau/Oron/pull/245)

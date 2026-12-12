@@ -38,7 +38,7 @@ export type OronAgentReceipt = {
   conversationId: string;
   createdAt: number;
   reply: AssistantReply;
-  /** The conversation returned by the successful append transaction. */
+  /** The conversation and preview verified for this committed receipt. */
   conversation: Conversation;
   /** Durable privacy revision read in the same consistent snapshot that validated this receipt. */
   privacyRevision?: number;

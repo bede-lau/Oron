@@ -91,3 +91,53 @@ test('expired source and meeting followups are terminal and their encrypted cont
   assert.ok(rows.every(row => JSON.parse(row.data).encryptedContext == null));
   assert.ok(rows.every(row => JSON.parse(row.data).status === 'expired'));
 });
+
+test('old claim rows keep separate purpose, exact retry lease and completion fences', async t => {
+  const frozen = 1_797_000_000_000;
+  let now = frozen;
+  const originalNow = Date.now;
+  Date.now = () => now;
+  t.after(() => { Date.now = originalNow; });
+  const { seal } = await import('../lib/oron/store.ts');
+  const promptId = 731, updateId = 7101;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([OWNER, CHAT, promptId])));
+  const digest = Buffer.from(bytes).toString('hex');
+  const input = ownerSourceInput(promptId);
+  const source = { id: 'old-source', eventHash: 'old-hash', kind: 'owner_supplied' as const };
+  const meeting = { ...input, source };
+  const specs = [
+    { kind: 'whatsapp-meeting-followup', id: 'wa-meeting-followup-' + digest, saved: meeting, ttl: 24 * 60 * 60_000 },
+    { kind: 'whatsapp-owner-source-followup', id: 'wa-owner-source-' + digest, saved: input, ttl: 10 * 60_000 },
+  ];
+  for (const { kind, id, saved, ttl } of specs) {
+    const data = { chatId: CHAT, userId: USER, promptMessageId: promptId, expiresAt: now + ttl, status: 'pending',
+      claimUpdateId: null, updatedAt: now, encryptedContext: await seal(JSON.stringify(saved), OWNER) };
+    sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run(id, OWNER, kind, JSON.stringify(data), now, now);
+  }
+  const prompt = update(promptId, updateId, { text: '  Verified source  ' });
+  const statuses = () => sqlite.prepare("SELECT kind,json_extract(data,'$.status') AS status,json_extract(data,'$.claimUpdateId') AS claimId,json_type(data,'$.encryptedContext') AS sealed FROM records ORDER BY kind").all();
+  const claims = async () => [await claimWhatsAppMeetingFollowup(OWNER, prompt), await claimWhatsAppOwnerSourceFollowup(OWNER, prompt)] as const;
+  const [meetingClaim, ownerClaim] = await claims();
+  const expected = { ownerRequest: input.ownerRequest, sourceQuery: input.sourceQuery, executionId: input.executionId,
+    conversationId: input.conversationId, claimUpdateId: updateId, chatId: CHAT, userId: USER };
+  assert.deepEqual(meetingClaim, { id: specs[0].id, ...expected, source });
+  assert.deepEqual(ownerClaim, { id: specs[1].id, ...expected, senderName: input.senderName, purpose: input.purpose, promptMessageId: promptId, text: 'Verified source' });
+  now = frozen + 60_000;
+  assert.deepEqual(await claims(), [null,null], 'exactly sixty seconds is still leased');
+  now++;
+  const different = update(promptId, updateId + 1);
+  assert.equal(await claimWhatsAppMeetingFollowup(OWNER,different), null);
+  assert.equal(await claimWhatsAppOwnerSourceFollowup(OWNER,different), null);
+  assert.deepEqual(await claims(), [meetingClaim,ownerClaim], 'only the original delivery may recover its old lease');
+  await completeWhatsAppMeetingFollowup(OWNER,{...meetingClaim!, id: specs[1].id});
+  await completeWhatsAppOwnerSourceFollowup(OWNER,{...ownerClaim!, claimUpdateId: updateId + 1});
+  assert.deepEqual(statuses().map(row=>[row.status,row.claimId,row.sealed]), [
+    ['processing',updateId,'text'],['processing',updateId,'text'],
+  ]);
+  await completeWhatsAppMeetingFollowup(OWNER,meetingClaim!);
+  await completeWhatsAppOwnerSourceFollowup(OWNER,ownerClaim!);
+  assert.deepEqual(statuses().map(row=>[row.status,row.claimId,row.sealed]), [
+    ['done',updateId,'null'],['done',updateId,'null'],
+  ]);
+  assert.deepEqual(await claims(), [null,null]);
+});

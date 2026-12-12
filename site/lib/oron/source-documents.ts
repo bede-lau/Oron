@@ -7,6 +7,7 @@ import {directSourceTitleKey,isCanonicalDirectSourceUrl} from './direct-source-i
 import {notionPageIdFromUrl} from './notion-page-reference';
 import type {DirectSourceProvider} from './direct-source-reply';
 import {assertOperation} from './integration-operations';
+import {sourceExpiryIsCurrent,sourceExpiryIsCurrentSql} from './source-expiry';
 
 const MAX_DOCUMENTS=200;
 const MAX_DOCUMENT_CHARS=60_000;
@@ -90,19 +91,26 @@ export async function indexSourceDocuments(input:{owner:string;source:RecordItem
  if(!changes)throw new HttpError(409,'Source changed or connection settings changed during refresh.');
  // If a newer refresh won before this cleanup, leave stale children in place:
  // they are unreachable because loadSourceDocuments requires the current marker.
- await db().prepare("DELETE FROM records WHERE owner=? AND kind='source-document' AND json_extract(data,'$.sourceId')=? AND (COALESCE(json_extract(data,'$.parentRevision'),-1)<>? OR COALESCE(json_extract(data,'$.syncToken'),'')<>?) AND EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=?)").bind(owner,source.id,parentRevision,syncToken,owner,source.id,parentRevision,syncToken).run();
+ await db().prepare(`DELETE FROM records WHERE owner=? AND kind='source-document'
+  AND CAST(json_extract(data,'$.sourceId') AS TEXT)=? AND json_extract(data,'$.sourceId')=?
+  AND (COALESCE(json_extract(data,'$.parentRevision'),-1)<>? OR COALESCE(json_extract(data,'$.syncToken'),'')<>?)
+  AND EXISTS (SELECT 1 FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id=? AND COALESCE(json_extract(parent.data,'$.revision'),0)=? AND json_extract(parent.data,'$.docSyncToken')=?)`)
+  .bind(owner,source.id,source.id,parentRevision,syncToken,owner,source.id,parentRevision,syncToken).run();
  return {parent,indexedCount:indexed.length,indexTruncated:truncated};
 }
 
 type DocumentRow={id:string;data:string;updated_at:number;parent_data:string};
-const DOCUMENT_JOIN="FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=json_extract(document.data,'$.sourceId') WHERE document.owner=? AND document.kind='source-document'";
-const PARENT_GUARDS="AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_type(parent.data,'$.expiresAt') IS NULL OR json_type(parent.data,'$.expiresAt')='null' OR (json_type(parent.data,'$.expiresAt') IN ('integer','real') AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?) OR (json_type(parent.data,'$.expiresAt')='text' AND ((length(json_extract(parent.data,'$.expiresAt'))>=20 AND json_extract(parent.data,'$.expiresAt')>?) OR (length(json_extract(parent.data,'$.expiresAt'))<20 AND CAST(json_extract(parent.data,'$.expiresAt') AS REAL)>?))))";
+const DOCUMENT_JOIN="FROM records document JOIN records parent ON parent.owner=document.owner AND parent.kind='source' AND parent.id=CAST(json_extract(document.data,'$.sourceId') AS TEXT) WHERE document.owner=? AND document.kind='source-document'";
+const PARENT_GUARDS=`AND COALESCE(json_extract(parent.data,'$.status'),'') IN ('ready','stale') AND COALESCE(json_extract(parent.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND ${sourceExpiryIsCurrentSql("json_extract(parent.data,'$.expiresAt')")}`;
 const DOCUMENT_GUARDS=`${PARENT_GUARDS} AND COALESCE(json_extract(parent.data,'$.revision'),-1)=COALESCE(json_extract(document.data,'$.parentRevision'),-2) AND COALESCE(json_extract(parent.data,'$.docSyncToken'),'')=COALESCE(json_extract(document.data,'$.syncToken'),'')`;
-function expiryBindings():[number,string,number]{const now=Date.now();return [now,new Date(now).toISOString(),now];}
+// The existing descending time index used creation insertion order descending for
+// ties. Make it explicit so a narrower parent-first index returns the same page.
+function orderSourceDocuments(groupSize:number){
+ const time=groupSize<=4?'+document.updated_at':'document.updated_at';
+ return `ORDER BY ${time} DESC,document.rowid DESC`;
+}
 function isExpired(parentData:string){
- const expiresAt=(JSON.parse(parentData) as Data).expiresAt;
- const expiry=typeof expiresAt==='number'?expiresAt:typeof expiresAt==='string'?(Date.parse(expiresAt)||Number(expiresAt)):Infinity;
- return Number.isFinite(expiry)&&expiry<=Date.now();
+ return !sourceExpiryIsCurrent((JSON.parse(parentData) as Data).expiresAt);
 }
 function loadedDocument(row:DocumentRow):LoadedSourceDocument{
  const item=JSON.parse(row.data) as Data;const content=cleanContent(item.content);
@@ -125,8 +133,8 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
  // D1's binding ceiling is intentionally kept below 100 even with query terms.
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
-  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}${matches} ORDER BY document.updated_at DESC LIMIT ?`;
-  const values:(string|number)[]=[owner,...group,...expiryBindings()];for(const term of terms)values.push(term,term);values.push(MATCH_LIMIT);
+  const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}${matches} ${orderSourceDocuments(group.length)} LIMIT ?`;
+  const values:(string|number)[]=[owner,...group];for(const term of terms)values.push(term,term);values.push(MATCH_LIMIT);
   reads.push(db().prepare(sql).bind(...values).all<DocumentRow>());
  }
  const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
@@ -143,35 +151,38 @@ export async function loadSourceDocuments(owner:string,sources:RecordItem[],quer
 
 /** Load a small current-revision sample from every eligible source for wiki compilation. */
 export async function loadWikiSourceDocuments(owner:string,sources:RecordItem[]):Promise<LoadedSourceDocument[]>{
- const eligible=sources.filter(source=>isSourceEligible(source));
- if(!eligible.length)return [];
- const ids=[...new Set(eligible.map(source=>source.id))];
- const reads:Promise<{results?:DocumentRow[]}>[]=[];
- const countReads:Promise<{results?:{source_id:string;count:number}[]}>[]=[];
- // Keep binding counts comfortably below D1's limit. The window gives each
- // parent a bounded share before the caller applies its character budget.
+ const expected=new Map(sources.filter(isSourceEligible).map(source=>[source.id,source]));
+ const ids=[...expected.keys()];
+ type WikiRow=DocumentRow&{source_id:string;document_count:number};
+ const reads:Promise<{results?:WikiRow[]}>[]=[];
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70),placeholders=group.map(()=>'?').join(',');
+  // Count and rank the guarded index in one snapshot. Keep document bodies
+  // out of the window so only the retained rows need clipping.
   const sql=`WITH ranked AS (
-    SELECT document.id,CASE WHEN length(json_extract(document.data,'$.content'))>4000
-      THEN json_set(document.data,'$.content',substr(json_extract(document.data,'$.content'),1,4000),'$.contentTruncated',json('true'))
-      ELSE document.data END AS data,document.updated_at,
-      json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data,
-      ROW_NUMBER() OVER (PARTITION BY parent.id ORDER BY document.updated_at DESC,document.id) AS position
+    SELECT document.id,parent.id AS source_id,document.updated_at,
+      ROW_NUMBER() OVER capture AS position,
+      COUNT(*) OVER (capture ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS document_count
     ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS}
-  ) SELECT id,data,updated_at,parent_data FROM ranked WHERE position<=? ORDER BY id`;
-  const countSql=`SELECT parent.id AS source_id,COUNT(*) AS count ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS} GROUP BY parent.id`;
-  reads.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),WIKI_DOCUMENTS_PER_SOURCE).all<DocumentRow>());
-  countReads.push(db().prepare(countSql).bind(owner,...group,...expiryBindings()).all<{source_id:string;count:number}>());
+    WINDOW capture AS (PARTITION BY parent.id ORDER BY document.updated_at DESC,document.id)
+  ) SELECT ranked.id,ranked.source_id,ranked.updated_at,ranked.document_count,
+      json_remove(CASE WHEN length(json_extract(document.data,'$.content'))>4000
+        THEN json_set(document.data,'$.content',substr(json_extract(document.data,'$.content'),1,4000),'$.contentTruncated',json('true'))
+        ELSE document.data END,'$.learningBody') AS data,
+      json_object('expiresAt',parent.data -> '$.expiresAt','revision',parent.data -> '$.revision','docSyncToken',parent.data -> '$.docSyncToken') AS parent_data
+    FROM ranked JOIN records document ON document.id=ranked.id JOIN records parent ON parent.id=ranked.source_id
+    WHERE position<=? ORDER BY ranked.id`;
+  reads.push(db().prepare(sql).bind(owner,...group,WIKI_DOCUMENTS_PER_SOURCE).all<WikiRow>());
  }
- const [rowGroups,countGroups]=await Promise.all([Promise.all(reads),Promise.all(countReads)]);
- const rows=rowGroups.flatMap(result=>result.results??[]);
- const counts=new Map(countGroups.flatMap(result=>result.results??[]).map(item=>[item.source_id,Number(item.count)]));
- const expected=new Map(eligible.map(source=>[source.id,Number(source.indexedCount)||0]));
- for(const [sourceId,count] of expected){
-  // A changed, expired or incomplete index is never replaced with a stale
-  // parent preview. The caller can retry after the source is refreshed.
-  if((counts.get(sourceId)??0)!==count)throw new HttpError(409,'A saved source index changed or expired during wiki compilation. Refresh sources and compile again.');
+ const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
+ const captures=new Map<string,WikiRow>();
+ for(const row of rows)captures.set(row.source_id,row);
+ for(const [sourceId,source] of expected){
+  const match=captures.get(sourceId);
+  const capture=match&&JSON.parse(match.parent_data) as Data|undefined;
+  if((match?.document_count??0)!==(Number(source.indexedCount)||0)||
+     capture&&(capture.revision!==(source.revision??null)||capture.docSyncToken!==(source.docSyncToken??null)))
+   throw new HttpError(409,'A saved source index changed or expired during wiki compilation. Refresh sources and compile again.');
  }
  rows.sort((a,b)=>a.id.localeCompare(b.id));
  return rows.filter(row=>!isExpired(row.parent_data)).map(loadedDocument);
@@ -193,7 +204,7 @@ export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[]
   for(let start=0;start<ids.length;start+=70){
    const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
    const sql=`SELECT parent.id FROM records parent WHERE parent.owner=? AND parent.kind='source' AND parent.id IN (${placeholders}) ${PARENT_GUARDS} AND json_extract(parent.data,'$.provider')=? AND COALESCE(json_type(parent.data,'$.indexTruncated'),'')<>'false' LIMIT 1`;
-   checks.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),request.provider).all<{id:string}>());
+   checks.push(db().prepare(sql).bind(owner,...group,request.provider).all<{id:string}>());
   }
   return (await Promise.all(checks)).some(result=>(result.results??[]).length>0);
  };
@@ -202,8 +213,8 @@ export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[]
  const metadataReads:Promise<{results?:Metadata[]}>[]=[];
  for(let start=0;start<ids.length;start+=70){
   const group=ids.slice(start,start+70);const placeholders=group.map(()=>'?').join(',');
-  const sql=`SELECT document.id,json_extract(document.data,'$.title') AS title,json_extract(document.data,'$.url') AS url,json_extract(document.data,'$.sourceId') AS source_id,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS} AND json_extract(parent.data,'$.provider')=? ORDER BY document.updated_at DESC LIMIT ?`;
-  metadataReads.push(db().prepare(sql).bind(owner,...group,...expiryBindings(),request.provider,5001).all<Metadata>());
+  const sql=`SELECT document.id,json_extract(document.data,'$.title') AS title,json_extract(document.data,'$.url') AS url,json_extract(document.data,'$.sourceId') AS source_id,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (${placeholders}) ${DOCUMENT_GUARDS} AND json_extract(parent.data,'$.provider')=? ${orderSourceDocuments(group.length)} LIMIT ?`;
+  metadataReads.push(db().prepare(sql).bind(owner,...group,request.provider,5001).all<Metadata>());
  }
  const metadata=(await Promise.all(metadataReads)).flatMap(result=>result.results??[]);
  // Never assert uniqueness from a partial enumeration.
@@ -221,7 +232,7 @@ export async function loadNamedSourceDocuments(owner:string,sources:RecordItem[]
  for(let start=0;start<selected.length;start+=70){
   const group=selected.slice(start,start+70).map(row=>row.id);const placeholders=group.map(()=>'?').join(',');
   const sql=`SELECT document.id,document.data,document.updated_at,json_object('expiresAt',json_extract(parent.data,'$.expiresAt')) AS parent_data ${DOCUMENT_JOIN} AND parent.id IN (SELECT value FROM json_each(?)) AND document.id IN (${placeholders}) ${DOCUMENT_GUARDS} AND json_extract(parent.data,'$.provider')=? LIMIT ?`;
-  reads.push(db().prepare(sql).bind(owner,JSON.stringify(ids),...group,...expiryBindings(),request.provider,group.length).all<DocumentRow>());
+  reads.push(db().prepare(sql).bind(owner,JSON.stringify(ids),...group,request.provider,group.length).all<DocumentRow>());
  }
  const rows=(await Promise.all(reads)).flatMap(result=>result.results??[]);
  if(await hasIncompleteParent())return empty('bounded');

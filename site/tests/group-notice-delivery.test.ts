@@ -263,3 +263,94 @@ test('window withdrawal preserves previously sent and uncertain delivery receipt
  await f.post(a,{operation:'withdraw-availability-window',start:noon+48*hour,end:noon+54*hour});f.respond(undefined);await f.tick();
  assert.deepEqual(f.receipts().map(r=>r.status).sort(),['sent','sent','uncertain']);assert.equal(f.sends.length,3);
 });
+
+test('a mixed board sends only separately opted-in generic notices and fences a revoked invitation grant at send time',async t=>{
+ t.mock.method(Date,'now',()=>noon);
+ const f=await fixture();t.after(f.close);
+ const invited='dynamic-group-recipient';
+ const issue=await f.request(owner,'/api/student-invitations','POST',{operation:'create',email:invited+'@example.test'});
+ assert.equal(issue.status,200);
+ const {code}=await issue.json() as {code:string};
+ const joined=await f.request(invited,'/api/student-workspace/invitation','POST',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ assert.equal(joined.status,200);
+ await f.post(a,{operation:'invite',participant:invited});await f.post(invited,{operation:'join'});
+ await f.post(invited,{operation:'share-availability',start:noon+48*hour,end:noon+54*hour});
+ await f.link(invited,303);
+ await f.post(invited,{operation:'set-plan-notices',enabled:true});
+ assert.equal((await f.get(invited)).telegramEligible,false);
+ await f.post(invited,{operation:'set-telegram-notices',enabled:true,binding:'unavailable'},404);
+ Object.assign(env,{STUDENT_GROUP_TELEGRAM_PARTICIPANTS:JSON.stringify([a,b,invited])});
+ assert.equal((await f.get(invited)).telegramEnabled,false);
+ await f.enable(invited);await f.enable(b);
+ const plan=(await f.propose()).plan;
+ const wake=await signedWake();assert.equal((await wake()).status,200);
+ assert.deepEqual(f.sends.map(message=>message.chatId).sort(),['202','303']);
+ assert.ok(f.sends.every(message=>message.text===f.groupNoticeMessage));
+ assert.equal((await (await signedWake())()).status,200);assert.equal(f.sends.length,2);
+ assert.doesNotMatch(JSON.stringify((await f.get(a)).members),/student-journal:|invitation|generation/);
+
+ await f.post(a,{operation:'accept-plan',planId:plan.id});
+ const {studentWorkspace}=await import('../lib/oron/student-workspace.ts');
+ const access=await studentWorkspace(invited);assert.equal(access.mode,'student');
+ f.onNext('SELECT 1 AS ok FROM records WHERE id=? AND owner=? AND kind=? AND data=?',()=>{
+  f.sqlite.prepare('INSERT INTO keys(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+   .run('student-workspace-access:'+access.grant.scope,'revoked:'+crypto.randomUUID(),noon);
+ });
+ assert.equal((await (await signedWake())()).status,200);
+ assert.equal((await (await signedWake())()).status,200);
+ assert.equal(f.sends.length,2,'neither recipient receives a queued notice for a paused board');
+ assert.equal((await f.request(invited,path+'/'+f.group.id)).status,404);
+ assert.equal((await f.get(a)).pilotPaused,true);
+});
+
+// Historical property for 8d9aaa7d. The same rules apply after several plan revisions.
+for (const revisions of [1, 2, 3]) {
+ for (const deliveryOffset of [-1, 0, 1]) {
+  test(`Current group notice after ${revisions} revisions at start offset ${deliveryOffset}`, async t => {
+   let now = noon;
+   t.mock.method(Date, 'now', () => now);
+   const f = await fixture();
+   t.after(f.close);
+   await f.enable(b);
+   let plan = (await f.propose()).plan;
+   for (let index = 0; index < revisions; index++) {
+    const prior = plan;
+    plan = (await f.post(a, {
+     operation: 'reschedule-plan', planId: prior.id, start: prior.start + hour, end: prior.end + hour,
+    })).plan;
+    assert.notEqual(plan.id, prior.id);
+   }
+   assert.equal(f.receipts().length, revisions + 1);
+
+   now = plan.start + deliveryOffset;
+   await f.tick(now);
+   const expected = deliveryOffset < 0 ? 'sent' : 'cancelled';
+   const notices = (await f.get(b)).notices.filter((notice: Data) => ['proposed', 'time-changed'].includes(notice.kind));
+   assert.equal(notices.length, revisions + 1);
+   const current = notices.find((notice: Data) => notice.planId === plan.id);
+   assert.ok(current);
+   assert.equal(current.delivery, expected);
+   const earlier = notices.filter((notice: Data) => notice.id !== current.id);
+   assert.deepEqual(earlier.map((notice: Data) => notice.delivery), Array(revisions).fill('cancelled'));
+   const sends = expected === 'sent' ? [{ chatId: '202', text: f.groupNoticeMessage }] : [];
+   assert.deepEqual(f.sends, sends);
+   await f.tick(now + 1);
+   assert.deepEqual(f.sends, sends);
+  });
+ }
+}
+
+for(const proof of ['missing','explicit null'] as const)test('historical group response delivery requires current proof: '+proof,async t=>{
+ t.mock.method(Date,'now',()=>noon);
+ const f=await fixture();t.after(f.close);
+ await f.enable(b);const plan=(await f.propose()).plan;
+ await f.enable(a);
+ await f.post(a,{operation:'accept-plan',planId:plan.id});
+ await f.post(b,{operation:'accept-plan',planId:plan.id});
+ await f.post(a,{operation:'withdraw-plan-vote',planId:plan.id});
+ const update=proof==='missing'?"json_remove(data,'$.plan.latestResponseNotice','$.plan.unavailableBy')":
+  "json_set(json_remove(data,'$.plan.unavailableBy'),'$.plan.latestResponseNotice',NULL)";
+ f.sqlite.prepare('UPDATE records SET data='+update+' WHERE id=?').run(f.group.id);
+ await f.tick();await f.tick();
+ assert.deepEqual(f.sends,[{chatId:'202',text:f.groupNoticeMessage}]);
+});

@@ -1,18 +1,38 @@
 import { getChatGPTUser, type ChatGPTUser } from '@/app/chatgpt-auth';
 import {db,keyGet,runtime} from './store';
 import {studentEnrolled} from './student-workspace';
+import {previouslyAdmittedStudent} from './student-admission';
+import {PRIVACY_REVISION_KIND, privacyRevisionId} from './turn-guard';
+import {workspaceProjectionRevisionSql} from './workspace-privacy';
 export class HttpError extends Error {status:number;code?:string;constructor(status:number,message:string,code?:string){super(message);this.status=status;this.code=code;}}
-/** Enforces the single pinned owner for both API handlers and server rendering. */
-export async function ownerForUser(user: ChatGPTUser){
- let owner=await keyGet('owner');
- if(!owner){
-  if(studentEnrolled(user.userId))throw new HttpError(403,'The student workspace requires a linked Site owner.');
+type OwnerAccess = { owner: string; privacyRevision: number | null };
+/** Enforces the same pinned owner for both API handlers and server rendering. */
+async function ownerAccess(user: ChatGPTUser, includePrivacy: boolean): Promise<OwnerAccess> {
+ const lookup = async (): Promise<OwnerAccess | null> => {
+  if (!includePrivacy) {
+   const owner = await keyGet('owner');
+   return owner ? {owner,privacyRevision:0} : null;
+  }
+  return db().prepare(`SELECT k.value AS owner, CASE WHEN k.value=? THEN ${workspaceProjectionRevisionSql('k.value',"json_extract(p.data,'$.revision')")} ELSE NULL END AS privacyRevision
+    FROM keys k LEFT JOIN records p ON p.id=? AND p.owner=k.value AND p.kind='${PRIVACY_REVISION_KIND}'
+    WHERE k.key='owner'`).bind(user.userId,privacyRevisionId(user.userId)).first<OwnerAccess>();
+ };
+ let access = await lookup();
+ if (!access?.owner) {
+  if(studentEnrolled(user.userId)||await previouslyAdmittedStudent(user.userId))throw new HttpError(403,'The student workspace requires a linked Site owner.');
   if(runtime().SITE_OWNER_PRIVATE!=='true')throw new HttpError(503,'The owner account needs to be linked.');
   // Only Sites owner-private publication may bootstrap the first identity.
-  await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('owner',user.userId,Date.now()).run();owner=await keyGet('owner');
+  await db().prepare('INSERT OR IGNORE INTO keys (key,value,updated_at) VALUES (?,?,?)').bind('owner',user.userId,Date.now()).run();
+  access = await lookup();
  }
- if(owner!==user.userId)throw new HttpError(403,'This assistant belongs to another account.');
- return owner;
+ if (access?.owner !== user.userId) throw new HttpError(403,'This assistant belongs to another account.');
+ return access;
+}
+export async function ownerForUser(user: ChatGPTUser) {
+ return (await ownerAccess(user, false)).owner;
+}
+export function ownerWorkspaceAccess(user: ChatGPTUser) {
+ return ownerAccess(user, true);
 }
 export async function authenticatedRequest(request:Request, allowMultipart=false, allowForm=false){
  const user=await getChatGPTUser();if(!user)throw new HttpError(401,'Sign in to Oron to continue.');

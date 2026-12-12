@@ -4,14 +4,14 @@ import {validClockTime} from './schedule-time';
 import {readVortex,vortexObservation,earliestVenueInstant} from './vortex-events';
 import {reviewStudyGoal,confirmStudyGoal} from './student-study-goals';
 import {seal,unseal,type Data} from './store';
-import {studentGrantCurrent,studentMutationGuard,studentStudyEnabled,studentWatchEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,studentWatchGrantEnabled,type StudentGrant} from './student-workspace';
 
 type Event={id:string;title:string;url:string;listedStart:string};
 type Ticket={event:Event;date:string;time:string;token:string;generation:string|null;expires:number};
 const context=(g:StudentGrant)=>g.scope+':vortex-reminder';
 const unavailable=()=>new HttpError(404,'Student event reminders are unavailable.');
 const stale=()=>new HttpError(409,'The event or reminder review changed. Review it again.');
-async function allowed(g:StudentGrant){if(!studentWatchEnabled(g.actor)||!studentStudyEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();}
+async function allowed(g:StudentGrant){if(!studentWatchGrantEnabled(g)||!studentStudyGrantEnabled(g)||!await studentGrantCurrent(g))throw unavailable();}
 function exact(input:Data,keys:string[]){if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!keys.includes(k)))throw new HttpError(400,'Choose one supported event reminder action.');}
 async function listings(g:StudentGrant){
  await allowed(g);let feed;

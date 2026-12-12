@@ -2,7 +2,7 @@ import type {CalendarAction} from './action-types';
 import {isCalendarEventColorId} from './calendar-colors';
 import {localDateTime,zonedTimeToUtc,validTimeZone} from './schedule-time';
 import {coordinatedCalendarOmissions,NO_LOCATION_PHRASE,isNoLocationWord,namesLiteralVenue,ownerLocation} from './calendar-location';
-import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,shortDate,withoutCalendarDates,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
+import {KIND_DEFAULTS,clockRangeLabel,clockValue,parseDuration,parseFixedStart,parseKind,parseScope,readIntent,replaceToken,shortDate,withoutCalendarDates,type AvailabilityIntent,type AvailabilityKind,type OfferedSlot} from './calendar-availability';
 
 /**
  * Deterministic handoff from a recent, successful availability answer to one
@@ -11,7 +11,7 @@ import {KIND_DEFAULTS,clockLabel,clockValue,parseDuration,parseFixedStart,parseK
  * or an explicit day and time, never from prose, and the draft still needs the
  * explicit Approve & run gate.
  */
-export type BookingTurn={id?:string;role:string;availability?:unknown;booking?:unknown;createdAt?:number};
+export type BookingTurn={id?:string;role:string;availability?:unknown;booking?:unknown;completion?:unknown;createdAt?:number};
 export type BookingSlot={start:number;end:number;timeZone:string;calendarId:string;kind:AvailabilityKind;from:'offered'|'fixed'|'explicit';durationMinutes?:number};
 export type OptionalField='location'|'description';
 export type PendingBooking={pending:true;request:string;slot:BookingSlot|null;options:BookingSlot[];title:string|null;location:string|null;description:string|null;omitted:OptionalField[];missing:'title'|'time'|'choice';token?:string;availabilityMessageId:string|null;colorId?:string|null;venueSearchQuery?:string|null;/** Absolute date resolved from the original request at request time; later answers keep it. */anchorDate?:string|null};
@@ -32,12 +32,14 @@ const OTHER_ACTION=/\b(?:e-?mail|mail|gmail|notion|tasks?|to-?do|remind(?:er)?|i
 const REFERENCE=/\b(?:that|it|this|the)\s+(?:slot|one|time|window|option|dinner|lunch|meeting)\b|^(?:yes,?\s*)?(?:please\s+)?(?:book|take|use|go with)?\s*(?:that|it|this)\b|\b(?:book|take|use|go with)\s+(?:that|it|this)\b/i;
 const TITLE_PREFIX=/\b(?:as|called|titled|named|title[d]?\s*(?:is|:)|(?:call|name)\s+it|rename\s+it\s+to)\s+/i;
 const QUOTED=/[“"]([^“”"]{1,200})[”"]/;
-const QUOTED_ALL=/[“"][^“”"]*[”"]/g;
-const QUOTED_TITLE_SPANS=/[“"][^”"\n]*[”"]|‘[^’\n]*’|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu;
+// A same-style apostrophe followed by a letter or digit can be part of the title.
+const QUOTED_TITLE_SPANS=/[“"][^”"\n]*[”"]|‘(?:[^’\n]|’(?=[\p{L}\d]))*’(?![\p{L}\d])|(?<![\p{L}\d])'(?:[^'\n]|'(?=[\p{L}\d]))*'(?![\p{L}\d])/gu;
 const TITLE_DATE_TOKEN='(?:today|tonight|tomorrow|tmr|(?:(?:next|this)\\s+)?(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+\\d{1,2}(?:,?\\s+\\d{4})?|\\d{4}-\\d{2}-\\d{2})';
 const TITLE_TIME_TOKEN='(?:midnight|noon|(?:1[0-2]|0?[1-9])(?::[0-5]\\d)?\\s*[ap]\\.?m\\.?|(?:[01]?\\d|2[0-3]):[0-5]\\d)';
 const TITLE_SCHEDULE_DETAIL=new RegExp(`\\s+(?=(?:(?:for|on)\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|from\\s+(?:${TITLE_DATE_TOKEN}|${TITLE_TIME_TOKEN})\\b|at\\s+${TITLE_TIME_TOKEN}\\b))`,'i');
 const TITLE_CLAUSE_END=/[,;]|\s+(?:no|without)\b|\s+with\s+(?:no\s+)?(?:guests?|attendees?|location|venue|place|address|notes?|description)\b|\s+(?:and|but)\s+(?:no|without)\b/i;
+const TITLE_SLASH_DATE=/(?<!\S)(?:for|on|from)\s+(\d{1,2}\/\d{1,2}(?:\/\d{2,4})?)(?=$|[\s,;!?]|\.(?!\w))/gi;
+const AFTER_TITLE_SLASH_DATE=new RegExp(`^(?:$|[,;.!?]|(?:at|from|until|till)\\b|${TITLE_TIME_TOKEN}\\b)`,'i');
 const NO_LOCATION=NO_LOCATION_PHRASE;
 const NO_DESCRIPTION=/\b(?:no|without(?:\s+an?)?|skip(?:\s+the)?|leave(?:\s+the)?|blank|omit(?:\s+the)?|remove(?:\s+the)?|drop(?:\s+the)?)\s+(?:a\s+|any\s+|other\s+|extra\s+|further\s+|more\s+|action\s+)?(?:description|notes?|details|extras|agenda)\b|\b(?:description|notes?)\s*(?:[:=]\s*|\s+is\s+)?(?:tbd|tbc|none|blank|empty|n\/a)\b/i;
 const LOCATION_VALUE=/\b(?:location|venue|place)\s*(?:[:=]|\s+is|\s+at)\s*([^,.;]{1,200})/i;
@@ -57,12 +59,11 @@ export function isoWithOffset(timestamp:number,timeZone:string){
 }
 export function slotLabel(slot:Pick<BookingSlot,'start'|'end'|'timeZone'>){
  const date=localDateTime(slot.start,slot.timeZone).date;
- return `${shortDate(date)} ${clockLabel(slot.start,slot.timeZone)}–${clockLabel(slot.end,slot.timeZone)}`;
+ return `${shortDate(date)} ${clockRangeLabel(slot.start,slot.end,slot.timeZone)}`;
 }
-function zoneLabel(timeZone:string){return timeZone==='Europe/London'?'London time':timeZone;}
 function capitalise(value:string){return value.replace(/^./,c=>c.toUpperCase());}
 /** Quoted text is data (a title), never booking authority. */
-const unquoted=(text:string)=>text.replace(QUOTED_ALL,' ');
+const unquoted=(text:string)=>text.replace(QUOTED_TITLE_SPANS,' ');
 
 /** Explicit privacy travels with the reviewed event. Quoted content cannot set it. */
 export function requestsPrivateCalendarEvent(message:string):boolean{
@@ -93,7 +94,8 @@ export function recoverSlots(intent:AvailabilityIntent):BookingSlot[]{
  const timeZone=validTimeZone(intent.timeZone)?intent.timeZone:'Europe/London';
  const calendarId=intent.calendars.includes('primary')||!intent.calendars.length?'primary':intent.calendars[0];
  const make=(slot:OfferedSlot,from:BookingSlot['from']):BookingSlot=>({start:slot.start,end:slot.end,timeZone,calendarId,kind:intent.kind,from,durationMinutes:intent.durationMinutes});
- if(intent.offered?.length)return intent.offered.map(slot=>make(slot,'offered'));
+ if(intent.offered!==undefined)return intent.offered.map(slot=>make(slot,'offered'));
+ if(intent.checkedAt!==undefined)return [];
  if(intent.fixedStart){const start=zonedTimeToUtc(intent.scope.startDate,intent.fixedStart,timeZone);return [make({start,end:start+intent.durationMinutes*60_000},'fixed')];}
  return [];
 }
@@ -107,7 +109,10 @@ export function recentAvailability(priorTurns:BookingTurn[]|undefined):RecentAva
   if(isRecord(turn.availability)&&turn.availability.pending===true)continue;
   const intent=readIntent(turn.availability);
   if(!intent)continue;
-  return {intent,slots:recoverSlots(intent),messageId:turn.id||null,checkedAt:intent.checkedAt??turn.createdAt??null};
+  const incomplete=isRecord(turn.completion)&&turn.completion.status==='incomplete';
+  const slots=incomplete?[]:recoverSlots(intent);
+  const checkedAt=incomplete?null:intent.checkedAt??(slots.length?turn.createdAt??null:null);
+  return {intent,slots,messageId:turn.id||null,checkedAt};
  }
  return null;
 }
@@ -167,7 +172,17 @@ export function bookingConflictReply(text:string):'explain'|'allow'|null{
  return accept.test(value)||(add.test(value)&&/\b(?:anyways?|overlaps?|conflicts?)\b/.test(value))?'allow':null;
 }
 
-function quotedTitleAtStart(value:string):{matched:boolean;title:string|null}{
+function slashDateClauseIndex(value:string,today?:string):number|null{
+ for(const clause of value.matchAll(TITLE_SLASH_DATE)){
+  const tail=value.slice(clause.index+clause[0].length);
+  if(!AFTER_TITLE_SLASH_DATE.test(tail.trimStart())&&TITLE_CLAUSE_END.exec(tail)?.index!==0)continue;
+  const date=parseScope(clause[1],today??new Date().toISOString().slice(0,10));
+  if(date&&'startDate' in date)return clause.index;
+ }
+ return null;
+}
+
+function quotedTitleAtStart(value:string,today?:string):{matched:boolean;title:string|null}{
  const opening=/^\s*["“'‘]/.exec(value);
  if(!opening)return {matched:false,title:null};
  const quote=opening[0].trim(),start=opening[0].length;
@@ -176,21 +191,24 @@ function quotedTitleAtStart(value:string):{matched:boolean;title:string|null}{
  for(let index=start;index<value.length;index++){
   if(value[index]!==closing)continue;
   const title=value.slice(start,index).trim(),tail=value.slice(index+1).trimStart();
-  if(title&&title.length<=200&&(!tail||/^[,;.!?]/.test(tail)||following.test(tail)))return {matched:true,title};
+  if(title&&title.length<=200&&(!tail||/^[,;.!?]/.test(tail)||following.test(tail)||slashDateClauseIndex(tail,today)===0))return {matched:true,title};
  }
  return {matched:true,title:null};
 }
 
-export function extractExplicitCalendarTitle(text:string):string|null{
+export function extractExplicitCalendarTitle(text:string,today?:string):string|null{
  const prefix=TITLE_PREFIX.exec(text);
  if(prefix){
   if(/\b(?:don['’]?t|do\s+not|never|not\s+to)\s+$/i.test(text.slice(0,prefix.index)))return null;
   const remainder=text.slice(prefix.index+prefix[0].length);
-  const quoted=quotedTitleAtStart(remainder);
+  const quoted=quotedTitleAtStart(remainder,today);
   if(quoted.matched)return quoted.title;
   const outside=remainder.replace(QUOTED_TITLE_SPANS,match=>' '.repeat(match.length));
-  const boundaries=[TITLE_SCHEDULE_DETAIL.exec(outside),TITLE_CLAUSE_END.exec(outside)].filter((match):match is RegExpExecArray=>match!==null);
-  const end=boundaries.reduce((earliest,match)=>Math.min(earliest,match.index),outside.length);
+  const end=Math.min(
+   TITLE_SCHEDULE_DETAIL.exec(outside)?.index??outside.length,
+   TITLE_CLAUSE_END.exec(outside)?.index??outside.length,
+   slashDateClauseIndex(outside,today)??outside.length,
+  );
   const value=remainder.slice(0,end).trim().replace(/\.+$/,'');
   if(value.length<=120&&!/^(?:soon|well|a|an|the|it|that|this|usual|planned|discussed|agreed|per|requested)\b/i.test(value))return value||null;
   return null;
@@ -200,7 +218,6 @@ export function extractExplicitCalendarTitle(text:string):string|null{
  const singleQuoted=/‘([^’\n]{1,160})’|(?<![\p{L}\d])'([^'\n]{1,160})'(?![\p{L}\d])/u.exec(text);
  return (singleQuoted?.[1]??singleQuoted?.[2])?.trim()||null;
 }
-function parseTitle(text:string):string|null{return extractExplicitCalendarTitle(text);}
 type Optional={location:string|null;description:string|null;omitted:OptionalField[]};
 function parseOptional(text:string):Optional{
  const outside=unquoted(text);
@@ -361,7 +378,7 @@ export function parseBookingRequest(message:string,options:BookingParseOptions):
  const slotOptions=recent?.slots.filter(slot=>slot.end>options.now)||[];
  const stale=recent&&recent.checkedAt!==null&&options.now-recent.checkedAt>STALE_MS;
  const selection=selectSlot(text,slotOptions,kind,durationMinutes,timeZone,options.now);
- const explicitTitle=parseTitle(text);
+ const explicitTitle=extractExplicitCalendarTitle(text,localDateTime(options.now,timeZone).date);
  const title=explicitTitle??(kind!=='general'?capitalise(kind):null);
  if(!explicitTitle&&title)assumed.push(`title “${title}”`);
  const optional=parseOptional(text);
@@ -377,6 +394,7 @@ export function parseBookingRequest(message:string,options:BookingParseOptions):
 
 function completePending(pending:PendingBooking,answer:string,now:number,timeZone:string):BookingPlan|null{
  if(answer.length>200||/\b(?:never\s*mind|cancel|forget\s+it|stop|don'?t)\b/i.test(answer))return null;
+ const today=localDateTime(now,timeZone).date;
  const latest=parseOptional(answer);
  const merged=mergeOptional({location:pending.location,description:pending.description,omitted:pending.omitted},latest);
  const kind=pending.options[0]?.kind??pending.slot?.kind??parseKind(unquoted(pending.request))??'general';
@@ -385,16 +403,16 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
  const durationMinutes=explicitDuration??inherited;
  const assumed:string[]=[];
  let slot=pending.slot,title=pending.title;
- if(title&&kind!=='general'&&title===capitalise(kind)&&!parseTitle(pending.request))assumed.push(`title “${title}”`);
+ if(title&&kind!=='general'&&title===capitalise(kind)&&!extractExplicitCalendarTitle(pending.request,today))assumed.push(`title “${title}”`);
  const base:Omit<PendingBooking,'missing'>={...pending,...merged};
  if(pending.missing==='title'){
-  const explicit=parseTitle(answer)??(/^(?:call|name|title)\s+it\s+(.+)$/i.exec(answer)?.[1]?.trim()||null);
+  const explicit=extractExplicitCalendarTitle(answer,today)??(/^(?:call|name|title)\s+it\s+(.+)$/i.exec(answer)?.[1]?.trim()||null);
   const plain=!explicit&&!latest.omitted.length&&!latest.location&&!latest.description&&answer.length<=100&&!/[?]/.test(answer)&&!YES.test(answer)&&!/^(?:no|nope|thanks|thank you)\b/i.test(answer)?answer.replace(/[.!]+$/,''):null;
   title=explicit??plain??title;
   if(!title)return null;
  }else if(pending.missing==='choice'&&YES.test(answer)&&pending.options.length===1){
   slot=pending.options[0];
- }else if(pending.anchorDate&&!pending.token&&!parseScope(unquoted(answer),localDateTime(now,timeZone).date)&&!ORDINAL.test(answer)&&!REFERENCE.test(answer)&&typeof parseClock(answer,kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(answer))==='string'){
+ }else if(pending.anchorDate&&!pending.token&&!parseScope(unquoted(answer),today)&&!ORDINAL.test(answer)&&!REFERENCE.test(answer)&&typeof parseClock(answer,kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(answer))==='string'){
   // The original request fixed the day; a later time-only answer keeps that absolute date even if "sunday" would now mean another week.
   const evening=kind==='dinner'||/\b(?:evening|tonight|night)\b/i.test(answer);
   const clock=parseClock(answer,evening) as string;
@@ -410,7 +428,6 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
   if(!title&&kind!=='general'){title=capitalise(kind);assumed.push(`title “${title}”`);}
  }else{
   const meridiem=pending.token&&MERIDIEM_ANSWER.exec(answer.trim());
-  const today=localDateTime(now,timeZone).date;
   // Only an actual pick continues: an ordinal, a day or date, a time, a reference, or the asked am/pm.
   if(!meridiem&&!ORDINAL.test(answer)&&!parseScope(unquoted(answer),today)&&!parseClock(answer,true)&&!REFERENCE.test(answer))return null;
   const replacement=meridiem?`${pending.token}${meridiem[1]?'am':'pm'}`:answer;
@@ -425,10 +442,6 @@ function completePending(pending:PendingBooking,answer:string,now:number,timeZon
  slot=withDuration(slot,explicitDuration);
  if(!title)return {kind:'clarify',question:`What should I call it? (${slotLabel(bookedInterval(slot))})`,pending:{...base,slot,missing:'title'}};
  return buildDraft(slot,title,merged,assumed,pending.availabilityMessageId,pending.request,pending.colorId,requestsPrivateCalendarEvent(pending.request)||requestsPrivateCalendarEvent(answer));
-}
-function replaceToken(request:string,token:string,replacement:string):string|null{
- const index=request.toLowerCase().indexOf(token.toLowerCase());
- return index<0?null:request.slice(0,index)+replacement+request.slice(index+token.length);
 }
 
 /** Short, friendly draft readback; exact payload is reviewed on the action card. */

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import SharedTasks from './shared-tasks';
+import GroupQuestionPanel, {GroupAnswerFacts, validGroupAnswerFacts, type GroupAnswerFactsValue} from './group-question-panel';
 import type {GroupTaskOperation} from '@/lib/oron/group-tasks';
 import type { GroupView, MeetingFormat } from "@/lib/oron/group-coordination";
 
@@ -53,6 +54,12 @@ function planDetails(plan:unknown):PlanDetails{
 }
 type Closed = { access: "left" | "declined" };
 type OwnerHandoff={id:string;from:string;to:string;expiresAt:number};
+type SharedAnswerSnapshot={id:string;createdAt:number}&GroupAnswerFactsValue;
+function validSharedAnswer(value:unknown):value is SharedAnswerSnapshot{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const row=value as Record<string,unknown>;
+ return typeof row.id==='string'&&Number.isSafeInteger(row.createdAt)&&validGroupAnswerFacts(row);
+}
 function ownerHandoff(value:unknown):OwnerHandoff|null{
  if(!value||typeof value!=="object"||Array.isArray(value))return null;
  const row=value as Record<string,unknown>;
@@ -70,7 +77,7 @@ function groupView(value: unknown, expectedId: string): value is GroupView {
   const row=value as Record<string,unknown>;
   if(row.id!==expectedId||typeof row.title!=='string'||typeof row.revision!=='string'||!['invited','owner','member'].includes(String(row.access)))return false;
   if(row.access==='invited')return row.expiresAt===undefined||typeof row.expiresAt==='number';
-  return Array.isArray(row.members)&&Array.isArray(row.tasks)&&Array.isArray(row.overlap)&&Array.isArray(row.notices)&&typeof row.noticesEnabled==='boolean'&&typeof row.telegramEligible==='boolean'&&typeof row.telegramEnabled==='boolean'&&"plan" in row;
+  return Array.isArray(row.members)&&Array.isArray(row.tasks)&&Array.isArray(row.overlap)&&Array.isArray(row.notices)&&typeof row.noticesEnabled==='boolean'&&typeof row.telegramEligible==='boolean'&&typeof row.telegramEnabled==='boolean'&&"plan" in row&&(row.sharedAnswer===undefined||validSharedAnswer(row.sharedAnswer));
 }
 function confirmedMembership(input: Operation, result: unknown, expectedId: string): GroupView | Closed | null {
   if (input.operation === "join") return groupView(result, expectedId) && result.access === "member" ? result : null;
@@ -144,7 +151,6 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   const pending = useRef(false);
   const path = `${api}/${encodeURIComponent(initial.id)}`;
   const requestVersion=useRef(0);
-
   const reconcileMembership = useCallback(async (currentRequest: number) => {
     try{
       const latest=await requestGroup<unknown>(path);
@@ -271,8 +277,10 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
   }, [initial.id, membershipRecovery, path, reconcileMembership]);
 
   const hasAccess = view !== null&&!membershipRecovery;
+  const refreshAfterShare=useCallback(async()=>{if(await run())setMessage('Shared with current group members.');},[run]);
+  const sharedAnswer=view&&view.access!=="invited"?(view as GroupView&{sharedAnswer?:SharedAnswerSnapshot}).sharedAnswer:undefined;
   const handoff=ownerHandoff(view&&view.access!=="invited"?(view as unknown as Record<string,unknown>).ownerHandoff:null);
-  const joinedSuccessors=view&&view.access==="owner"?view.members.filter(member=>member.state==="joined"&&member.actor!==actor):[];
+  const joinedSuccessors=view&&view.access==="owner"?view.members.filter(member=>member.state==="joined"&&member.actor!==actor&&member.ownershipEligible!==false):[];
   useEffect(() => {
     if (!hasAccess) return;
     const refresh = () => { if (document.visibilityState === "visible") void run(); };
@@ -458,6 +466,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
     {view && view.access !== "invited" && <>
       {view.pilotPaused && <p role="status">{view.access === "owner" ? "Group coordination is paused. Remove the account whose pilot access ended to continue." : "Group coordination is paused while the owner updates access."}</p>}
       {!view.pilotPaused && <>
+      {!view.pilotPaused&&sharedAnswer&&<section aria-label="Shared group answer" className="space-y-2 rounded-md border border-border p-3"><h2 className="text-lg font-semibold">Shared group answer</h2><p className="text-sm">Facts shared by a group member.</p><GroupAnswerFacts plan={sharedAnswer.plan} tasks={sharedAnswer.tasks}/></section>}
       <section className="space-y-2" aria-labelledby="group-notices-title">
         <h2 id="group-notices-title" className="text-lg font-semibold">My plan notices</h2>
         <label className="flex items-center gap-2 text-sm">
@@ -555,7 +564,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
             {view.plan.myResponse==="unavailable"&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void change({operation:"withdraw-plan-vote",planId:view.plan!.id})}>Clear my response</Button>}
             {view.plan.proposer === actor && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"withdraw-plan",planId:view.plan!.id})}>Withdraw proposal</Button>}
             {view.plan.agreed && <Button type="button" variant="outline" disabled={busy} onClick={() => void change({operation:"export-plan",planId:view.plan!.id})}>Download for my calendar</Button>}
-            {view.plan.agreed && <div className="basis-full space-y-1">
+            {view.plan.agreed && view.personalCalendarEligible!==false && <div className="basis-full space-y-1">
               <Button type="button" disabled={busy || calendarBusy} onClick={() => void reviewInMyCalendar()}>{calendarBusy ? "Preparing private review…" : "Review a private copy in Google Calendar"}</Button>
               <p className="text-sm">This opens your own private event review. It adds no guests or alerts, and nothing is authorized or created until you confirm in your calendar workspace. You can still download the calendar file above.</p>
               {message === existingCalendarReview && <p><Link className="underline" href={calendarReviewPage}>Open my Google Calendar workspace</Link></p>}
@@ -575,6 +584,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
       </section>
       <SharedTasks tasks={view.tasks} joined={view.members.filter(member=>member.state==='joined').map(member=>member.actor)}
         actor={actor} owner={view.access==='owner'} busy={busy} change={change}/>
+      <GroupQuestionPanel key={`${actor}:${view.id}:${view.revision}`} groupId={view.id} revision={view.revision} onShared={refreshAfterShare} hasSharedAnswer={!!sharedAnswer}/>
       {handoff&&(view.access==='owner'||handoff.to===actor)&&<section className="space-y-3" aria-label="Ownership handoff">
         <h2 className="text-lg font-semibold">Ownership handoff</h2>
         {view.access==='owner'?<>
@@ -599,7 +609,7 @@ export function GroupBoard({ initial, actor }: { initial: GroupView; actor: stri
           <label className="block text-sm font-medium" htmlFor="group-participant">Participant account ID</label>
           <div className="flex flex-wrap items-center gap-2"><input className={inputClass} id="group-participant" name="value" required maxLength={160} /><Button type="submit" disabled={busy}>Create invitation</Button></div>
         </form>
-        <p className="text-sm">Invite an enrolled participant by account ID, then share this page’s link with them.</p>
+        <p className="text-sm">Invite a participant by their Oron account ID. They can review the invitation from My groups or open this page’s link.</p>
         </>}
         <ul className="divide-y divide-border">{view.members.filter(member=>member.actor!==actor).map(member=><li key={member.actor} className="flex flex-wrap items-center justify-between gap-2 py-2">
           <span className="break-all">{member.actor} · {member.pilotAdmissionEnded ? "Pilot access ended" : member.state === "invited" ? "Invited" : "Joined"}</span>

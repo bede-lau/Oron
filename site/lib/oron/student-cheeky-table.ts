@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import {HttpError} from './auth';
 
 const origin='https://cheekytable.com';
@@ -62,11 +63,10 @@ async function readBoundedJson(response:Response):Promise<unknown>{
  const contentType=(response.headers.get('content-type')||'').split(';',1)[0].trim().toLowerCase();
  if(contentType!=='application/json'){await response.body?.cancel();throw providerError(502);}
  if(!response.body)throw providerError(502);
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
- try{
-  while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>bodyLimit){await reader.cancel();throw providerError(502);}chunks.push(value);}
- }catch(error){if(error instanceof HttpError)throw error;throw providerError(502);}finally{reader.releaseLock();}
- const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ const reader=response.body.getReader();
+ let bytes:Uint8Array;
+ try{bytes=await readBoundedBodyBytes(reader,bodyLimit,()=>providerError(502),'release');}
+ catch(error){if(error instanceof HttpError)throw error;throw providerError(502);}
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)) as unknown;}catch{throw providerError(502);}
 }
 async function getJson(url:URL,fetcher:typeof fetch):Promise<unknown>{

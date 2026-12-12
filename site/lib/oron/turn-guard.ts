@@ -5,6 +5,8 @@
  * storage layers can import it without cycles.
  */
 export const TURN_KIND = 'agent-run';
+export const PRIVACY_REVISION_KIND = 'privacy-revision';
+export const privacyRevisionId = (owner: string) => `privacy-revision:${encodeURIComponent(owner)}`;
 /** A claimed turn: record ID, its trusted conversation, and the fence it holds. */
 export type TurnFence = { id: string; conversationId: string; fence: number };
 

@@ -97,6 +97,7 @@ export default function StudentAssessmentDeadlines({file,onBack,onComplete}:{fil
   try{
    const result=await post<Confirmation>({operation:'confirmDeadlines',token:review.token});
    if(result?.status!=='saved'||!Array.isArray(result.ids)||result.ids.length!==review.rows.length||!result.ids.every(id=>typeof id==='string'&&id.length>0))throw new Error('The save confirmation was incomplete. Retry this exact approval to check the receipt.');
+   window.dispatchEvent(new Event('oron-student-goal-changed'));
    setSavedCount(result.ids.length);setReview(null);setReviewSource({});setInspection(null);setSource(null);setSelection([]);setDrafts({});setUncertain(false);
   }catch(e){
    if(e instanceof RequestError&&[401,403,404,409].includes(e.status)){handleError(e,'The deadline review is no longer available.');return;}

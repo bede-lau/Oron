@@ -9,6 +9,7 @@ import { redactContextRecord } from './credential-guard';
  * provider read-back.
  */
 import { ActionError, normalizeAction } from './actions-store';
+import { HttpError } from './auth';
 import { IntegrationOperationError, operationForModule } from './integration-operations';
 import { ORON_PUNCTUATION_GUIDE, ORON_UNCERTAINTY_GUIDE } from './persona';
 import type { ActionPayload, ActionRecord } from './action-types';
@@ -197,7 +198,7 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
       try {
         return await runModule(step, contract.id, { one, text, docs: (name: string) => (inputs[name] || []).flat() as EvidenceDoc[] });
       } catch (error) {
-        if (error instanceof DeadlineReached) throw error;
+        if (error instanceof DeadlineReached || error instanceof DraftAcknowledgementUnknown) throw error;
         // Only transient failures retry; a 4xx (revoked/changed connection or source) is definite.
         const status = Number((error as { status?: unknown })?.status);
         const definite = error instanceof DefiniteModuleError || (status >= 400 && status < 500);
@@ -294,7 +295,15 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
     // reconciled next tick through its stable idempotency key, never by a blind new draft;
     // the action store's atomic live-fence/lineage checks still decide whether it commits.
     const key = await stepIdempotencyKey(run, step);
-    const action = await bounded(() => adapters.createAction(payload, key, run));
+    const action = await bounded(async () => {
+      try {
+        return await adapters.createAction(payload, key, run);
+      } catch (error) {
+        // A typed action or connection rejection is final. Storage may have committed an unacknowledged draft.
+        if ((error instanceof ActionError || error instanceof HttpError) && error.status >= 400 && error.status < 500) throw error;
+        throw new DraftAcknowledgementUnknown();
+      }
+    });
     return actionState(action, action.id) as StepOutcome;
   };
 
@@ -312,10 +321,10 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
     run = await persistence.save(run);
     let outcome: StepOutcome;
     try { outcome = await invoke(step); } catch (error) {
-      // Out of tick time: leave the step pending for the next bounded tick.
-      if (error instanceof DeadlineReached) {
-        // An external step stays `running` so recovery reconciles any late draft by its stable key first.
-        Object.assign(run.steps[step.id]!, { status: WORKFLOW_MODULES[step.module]!.sideEffect === 'external' ? 'running' : 'pending' });
+      if (error instanceof DeadlineReached || error instanceof DraftAcknowledgementUnknown) {
+        // An interrupted draft stays running until a later tick checks its key, even at the module-call limit.
+        if (WORKFLOW_MODULES[step.module]!.sideEffect === 'external') return persistence.save(run);
+        run.steps[step.id]!.status = 'pending';
         run = await persistence.save(run); break;
       }
       if (error instanceof WorkflowEvidenceChanged) {
@@ -353,13 +362,14 @@ export async function executeRun(initial: WorkflowRun, adapters: WorkflowAdapter
     if (current.actionId && !run.actionIds.includes(current.actionId)) run.actionIds = [...run.actionIds, current.actionId];
     await commit();
   }
-  if (run.status === 'running' && run.budget.invocations >= WORKFLOW_LIMITS.maxInvocations) { run.status = 'partial'; run.limitations = [...run.limitations, 'The workflow reached its module-call limit.']; return persistence.save(run); }
   run.status = deriveRunStatus(run);
+  if (run.status === 'running' && run.budget.invocations >= WORKFLOW_LIMITS.maxInvocations) { run.status = 'partial'; run.limitations = [...run.limitations, 'The workflow reached its module-call limit.']; return persistence.save(run); }
   return persistence.save(run);
 }
 
 class DefiniteModuleError extends Error {}
 class DeadlineReached extends Error {}
+class DraftAcknowledgementUnknown extends Error {}
 class WorkflowEvidenceChanged extends Error {}
 
 /** Map a fresh saved action to step state. Unknown/executing never resend. */

@@ -1,3 +1,4 @@
+import {sourceExpiryIsCurrent,sourceExpiryIsCurrentSql} from './source-expiry';
 import { fetchOpenAI } from './openai-runtime-fetch';
 import {redactCredentials,redactWithContext} from './credential-guard';
 import {db,runtime,settings,type Data} from './store';
@@ -112,12 +113,12 @@ export async function resolveMemoryConflict(owner:string,id:string,decision:'kee
  const next={...prior,title:c.candidateFact.title,content:c.candidate,reviewed:true,sourceIds:a.sourceId?[a.sourceId]:[],learned:{...prior.learned,...c.candidateFact,status:'active',version,observedAt:a.observedAt,evidence:c.candidateEvidence}};
  const noForget="NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?)";
  const admitted=`EXISTS (SELECT 1 FROM records WHERE ${conflictMatch})`;
- const snapshot=db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql} AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:c.memoryId,reason:'conflict accepted'}),now,now,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt);
  const update=db().prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=? AND ${admitted} AND ${guard.sql} AND ${noForget} AND ${noSuppressionSql}`).bind(JSON.stringify(next),now,owner,c.memoryId,c.memorySnapshot,c.memoryUpdatedAt,...conflictValues,owner,...guard.values,owner,c.memoryId,owner,suppressed);
- // Consume this exact review only if the immediately preceding update succeeded in the same batch.
+ // The guarded UPDATE determines admission. The remaining statements only record and consume that decision.
+ const snapshot=memoryVersionAfterWrite(owner,c.memoryId,prior,'conflict accepted',now);
  const consume=db().prepare(`DELETE FROM records WHERE ${conflictMatch} AND changes()=1`).bind(...conflictValues);
- const writes=await db().batch([snapshot,update,consume]);
- if(!writes[1]?.meta.changes)throw new HttpError(409,'The memory, review or evidence changed.');
+ const writes=await db().batch([update,snapshot,consume]);
+ if(!writes[0]?.meta.changes)throw new HttpError(409,'The memory, review or evidence changed.');
  return memoryLearningStatus(owner);
 }
 
@@ -172,13 +173,16 @@ async function anchorFromRow(owner:string,kind:string,row:Row,parent?:AnchorPare
  if(parentData===null)return null;const p=JSON.parse(parentData);
  // A machine-flagged synthetic source (or document) is never learning evidence.
  if(p.syntheticQa===true)return null;
- const expiry=typeof p.expiresAt==='number'?p.expiresAt:typeof p.expiresAt==='string'?(Date.parse(p.expiresAt)||Number(p.expiresAt)):Infinity;
- if(!['ready','stale'].includes(p.status)||['revoked','denied','disconnected','forgotten'].includes(p.accessStatus)||Number(p.revision)!==Number(data.parentRevision)||p.docSyncToken!==data.syncToken||(Number.isFinite(expiry)&&expiry<=Date.now()))return null;
+ if(!['ready','stale'].includes(p.status)||['revoked','denied','disconnected','forgotten'].includes(p.accessStatus)||Number(p.revision)!==Number(data.parentRevision)||p.docSyncToken!==data.syncToken||!sourceExpiryIsCurrent(p.expiresAt))return null;
  return {id,kind:data.provider,content:data.learningBody,ownerAuthored:data.provider==='gmail',observedAt:Date.parse(data.providerUpdatedAt)||row.created_at,url:data.url,sourceId:data.sourceId,sourceRevision:data.parentRevision,documentId:data.documentId,raw:row.data};
 }
 function anchorGuard(a:Anchor){
  if(a.kind==='chat')return {sql:"EXISTS (SELECT 1 FROM records a JOIN records c ON c.owner=a.owner AND c.kind='conversation' AND c.id=json_extract(a.data,'$.conversationId') WHERE a.owner=? AND a.kind='message' AND a.id=? AND a.data=?)",values:[a.id,a.raw]};
- return {sql:"EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_type(p.data,'$.syntheticQa') IS NOT 'true' AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND (json_extract(p.data,'$.expiresAt') IS NULL OR (CASE WHEN json_type(p.data,'$.expiresAt')='text' AND length(json_extract(p.data,'$.expiresAt'))>=20 THEN json_extract(p.data,'$.expiresAt')>? ELSE CAST(json_extract(p.data,'$.expiresAt') AS REAL)>? END)))",values:[a.id,a.raw,new Date().toISOString(),Date.now()]};
+ return {sql:`EXISTS (SELECT 1 FROM records a JOIN records p ON p.owner=a.owner AND p.kind='source' AND p.id=json_extract(a.data,'$.sourceId') WHERE a.owner=? AND a.kind='source-document' AND a.id=? AND a.data=? AND json_extract(p.data,'$.revision')=json_extract(a.data,'$.parentRevision') AND json_extract(p.data,'$.docSyncToken')=json_extract(a.data,'$.syncToken') AND json_type(p.data,'$.syntheticQa') IS NOT 'true' AND json_extract(p.data,'$.status') IN ('ready','stale') AND COALESCE(json_extract(p.data,'$.accessStatus'),'available') NOT IN ('revoked','denied','disconnected','forgotten') AND ${sourceExpiryIsCurrentSql("json_extract(p.data,'$.expiresAt')")})`,values:[a.id,a.raw]};
+}
+function memoryVersionAfterWrite(owner:string,memoryId:string,prior:Data,reason:'automatic update'|'conflict accepted',now:number){
+ return db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE changes()=1")
+  .bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId,reason}),now,now);
 }
 async function extract(owner:string,a:Anchor){
  if(!runtime().OPENAI_API_KEY)throw new Error('Model unavailable');
@@ -227,8 +231,8 @@ async function saveFact(owner:string,a:Anchor,fact:ReturnType<typeof parseMemory
  const value={title,content,origin:'auto',reviewed:false,sourceIds,memoryIds:[],wikiIds:[],learned:{factKey:canonicalKey,category:duplicate?prior.learned.category:fact.category,status:'active',confidence:fact.confidence,version,observedAt:a.observedAt,evidence:[evidence,...previousEvidence],normalizedTitle:normalizedFactText(title),normalizedContent:normalizedFactText(content)}};
  const sql=`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory',?,?,? WHERE ${enabled} AND ${guard.sql} AND ${noSuppressionSql} AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?) AND NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id<>? AND json_extract(m.data,'$.origin')='auto' AND COALESCE(json_extract(m.data,'$.learned.normalizedTitle'),lower(trim(json_extract(m.data,'$.title'))))=? AND COALESCE(json_extract(m.data,'$.learned.normalizedContent'),lower(trim(json_extract(m.data,'$.content'))))=?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind='memory' AND records.data=? AND records.updated_at=?`;
  const write=db().prepare(sql).bind(id,owner,JSON.stringify(value),now,now,...enabledBindings,owner,...guard.values,owner,suppressed,owner,id,owner,id,normalizedFactText(title),normalizedFactText(content),existing?.data??'',existing?.updated_at??0);
- const snapshot=prior?db().prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at) SELECT ?,?,'memory-version',?,?,? WHERE ${enabled} AND ${guard.sql} AND ${noSuppressionSql} AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='forget-tombstone' AND json_extract(data,'$.targetKind')='memory' AND json_extract(data,'$.targetId')=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='memory' AND id=? AND data=? AND updated_at=?)`).bind(crypto.randomUUID(),owner,JSON.stringify({...prior,memoryId:id,reason:'automatic update'}),now,now,...enabledBindings,owner,...guard.values,owner,suppressed,owner,id,owner,id,existing!.data,existing!.updated_at):null;
- const results=await db().batch(snapshot?[snapshot,write]:[write]);const result=results[results.length-1];
+ const snapshot=prior?memoryVersionAfterWrite(owner,id,prior,'automatic update',now):null;
+ const [result]=await db().batch(snapshot?[write,snapshot]:[write]);
  if(!result.meta.changes&&attempt<2){
   // Retry only a changed record, while the evidence and privacy fences still
   // hold. Re-reading applies the age, review and conflict rules again.

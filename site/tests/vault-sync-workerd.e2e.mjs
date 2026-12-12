@@ -11,6 +11,7 @@ import { syncVault, vaultIdentity } from '../scripts/vault-sync.mjs';
 const origin='https://vault-fixture.chatgpt.site';
 const owner='fixture-vault-owner';
 const token='Q'.repeat(43);
+const serviceToken='synthetic-private-Sites-token';
 const fingerprint=value=>createHash('sha256').update(value).digest('hex');
 const question='Use only my 2nd Brain vault. What did the Condor bench trial find? Cite the original source.';
 
@@ -65,11 +66,17 @@ async function fixture(t){
   return payload;
  }
  async function bridgeFetch(input,init){
-  return worker.dispatchFetch(origin+new URL(input).pathname,init);
+  const headers=new Headers(init.headers);
+  // Managed Sites Dispatch validates and consumes this header before the private Worker.
+  if(headers.get('OAI-Sites-Authorization')!=='Bearer '+serviceToken)
+   return Response.json({error:'Fixture Sites edge requires private service authorization.'},{status:401});
+  headers.delete('OAI-Sites-Authorization');
+  return worker.dispatchFetch(origin+new URL(input).pathname,{...init,headers});
  }
- async function service(operation,body,credential=token,status=200){
+ async function service(operation,body,credential=token,status=200,edgeCredential=serviceToken){
   const response=await bridgeFetch('https://bridge.example.invalid/api/service/vault/'+operation,{method:'POST',
-   headers:{'Content-Type':'application/json','X-Oron-Vault-Token':credential},body:JSON.stringify(body)});
+   headers:{'Content-Type':'application/json','X-Oron-Vault-Token':credential,
+    ...(edgeCredential?{'OAI-Sites-Authorization':'Bearer '+edgeCredential}:{})},body:JSON.stringify(body)});
   const decoded=await response.json();
   assert.equal(response.status,status,JSON.stringify({status:response.status,error:decoded.error}));
   return decoded;
@@ -78,10 +85,10 @@ async function fixture(t){
   const response=await worker.dispatchFetch(origin+new URL(url).pathname,{headers:headersFor(actor)});
   return {status:response.status,text:await response.text()};
  }
- const bridge=fetcher=>syncVault(token,fetcher??bridgeFetch,root,{expectedIdentity:identity,sourcesOnly:true});
- const chat=async conversationId=>{
+ const bridge=fetcher=>syncVault(token,fetcher??bridgeFetch,root,{expectedIdentity:identity,sourcesOnly:true,serviceToken});
+ const chat=async (conversationId,requestId,sourceIds)=>{
   const id=conversationId??(await api('/api/conversations',{body:{},status:201})).id;
-  return {id,result:await api('/api/chat',{body:{conversationId:id,message:question}})};
+  return {id,result:await api('/api/chat',{body:{conversationId:id,message:question,...(requestId?{requestId}:{}),...(sourceIds?{sourceIds}:{})}})};
  };
  return {root,database,api,bridge,bridgeFetch,citation,chat,service,calls,routes};
 }
@@ -93,7 +100,10 @@ test('compiled vault bridge retires old paths without erasing chat history or us
  const personal=await f.api('/api/sources',{body:{provider:'note',title:'Unrelated saved note',content:'KEEP-900'}});
  await f.api('/api/vault-sync/access',{body:{fingerprint:fingerprint(token)},actor:'different-owner',status:403});
  await f.api('/api/vault-sync/access',{body:{fingerprint:fingerprint(token)}});
- await f.service('begin',{digest:fingerprint('[]'),count:0},'',401);
+ const blocked=await f.service('begin',{digest:fingerprint('[]'),count:0},token,401,'');
+ assert.match(blocked.error,/edge requires private service authorization/);
+ const unpaired=await f.service('begin',{digest:fingerprint('[]'),count:0},'',401);
+ assert.match(unpaired.error,/Pair this Mac/);
 
  const root=f.root;
  await writeFile(join(root,'Condor Overview.md'),'Condor bench trial. See [[wiki/sources/Trial]].');
@@ -117,6 +127,35 @@ test('compiled vault bridge retires old paths without erasing chat history or us
  const originalId=new URL(original).pathname.split('/').at(-1);
  const unchanged=await f.database.prepare("SELECT data->>'$.revision' AS revision FROM records WHERE id=?").bind(originalId).first();
  assert.equal(unchanged.revision,1);
+
+ const wikiId='compiled-wiki-version',wikiRequest=crypto.randomUUID(),wikiTime=Date.now();
+ const wikiNote={title:'Condor bench trial',content:'Synthetic wiki citation used in the bench trial',reviewed:true,sourceIds:[originalId],version:1};
+ await f.database.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(wikiId,owner,'wiki-page',JSON.stringify(wikiNote),wikiTime,wikiTime).run();
+ const wikiAnswer=await f.chat(undefined,wikiRequest,[originalId]);
+ assert.match(JSON.stringify(f.calls.at(-1)),/Synthetic wiki citation used in the bench trial/);
+ const wikiSaved=await f.database.prepare('SELECT data FROM records WHERE id=?').bind(wikiAnswer.result.id).first();
+ assert.deepEqual(JSON.parse(wikiSaved.data).wikiRevisions,[{id:wikiId,updatedAt:wikiTime,version:1}]);
+ const wikiReceiptPath='/api/turns/'+wikiRequest+'?conversationId='+wikiAnswer.id;
+ assert.equal((await f.api(wikiReceiptPath)).status,'succeeded');
+ await f.api('/api/wiki/'+wikiId,{body:{title:wikiNote.title,content:'Revised synthetic wiki text'}});
+ const blockedWikiReceipt=await f.api(wikiReceiptPath);
+ assert.equal(blockedWikiReceipt.status,'unavailable');
+ assert.equal(blockedWikiReceipt.reply,undefined);
+ const wikiHistory=await f.api('/api/conversations/'+wikiAnswer.id);
+ assert.equal(wikiHistory.messages.find(message=>message.id===wikiAnswer.result.id)?.content.summary,wikiAnswer.result.reply.summary);
+
+ const expiryRequest=crypto.randomUUID();
+ const setSourceDeadline=value=>f.database.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id=?").bind(value,originalId).run();
+ await setSourceDeadline(new Date(Date.now()+3_600_000).toISOString());
+ const guarded=await f.chat(first.id,expiryRequest);
+ assert.equal(guarded.result.reply.sources[0].url,original);
+ const receiptPath='/api/turns/'+expiryRequest+'?conversationId='+first.id;
+ assert.equal((await f.api(receiptPath)).id,guarded.result.id);
+ await setSourceDeadline(new Date(Date.now()-3_600_000).toISOString());
+ const expiredReceipt=await f.api(receiptPath);
+ assert.equal(expiredReceipt.status,'unavailable');
+ assert.equal(expiredReceipt.reply,undefined);
+ await f.database.prepare("UPDATE records SET data=json_remove(data,'$.expiresAt') WHERE id=?").bind(originalId).run();
 
  await rename(initial,moved);
  await writeFile(wiki,'---\nraw_sources: ["[[raw/Revised location#Decision]]"]\n---\nBench report.');
@@ -168,6 +207,38 @@ test('compiled service rejects incomplete, concurrent and revoked vault scans wi
  assert.equal((await f.citation(origin+'/source/'+legacy.id)).status,404);
  await f.api('/api/vault-sync/access',{method:'DELETE'});
  await f.service('cleanup',{},replacement,401);
+});
+
+test('compiled receipt read checks ordinary source lineage and leaves saved history visible',{timeout:25_000},async t=>{
+ const f=await fixture(t);
+ const now=Date.now();
+ const insert=(id,kind,data)=>f.database.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').bind(id,owner,kind,JSON.stringify(data),now,now);
+ for(const root of ['memory','wiki-page']){
+  const conversationId=(await f.api('/api/conversations',{body:{},status:201})).id;
+  const requestId=crypto.randomUUID();
+  const source='receipt-source-'+root,wiki='receipt-wiki-'+root,memory='receipt-memory-'+root;
+  const userId='receipt-user-'+root,messageId='receipt-answer-'+root;
+  const savedReply={summary:'Historical synthetic reply for '+root,sections:[],sources:[],followUp:null};
+  const directReference=root==='memory'?{memoryIds:[memory]}:{wikiIds:[wiki]};
+  await f.database.batch([
+   insert(source,'source',{provider:'note',status:'ready',revision:3,expiresAt:new Date(now+3600000).toISOString()}),
+   insert(wiki,'wiki-page',{sourceRevisions:[{id:source,revision:3}]}),
+   ...(root==='memory'?[insert(memory,'memory',{origin:'user',wikiIds:[wiki]})]:[]),
+   insert(userId,'message',{conversationId,role:'user',content:'Read the synthetic evidence'}),
+   insert(messageId,'message',{conversationId,role:'assistant',content:savedReply,...directReference}),
+   insert('agent-run:'+encodeURIComponent(owner)+':'+requestId,'agent-run',{conversationId,status:'succeeded',requestHash:'fixture',channel:'web',startedAt:now,userMessageId:userId,messageId}),
+  ]);
+  const receiptPath='/api/turns/'+requestId+'?conversationId='+conversationId;
+  assert.deepEqual((await f.api(receiptPath)).reply,savedReply);
+  await f.database.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id=?").bind(new Date(now-3600000).toISOString(),source).run();
+  const expired=await f.api(receiptPath);
+  assert.equal(expired.status,'unavailable');
+  assert.equal(expired.reply,undefined);
+  const history=await f.api('/api/conversations/'+conversationId);
+  assert.deepEqual(history.messages.find(message=>message.id===messageId)?.content,savedReply);
+ }
+ assert.equal(f.calls.length,0);
+ assert.equal(f.routes.length,0);
 });
 
 test('macOS job runs at login and every five minutes without a shared credential in the plist',()=>{

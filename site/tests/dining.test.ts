@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {DiningError,venueSearchConsent,approveDining,bookingRoute,checkDining,diningIdempotencyKey,diningIntentOf,diningQuestion,diningReply,editDining,interpretDiningRequest,missingDiningFields,publicVenueQuery,reconcileDining,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
+import {DiningError,venueSearchConsent,approveDining,availabilityFromEvidence,bookingRoute,checkDining,diningIdempotencyKey,diningIntentOf,diningQuestion,diningReply,editDining,interpretDiningRequest,missingDiningFields,normalizeAvailabilityPage,publicVenueQuery,reconcileDining,type Availability,type BookingResult,type DiningBrowser,type DiningRequest} from '../lib/oron/dining.ts';
 import type {Data} from '../lib/oron/store.ts';
 
 const reply=(value:unknown):Data=>({output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(value)}]}]});
@@ -231,4 +231,35 @@ test('read-only availability wording: an unverified branch or unreadable times i
  const times=await run({...base,branch:'Sheffield',slots:[]});assert.equal(times.status,'handoff');
  assert.match(reply(times),/couldn’t find any times on it\. That doesn’t mean it’s full/);
  const full=await run({...base,branch:'Sheffield',slots:[],soldOut:true});assert.equal(full.status,'no_availability');
+});
+
+test('historical dining names preserve repeated venue words and branch phrases',async()=>{
+ const {providerPageNames}=await import('../lib/oron/dining.ts');
+ for(const [word,other,area] of [['North','House','Market Row'],['Lake','Hall','High Street'],['Blue','Room','King’s Cross']]){
+  const venue=word+' '+word+' '+other;
+  assert.equal(providerPageNames({venue:area+' '+venue,branch:''},venue,area),true);
+  assert.equal(providerPageNames({venue:'',branch:area+' '+venue},venue+' '+area,area),true);
+  assert.equal(providerPageNames({venue:area+' '+word+' '+other,branch:''},venue,area),false,word);
+ }
+});
+
+test("provider slot evidence must name the exact venue and branch", () => {
+  const now = Date.parse("2027-02-03T10:00:00Z");
+  const request = {
+    url: "https://example.test/blue-heron", venue: "Blue Heron", area: "Harbour",
+    date: "2027-02-04", time: "19:00", partySize: 2,
+  };
+  const fromPage = (venue: string) => {
+    const page = normalizeAvailabilityPage({
+      url: "https://www.sevenrooms.com/explore/fixture/reservations/fixture",
+      provider: "sevenrooms", venue, branch: "Harbour", date: request.date,
+      partySize: request.partySize, slots: [request.time],
+    });
+    assert.ok(page);
+    return { ...page, id: "fixture-reading", deviceId: "fixture-device", readAt: now };
+  };
+  const mismatched = availabilityFromEvidence(fromPage("Blue Heron Café Harbour"), request, now);
+  assert.equal(mismatched.state, "needs_reading");
+  const exact = availabilityFromEvidence(fromPage("Blue Heron Harbour"), request, now);
+  assert.equal(exact.state, "available");
 });

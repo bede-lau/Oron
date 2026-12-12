@@ -1,8 +1,9 @@
 import {HttpError} from './auth';
-import {db,keyGet,seal,unseal,type Data} from './store';
+import {db,seal,unseal,type Data} from './store';
 import {studentGmailLabelWriteEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {studentReadBinding,withStudentReadToken} from './student-google-calendar';
-import {authorizeCode,authorizeUrl,hash,randomSecret,studentGmailLabelWriteConfiguration} from './student-google-provider';
+import {authorizeCode,authorizeUrl,hash,studentGmailLabelWriteConfiguration} from './student-google-provider';
+import {gmailWriteCallbackInput,gmailWriteProof,googleWriteConfigurationWitness,loadGoogleReview,openGoogleReview,storeGoogleReview,type GoogleReviewSnapshot} from './student-google-review';
 import {originalGmailHeader} from './student-gmail';
 import {applyGmailUserLabel,getGmailSelectedMessage,getGmailUserLabel,listGmailUserLabels} from './student-gmail-label-provider';
 
@@ -10,16 +11,16 @@ type Phase='review'|'oauth'|'exchange'|'ready'|'checking'|'uncertain'|'applied'|
 type Proof={state:string;nonce:string;verifier:string};
 type Draft={selection:string;sourceKey:string;sourceId:string;header:{subject:string;from:string;received:string};labelId:string;labelName:string;account:string;proof?:Proof;access?:string;accessUntil?:number;configuration?:string;attemptedAt?:number};
 type Envelope={phase:Phase;revision:string;generation:string|null;metadataVersion:string;expires:number;sealed:string;minimized?:boolean};
-type Snapshot={raw:string|null;entry:Envelope|null};
+type Snapshot=GoogleReviewSnapshot<Envelope>;
 const stale=()=>new HttpError(409,'The selected message or Gmail label changed. Read the Inbox and review again.');
 const unavailable=()=>new HttpError(404,'Student Gmail label application is unavailable.');
 const prefix=(g:StudentGrant)=>'student-gmail-label:'+g.scope+':';
 const stateContext=(g:StudentGrant)=>JSON.stringify(['student-gmail-label-oauth-v1',g.scope,g.generation]);
 const labelContext=(g:StudentGrant)=>JSON.stringify(['student-gmail-label-choice-v1',g.scope,g.generation]);
 const allowed=async(g:StudentGrant)=>{if(!studentGmailLabelWriteEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();};
-async function snapshot(key:string):Promise<Snapshot>{const raw=await keyGet(key);return {raw,entry:raw?JSON.parse(raw) as Envelope:null};}
-async function readDraft(entry:Envelope,key:string){return JSON.parse(await unseal(entry.sealed,key)) as Draft;}
-async function configurationWitness(){const c=studentGmailLabelWriteConfiguration();return hash(JSON.stringify([c.client,c.secret,c.project,c.ownerProject,c.scope,c.redirect]));}
+const snapshot=loadGoogleReview<Envelope>;
+const readDraft=(entry:Envelope,key:string)=>openGoogleReview<Draft>(entry.sealed,key);
+const configurationWitness=()=>googleWriteConfigurationWitness(studentGmailLabelWriteConfiguration());
 async function source(g:StudentGrant,selection:unknown,version:unknown){
  const pick=await originalGmailHeader(g,selection,version,false,'label');
  if(!pick.labelIds.includes('INBOX'))throw stale();
@@ -40,11 +41,7 @@ async function persist(g:StudentGrant,key:string,current:Snapshot,phase:Phase,dr
  const metadata=await studentReadBinding({...g,readService:'gmail'},version);
  if(binding.sql&&JSON.stringify(binding.bindings)!==JSON.stringify(metadata.bindings))throw stale();
  const entry:Envelope={phase,revision:crypto.randomUUID(),generation:g.generation,metadataVersion:version,expires,sealed:await seal(JSON.stringify(draft),key)};
- const raw=JSON.stringify(entry),guard=studentMutationGuard(g);
- const result=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql+metadata.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-  .bind(key,raw,Date.now(),key,current.raw,...guard.bindings,...metadata.bindings).run();
- if(!result.meta.changes)throw stale();
- return {entry,raw};
+ return storeGoogleReview(key,current.raw,entry,stale,[studentMutationGuard(g),metadata]);
 }
 function shown(entry:Envelope,draft:Draft){
  const phase=entry.phase==='checking'&&Date.now()-(draft.attemptedAt??Date.now())>20_000?'uncertain':entry.phase;
@@ -143,10 +140,9 @@ export async function studentGmailLabel(g:StudentGrant,input:Data){
  if(operation==='authorize'){
   if(entry.phase!=='review'&&entry.phase!=='oauth')throw stale();
   const config=await configurationWitness(),c=studentGmailLabelWriteConfiguration();
-  const state=await seal(JSON.stringify({key,revision:entry.revision,expires:entry.expires}),stateContext(g));
-  const proof={state,nonce:randomSecret(),verifier:randomSecret()},data={...draft,proof,configuration:config};
+  const proof=await gmailWriteProof(key,entry.revision,entry.expires,stateContext(g)),data={...draft,proof,configuration:config};
   await persist(g,key,current,'oauth',data,input.version,entry.expires,binding);
-  return {url:await authorizeUrl(c,state,proof.nonce,proof.verifier)};
+  return {url:await authorizeUrl(c,proof.state,proof.nonce,proof.verifier)};
  }
  if(operation==='apply'){
   if(entry.phase!=='ready'||input.approved!==true||!draft.access||!draft.accessUntil||draft.accessUntil<=Date.now()||draft.configuration!==await configurationWitness())throw stale();
@@ -210,13 +206,7 @@ async function readBack(g:StudentGrant,key:string,current:Snapshot,draft:Draft,p
 }
 export async function studentGmailLabelCallback(g:StudentGrant,url:URL){
  await allowed(g);
- const state=url.searchParams.get('state'),code=url.searchParams.get('code');let key:string;
- try{
-  if(!state||state.length>3000||url.searchParams.getAll('state').length!==1||!code||code.length>4096||url.searchParams.getAll('code').length!==1)throw stale();
-  const proof=JSON.parse(await unseal(state,stateContext(g)));
-  if(typeof proof.key!=='string'||!proof.key.startsWith(prefix(g))||proof.expires<=Date.now())throw stale();
-  key=proof.key;
- }catch{throw stale();}
+ const {state,code,key}=await gmailWriteCallbackInput(url,stateContext(g),prefix(g),stale);
  const current=await snapshot(key),entry=current.entry;
  if(!entry||entry.phase!=='oauth'||entry.revision===undefined||entry.generation!==g.generation||entry.expires<=Date.now())throw stale();
  const draft=await readDraft(entry,key),proof=draft.proof;

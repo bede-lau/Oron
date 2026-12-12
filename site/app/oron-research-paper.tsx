@@ -9,11 +9,10 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import ResearchPaperBatch from "./oron-research-paper-batch";
-import { request } from "./oron-shared";
+import { usePaperOperations, type PaperMetadata } from "./oron-paper-operations";
 
 export type PaperDraft = { url: string; title: string; notes: string; relatedPageId: string };
 export type PaperSaveResult = { id: string; status: "created" | "existing" };
-type Lookup = { url: string; title: string; authors: string[] };
 type WikiNote = { id: string; title: string; reviewed: boolean };
 const emptyDraft: PaperDraft = { url: "", title: "", notes: "", relatedPageId: "" };
 
@@ -26,17 +25,14 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   const [open, setOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [draft, setDraft] = useState(emptyDraft);
-  const [paper, setPaper] = useState<Lookup | null>(null);
-  const [pending, setPending] = useState<"lookup" | "save" | null>(null);
+  const [paper, setPaper] = useState<PaperMetadata | null>(null);
+  const { action: pending, busy, run, lookup } = usePaperOperations<"lookup" | "save">(disabled);
   const [error, setError] = useState("");
   const [existingId, setExistingId] = useState("");
   const [openError, setOpenError] = useState("");
-  const operation = useRef(false);
-  const lookup = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const focusToggle = useRef(false);
-  const busy = disabled || pending !== null;
   const relatedPages = pages.filter(page => page.reviewed);
 
   useEffect(() => {
@@ -46,7 +42,6 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
       toggleRef.current?.focus();
     }
   }, [open]);
-  useEffect(() => () => lookup.current?.abort(), []);
 
   function toggle() {
     if (busy) return;
@@ -66,52 +61,34 @@ export default function ResearchPaper({ disabled, pages, onSave, onOpen }: {
   }
 
   async function lookUpTitle() {
-    if (busy || operation.current || !draft.url.trim()) return;
-    operation.current = true;
-    setPending("lookup");
-    setError("");
-    const controller = new AbortController();
-    lookup.current = controller;
-    try {
-      const result = await request<{ paper: Lookup }>("/api/wiki/papers/lookup", {
-        method: "POST", body: JSON.stringify({ url: draft.url }), signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      setPaper(result.paper);
-      setDraft(current => ({ ...current, title: current.title || result.paper.title }));
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Could not load the paper title.");
-    } finally {
-      if (!controller.signal.aborted) setPending(null);
-      lookup.current = null;
-      operation.current = false;
-    }
+    if (!draft.url.trim()) return;
+    await lookup("lookup", draft.url, () => setError(""), (metadata) => {
+      setPaper(metadata);
+      setDraft(current => ({ ...current, title: current.title || metadata.title }));
+    }, setError);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || operation.current || !draft.url.trim()) return;
-    operation.current = true;
-    setPending("save");
-    setError("");
-    setExistingId("");
-    try {
-      const result = await onSave(draft);
-      if (!result) return;
-      if (result.status === "existing") {
-        setExistingId(result.id); setOpenError("");
-      } else {
-        setDraft(emptyDraft);
-        setPaper(null);
-        focusToggle.current = true;
-        setOpen(false);
+    if (!draft.url.trim()) return;
+    await run("save", async () => {
+      setError("");
+      setExistingId("");
+      try {
+        const result = await onSave(draft);
+        if (!result) return;
+        if (result.status === "existing") {
+          setExistingId(result.id); setOpenError("");
+        } else {
+          setDraft(emptyDraft);
+          setPaper(null);
+          focusToggle.current = true;
+          setOpen(false);
+        }
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : "Could not save this paper. Try again.");
       }
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not save this paper. Try again.");
-    } finally {
-      setPending(null);
-      operation.current = false;
-    }
+    });
   }
 
   return <Card render={<section />} className="vault-import-card" aria-labelledby="research-paper-title">

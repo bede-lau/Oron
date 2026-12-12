@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {DatabaseSync,type SQLInputValue} from 'node:sqlite';
 import {registerHooks} from 'node:module';
+import {readFileSync} from 'node:fs';
 
 const testEnv:Data={};(globalThis as unknown as Data).__oronDocumentTestEnv=testEnv;
 registerHooks({resolve(specifier,context,next){
@@ -83,6 +84,78 @@ test('wiki evidence loading samples each current source parent and rejects chang
  await assert.rejects(loadWikiSourceDocuments('owner',sources),/index changed or expired/);
 });
 
+test('source document expiry compares instants across ISO offsets and preserves numeric text',async t=>{
+ const {sqlite,insert,record}=fixture(t);
+ const now=Date.UTC(2030,0,1,23,45);
+ t.mock.method(Date,'now',()=>now);
+ sqlite.function('unixepoch',{varargs:true},(...args)=>args.length===1?now/1000:Date.parse(String(args[0]))/1000);
+ const values=[['offset','2030-01-01T19:00:00-05:00'],['utc','2030-01-02T00:00:00.000Z'],['numeric',String(now+900_000)]] as const;
+ for(const [id,expiresAt] of values){
+  insert(id,'source',{provider:'notion',status:'ready',revision:1,docSyncToken:'capture',indexedCount:1,indexTruncated:false,expiresAt});
+  insert('doc-'+id,'source-document',{sourceId:id,parentRevision:1,syncToken:'capture',title:'Document '+id,url:'https://www.notion.so/'+id,content:'needle'});
+  const source=record(id)!;
+  assert.deepEqual((await loadSourceDocuments('owner',[source],'needle')).map(row=>row.id),['doc-'+id],id);
+  assert.equal((await loadWikiSourceDocuments('owner',[source])).length,1,id);
+  assert.equal((await loadNamedSourceDocuments('owner',[source],{provider:'notion',artifactName:'Document '+id})).status,'resolved',id);
+ }
+});
+
+test('expired and malformed source deadlines cannot consume the document result limit or return evidence',async t=>{
+ const {sqlite,insert,record}=fixture(t);
+ const now=Date.UTC(2030,0,1,23,45);
+ t.mock.method(Date,'now',()=>now);
+ sqlite.function('unixepoch',{varargs:true},(...args)=>args.length===1?now/1000:Date.parse(String(args[0]))/1000);
+ const deadlines={expired:'2030-01-02T00:30:00+02:00',invalid:'not a valid expiry timestamp',live:now+60_000};
+ for(const [id,expiresAt] of Object.entries(deadlines)){
+  insert(id,'source',{status:'ready',revision:1,docSyncToken:'capture',expiresAt});
+  const count=id==='expired'?120:1;
+  for(let i=0;i<count;i++){
+   const doc=`${id}-${i}`;
+   insert(doc,'source-document',{sourceId:id,parentRevision:1,syncToken:'capture',title:doc,content:'needle'});
+   sqlite.prepare('UPDATE records SET updated_at=? WHERE id=?').run(id==='live'?1:2,doc);
+  }
+ }
+ const sources=Object.keys(deadlines).map(id=>record(id)!);
+ assert.deepEqual((await loadSourceDocuments('owner',sources,'needle')).map(row=>row.id),['live-0']);
+});
+
+test('wiki evidence rejects a different capture even when the document count still matches',async t=>{
+ const {sqlite,insert,record}=fixture(t);
+ insert('src','source',{provider:'drive',status:'ready',revision:1});
+ const first=record('src')!;
+ const index=(source:typeof first,value:string)=>indexSourceDocuments({
+  owner:'owner',source,documents:[document(value,'Document','https://example.com/document',value)],
+  parentData:source,syncedAt:100,
+ });
+ await index(first,'original capture');
+ const saved=record('src')!;
+ await index(saved,'replacement capture');
+ const refreshed=record('src')!;
+ assert.equal(refreshed.indexedCount,saved.indexedCount);
+ await assert.rejects(loadWikiSourceDocuments('owner',[saved]),/index changed or expired/);
+ assert.deepEqual((await loadWikiSourceDocuments('owner',[refreshed])).map(row=>row.content),['replacement capture']);
+
+ sqlite.exec("BEGIN; UPDATE records SET data=json_set(data,'$.docSyncToken','repaired') WHERE id='src'; UPDATE records SET data=json_set(data,'$.syncToken','repaired') WHERE kind='source-document'; COMMIT");
+ await assert.rejects(loadWikiSourceDocuments('owner',[refreshed]),/index changed or expired/);
+ assert.equal((await loadWikiSourceDocuments('owner',[record('src')!])).length,1);
+});
+
+test('wiki evidence uses one guarded database read for count and ranking in each group',async t=>{
+ const {insert,record,hooks}=fixture(t);
+ const sources=[];
+ for(let i=0;i<71;i++){
+  const sourceId='source-'+i;
+  insert(sourceId,'source',{status:'ready',revision:1,docSyncToken:'nonce',indexedCount:1});
+  insert('doc-'+i,'source-document',{sourceId,parentRevision:1,syncToken:'nonce',title:'Document',content:'evidence'});
+  sources.push(record(sourceId)!);
+ }
+ let reads=0;
+ hooks.beforeAll=async()=>{reads++;};
+ const result=await loadWikiSourceDocuments('owner',sources);
+ assert.equal(result.length,71);
+ assert.equal(reads,2);
+});
+
 test('revision guards prevent foreign children, cleanup stale versions, and forgetting purges child evidence',async t=>{
  const {sqlite,insert,record}=fixture(t);insert('src','source',{provider:'drive',status:'ready',revision:1,content:'old'});insert('other','source',{provider:'drive',status:'ready',revision:1,content:'other'},'other');
  const source=record('src')!;await indexSourceDocuments({owner:'owner',source,documents:[document('one','One','https://drive.example/one','first private fact')],parentData:{...source,status:'ready',accessStatus:'available'},syncedAt:10});
@@ -130,6 +203,49 @@ test('document query batches overlap while preserving ordering, limits and live 
  const large=await loadSourceDocuments('owner',sources,'needle');
  assert.equal(large.length,116);assert.equal(large.reduce((sum,item)=>sum+item.content.length,0),6_960_000);
  assert.deepEqual(large.map(item=>item.sourceId),Array.from({length:116},(_,i)=>`src-${144-i}`));
+});
+
+test('indexed parent retrieval preserves legacy ID affinity, tied captures and current source guards',async t=>{
+ const {sqlite,insert,record,hooks}=fixture(t);
+ sqlite.exec("CREATE INDEX records_owner_kind ON records(owner,kind,updated_at)");
+ const parent={provider:'notion',status:'ready',revision:4,docSyncToken:'current',indexTruncated:false};
+ for (const id of ['1','1.0','01','unrelated']) insert(id,'source',parent);
+ for (let i=0;i<140;i++){
+  const sourceId=i%3===0 ? 1 : i%3===1 ? '1' : '01';
+  insert(`kept-${i}`,'source-document',{sourceId,parentRevision:4,syncToken:'current',title:'Matching',content:'permit'});
+ }
+ const legacyDocument={sourceId:1,parentRevision:4,syncToken:'current',title:'Matching',content:'permit'};
+ insert('real-affinity','source-document',legacyDocument);
+ sqlite.prepare("UPDATE records SET data=json_set(data,'$.sourceId',CAST(1 AS REAL)) WHERE id='real-affinity'").run();
+ insert('stale-generation','source-document',{...legacyDocument,syncToken:'stale'});
+ insert('stale-revision','source-document',{...legacyDocument,parentRevision:3});
+ insert('foreign-child','source-document',legacyDocument,'other');
+ insert('other-source','source-document',{...legacyDocument,sourceId:'unrelated'});
+ const filter=[record('1')!,record('01')!,record('1.0')!];
+ const ids=()=>loadSourceDocuments('owner',filter,'permit').then(rows=>rows.map(row=>row.id));
+ const expected=['real-affinity',...Array.from({length:119},(_,i)=>`kept-${139-i}`)];
+ assert.deepEqual(await ids(),expected);
+ sqlite.exec(readFileSync(new URL('../drizzle/0006_source_document_parent_index.sql',import.meta.url),'utf8'));
+ let planFound=false;
+ hooks.beforeAll=async(sql,bindings)=>{
+  const plan=sqlite.prepare('EXPLAIN QUERY PLAN '+sql).all(...bindings);
+  planFound=plan.some(item=>String(item.detail).includes('records_source_document_parent_updated'));
+ };
+ assert.deepEqual(await ids(),expected);
+ assert.equal(planFound,true);
+ const justOne=await loadSourceDocuments('owner',[record('1')!],'permit');
+ assert.equal(justOne.length,94);
+ assert.ok(justOne.every(row=>row.id.startsWith('kept-')&&Number(row.id.slice(5))%3!==2));
+
+ const main=record('1')!;
+ const {parent:refreshed}=await indexSourceDocuments({
+  owner:'owner',source:main,documents:[document('new-index','Matching','https://www.notion.so/new-index','permit')],
+  parentData:main,syncedAt:2,
+ });
+ const current=await loadSourceDocuments('owner',[refreshed],'permit');
+ assert.deepEqual(current.map(row=>row.documentId),['new-index']);
+ const retained=sqlite.prepare("SELECT id FROM records WHERE id IN ('kept-0','kept-1','kept-2','real-affinity') ORDER BY id").all();
+ assert.deepEqual(retained.map(row=>row.id),['kept-0','kept-2','real-affinity']);
 });
 
 test('named retrieval identifies all same-URL chunks across the complete guarded metadata set',async t=>{

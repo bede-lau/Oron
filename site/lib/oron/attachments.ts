@@ -1,6 +1,6 @@
 import { HttpError } from "./auth";
 import { db, runtime } from "./store";
-import { chatAttachmentMimeType, isChatImage, type ChatAttachment, validateChatAttachmentBytes, validateChatAttachments } from "./attachment-types";
+import { chatAttachmentMimeType, isChatImage, MAX_CHAT_ATTACHMENTS, type ChatAttachment, validateChatAttachmentBytes, validateChatAttachments } from "./attachment-types";
 
 export type ModelAttachment = ChatAttachment & { bytes: Uint8Array };
 export type ModelContent =
@@ -8,6 +8,7 @@ export type ModelContent =
   | { type: "input_image"; image_url: string; detail: "auto" }
   | { type: "input_file"; filename: string; file_data: string };
 type CleanupRow = { id: string; data: string };
+type CleanupIntent = { conversationId: string; ids?: string[] };
 
 const TEXT_MODEL_MIME_TYPES = new Set([
   "text/plain",
@@ -79,35 +80,62 @@ export async function deleteConversationAttachments(owner: string, conversationI
   } while (cursor);
 }
 
+function validCleanupIds(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, MAX_CHAT_ATTACHMENTS)
+    : [];
+}
+
+function readCleanupIntent(data: string): CleanupIntent | null {
+  let value: unknown;
+  try { value = JSON.parse(data); } catch { return null; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { conversationId, ids: targets } = value as Record<string, unknown>;
+  if (typeof conversationId !== "string" || !conversationId || conversationId.length > 200) return null;
+  if (!Object.hasOwn(value, "ids")) return { conversationId };
+  const ids = validCleanupIds(targets);
+  return ids.length ? { conversationId, ids } : null;
+}
+
 /** Persist a cleanup intent so failed R2 deletions survive the request. IDs are never returned to clients. */
 export async function queueChatAttachmentCleanup(owner: string, conversationId: string, ids?: string[]) {
-  const safeIds = ids?.filter(id => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, 5);
+  const safeIds = ids === undefined ? undefined : validCleanupIds(ids);
+  if (safeIds?.length === 0) return;
   const now = Date.now();
   await db().prepare("INSERT INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)")
-    .bind(crypto.randomUUID(), owner, "attachment-cleanup", JSON.stringify({ conversationId, ...(safeIds?.length ? { ids: safeIds } : {}) }), now, now).run();
+    .bind(crypto.randomUUID(), owner, "attachment-cleanup", JSON.stringify({ conversationId, ids: safeIds }), now, now).run();
 }
 
 /** Best-effort bounded retry for authenticated requests; failed jobs remain in D1. */
 export async function drainChatAttachmentCleanups(owner: string, limit = 2) {
-  const rows = (await db().prepare("SELECT id,data FROM records WHERE owner=? AND kind='attachment-cleanup' ORDER BY created_at ASC LIMIT ?").bind(owner, Math.max(1, Math.min(limit, 10))).all<CleanupRow>()).results || [];
+  const database = db();
+  const rows = (await database.prepare("SELECT id,data FROM records WHERE owner=? AND kind='attachment-cleanup' ORDER BY updated_at,id LIMIT ?").bind(owner, Math.max(1, Math.min(limit, 10))).all<CleanupRow>()).results || [];
   for (const row of rows) {
-    let payload: { conversationId?: unknown; ids?: unknown };
-    try { payload = JSON.parse(row.data); } catch { await db().prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner, row.id).run(); continue; }
-    if (typeof payload.conversationId !== "string" || !payload.conversationId || payload.conversationId.length > 200) { await db().prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner, row.id).run(); continue; }
+    const intent = readCleanupIntent(row.data);
     try {
-      const ids = Array.isArray(payload.ids) ? payload.ids.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)).slice(0, 5) : [];
-      if (ids.length) await deleteChatAttachments(owner, ids.map(id => ({ id })), payload.conversationId);
-      else await deleteConversationAttachments(owner, payload.conversationId);
-      await db().prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner, row.id).run();
-    } catch { /* Keep the tombstone for a later authenticated retry. */ }
+      if (intent?.ids) await deleteChatAttachments(owner, intent.ids.map(id => ({ id })), intent.conversationId);
+      else if (intent) await deleteConversationAttachments(owner, intent.conversationId);
+      await database.prepare("DELETE FROM records WHERE owner=? AND kind='attachment-cleanup' AND id=?").bind(owner, row.id).run();
+    } catch {
+      // Move this intent behind its current peers even if several drains share the same wall clock.
+      await database.prepare(`UPDATE records SET updated_at=(SELECT MAX(queued.updated_at)+1 FROM records queued
+        WHERE queued.owner=? AND queued.kind='attachment-cleanup') WHERE owner=? AND kind='attachment-cleanup' AND id=?`)
+        .bind(owner, owner, row.id).run().catch(() => undefined);
+    }
   }
 }
 
-export async function fetchChatAttachment(owner: string, conversationId: string, attachment: ChatAttachment) {
+export async function fetchChatAttachment(owner: string, conversationId: string, attachment: ChatAttachment, canPublish: () => Promise<boolean>) {
   const bucket = runtime().BUCKET;
   if (!bucket) throw new HttpError(404, "Attachment storage is unavailable.");
   const object = await bucket.get(attachmentKey(owner, conversationId, attachment.id));
   if (!object) throw new HttpError(404, "Attachment not found.");
+  try {
+    if (!await canPublish()) throw new HttpError(404, "Attachment not found.");
+  } catch (error) {
+    void object.body.cancel().catch(() => undefined);
+    throw error;
+  }
   const headers = new Headers({ "Content-Type": attachment.mimeType, "Content-Length": String(attachment.size), "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
   headers.set("Content-Disposition", contentDisposition(attachment.name, isChatImage(attachment.mimeType) ? "inline" : "attachment"));
   return new Response(object.body, { headers });

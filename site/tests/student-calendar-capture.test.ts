@@ -188,3 +188,29 @@ test('a reviewed attachment export imports into the originating student’s day 
  assert.match(await (await f.request(a,brief)).text(),/14:00 · Imported calendar · Algebra seminar \(reviewed-seminar.ics\)/);
  assert.doesNotMatch(await (await f.request(b,brief)).text(),/Algebra seminar/);
 });
+
+// Historical fix fcc8b903
+for(const captureFirst of [false,true])test('Attachment and import review coexist in either start order: '+captureFirst,async t=>{
+ const f=calendarCaptureFixture();t.after(f.close);f.allowGoals([a,b]);
+ t.mock.method(Date,'now',()=>Date.parse('2027-01-17T11:00:00Z'));
+ const path='/api/student-workspace/calendar-import';
+ const lines=['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:historical-import','DTSTAMP:20270117T110000Z','DTSTART:20270118T120000Z','SUMMARY:Imported event','END:VEVENT','END:VCALENDAR',''];
+ const startImport=async()=>{
+  const r=await f.request(a,path,'POST',{operation:'review',file:'fixture.ics',ics:lines.join('\r\n'),timeZone:'Europe/London'});
+  assert.equal(r.status,200);
+  return await r.json() as {token:string;events:{index:number}[]};
+ };
+ const startCapture=async()=>{
+  const r=await f.post(a,f.file());assert.equal(r.status,200);return await r.json() as CapturePreview;
+ };
+ let captured:CapturePreview,imported:Awaited<ReturnType<typeof startImport>>;
+ if(captureFirst){captured=await startCapture();imported=await startImport();}
+ else{imported=await startImport();captured=await startCapture();}
+ const {purgeStudentCalendarReviews}=await import('../lib/oron/student-calendar-import.ts');
+ await purgeStudentCalendarReviews(Date.now());
+ const exported=await f.post(a,approve(captured));
+ const confirmed=await f.request(a,path,'POST',{operation:'confirm',token:imported.token,selected:[imported.events[0].index]});
+ assert.deepEqual([exported.status,confirmed.status],[200,200],'neither review retires the other');
+ const calendar=new ICAL.Component(ICAL.parse(await exported.text()));
+ assert.equal(new ICAL.Event(calendar.getFirstSubcomponent('vevent')!).summary,'Algebra seminar');
+});

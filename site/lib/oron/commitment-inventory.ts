@@ -65,12 +65,21 @@ export function currentCommitmentInventory(value:unknown, now=Date.now()):View|n
   return Number.isFinite(view.expiresAt)&&view.expiresAt>now&&Array.isArray(view.slots)?view:null;
 }
 
-const confirmed = `FROM records f
-  JOIN records c ON c.owner=f.owner AND c.kind='conversation' AND c.id=json_extract(f.data,'$.commitment.conversationId')
-  JOIN records m ON m.owner=f.owner AND m.kind='message' AND json_extract(m.data,'$.conversationId')=c.id
-    AND json_extract(m.data,'$.role')='assistant' AND json_extract(m.data,'$.commitmentId')=f.id
+const confirmationMatch = (alias:'m'|'candidate') => `${alias}.owner=f.owner AND ${alias}.kind='message'
+    AND json_extract(${alias}.data,'$.conversationId')=c.id
+    AND json_extract(${alias}.data,'$.role')='assistant'
+    AND CAST(json_extract(${alias}.data,'$.commitmentId') AS TEXT)=f.id
     AND (json_extract(f.data,'$.commitment.confirmationMessageId') IS NULL
-      OR m.id=json_extract(f.data,'$.commitment.confirmationMessageId'))
+      OR ${alias}.id=json_extract(f.data,'$.commitment.confirmationMessageId'))`;
+
+// Older unpinned records followed the previous entry point's underlying index order.
+// The no-op unary plus keeps named status on the sparse index before sorting.
+// Preserve a selected ordinal's receipt even if another legacy receipt is now earlier.
+const confirmed = (order?:'creation'|'update') => `FROM records f
+  JOIN records c ON c.owner=f.owner AND c.kind='conversation' AND c.id=json_extract(f.data,'$.commitment.conversationId')
+  JOIN records m ON ${order ? `m.id=(SELECT candidate.id FROM records candidate WHERE ${confirmationMatch('candidate')}
+    AND CAST(json_extract(candidate.data,'$.commitmentId') AS TEXT) IS NOT NULL
+    ORDER BY ${order==='creation' ? 'candidate.created_at,candidate.id' : '+candidate.updated_at,candidate.rowid'} LIMIT 1)` : confirmationMatch('m')}
   WHERE f.owner=? AND f.kind='followup' AND json_type(f.data,'$.commitment')='object'
     AND (json_extract(f.data,'$.commitment.reviewMessageId') IS NULL OR EXISTS(
       SELECT 1 FROM records r WHERE r.owner=f.owner AND r.kind='message'
@@ -134,8 +143,8 @@ export async function commitmentInventoryForTurn(owner:string, request:Request, 
     if(request.currentChatOnly&&!conversationId)return {reply:response('I couldn’t find that commitment in this chat')};
     const origin=request.currentChatOnly?conversationId??null:null;
     const rows=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
-      ${confirmed} AND json_extract(f.data,'$.title')=? COLLATE NOCASE AND (? IS NULL OR c.id=?)
-      GROUP BY f.id ORDER BY f.id LIMIT 2`).bind(owner,request.title,origin,origin).all<Row>();
+      ${confirmed('update')} AND json_extract(f.data,'$.title')=? COLLATE NOCASE AND (? IS NULL OR c.id=?)
+      ORDER BY f.id LIMIT 2`).bind(owner,request.title,origin,origin).all<Row>();
     const matches=rows.results??[];
     if(!matches.length)return {reply:response('I couldn’t find a saved commitment with that title')};
     if(matches.length!==1)return {reply:response('More than one commitment has that title. Ask for your open commitments to pick the right one')};
@@ -145,7 +154,7 @@ export async function commitmentInventoryForTurn(owner:string, request:Request, 
     const slot=view?.slots?.[request.position-1];
     if(!view||!slot)return {reply:response('Ask me what commitments are open first')};
     const row=await db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
-      ${confirmed} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
+      ${confirmed()} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
     if(!row)return {reply:response('I can’t find that saved commitment. Ask for a fresh list')};
     return readEntry(owner,row,request.operation,view.expiresAt);
   }
@@ -155,8 +164,7 @@ export async function commitmentInventoryForTurn(owner:string, request:Request, 
   const rows=await db().prepare(`WITH eligible AS (
       SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id,
         COALESCE(json_extract(f.data,'$.commitment.deadline'),?) AS deadline
-      ${confirmed} AND json_extract(f.data,'$.status') IN ('active','snoozed')
-      GROUP BY f.id
+      ${confirmed('creation')} AND json_extract(f.data,'$.status') IN ('active','snoozed')
     )
     SELECT * FROM eligible WHERE (? IS NULL OR (deadline,created_at,id)>(?,?,?))
     ORDER BY deadline ASC,created_at ASC,id ASC LIMIT ?`)

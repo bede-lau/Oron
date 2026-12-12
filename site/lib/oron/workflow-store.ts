@@ -4,8 +4,10 @@
  * versions, mutable template lifecycles and evaluator-created evaluation records.
  * Every mutation is a conditional write; persistence is treated as a trust boundary.
  */
+import { hasWorkflowReceipt, isWorkflowResponse, messageConversation, workflowRequestMarker, workflowRunMarker } from '../../db/workflow-history-sql';
 import { db, settings, type Data } from './store';
 import { TERMINAL_RUN_STATUSES, WORKFLOW_LIMITS, sha256Hex, type WorkflowLearningIdentity, type WorkflowPlan, type WorkflowRun, type WorkflowTemplateLifecycle, type WorkflowTemplateVersion } from './workflow-contracts';
+import { workspacePrivacyRevisionSql } from './workspace-privacy';
 
 type Row = { id: string; data: string; created_at: number; updated_at: number };
 const PRIVACY_SQL = (owner = '?') => `COALESCE((SELECT json_extract(pr.data,'$.revision') FROM records pr WHERE pr.owner=${owner} AND pr.kind='privacy-revision' LIMIT 1),0)`;
@@ -46,7 +48,7 @@ export function sameLearningIdentity(a: WorkflowLearningIdentity | undefined, b:
 
 /** This request's own committed assistant answer, if one exists (immutable replay source). */
 export async function ownWorkflowResponse(owner: string, conversationId: string, requestId: string) {
-  const found = await db().prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.workflowRequestId')=? AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,id DESC LIMIT 1").bind(owner, conversationId, requestId).first<Row>();
+  const found = await db().prepare(`SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='message' AND ${messageConversation()}=? AND ${workflowRequestMarker()}=? AND ${isWorkflowResponse()} ORDER BY created_at DESC,id DESC LIMIT 1`).bind(owner, conversationId, requestId).first<Row>();
   return parse<Data>(found);
 }
 
@@ -81,10 +83,10 @@ export async function reserveWorkflowRequest(owner: string, input: { conversatio
 
 /** SQL guard (prefixed with AND): the conversation's latest committed message is still exactly `head`. */
 export function conversationHeadGuard(owner: string, conversationId: string, head: string | null) {
-  return { sql: ` AND COALESCE((SELECT hm.id FROM records hm WHERE hm.owner=? AND hm.kind='message' AND json_extract(hm.data,'$.conversationId')=? ORDER BY hm.created_at DESC,hm.id DESC LIMIT 1),'')=?`, bindings: [owner, conversationId, head ?? ''] as (string | number)[] };
+  return { sql: ` AND COALESCE((SELECT hm.id FROM records hm WHERE hm.owner=? AND hm.kind='message' AND ${messageConversation('hm.data')}=? ORDER BY hm.created_at DESC,hm.id DESC LIMIT 1),'')=?`, bindings: [owner, conversationId, head ?? ''] as (string | number)[] };
 }
 export async function conversationHead(owner: string, conversationId: string) {
-  const found = await db().prepare("SELECT id FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=? ORDER BY created_at DESC,id DESC LIMIT 1").bind(owner, conversationId).first<{ id: string }>();
+  const found = await db().prepare(`SELECT id FROM records WHERE owner=? AND kind='message' AND ${messageConversation()}=? ORDER BY created_at DESC,id DESC LIMIT 1`).bind(owner, conversationId).first<{ id: string }>();
   return found?.id ?? null;
 }
 
@@ -114,6 +116,24 @@ export async function getRequest(owner: string, id: string) { return parse<Workf
 export async function getRun(owner: string, id: string): Promise<WorkflowRun | null> {
   const value = parse<WorkflowRun>(await row(owner, 'workflow-run', id));
   return value && value.owner === owner ? value : null;
+}
+
+/** Read a run for display only while its original chat and captured message pairs still exist. */
+export async function getRunForProjection(owner: string, id: string): Promise<WorkflowRun | null> {
+  const anchor = "(CASE WHEN ref.type='object' THEN ref.value ELSE '{}' END)";
+  const anchorListType = "json_type(run.data,'$.lineage.contextMessageRefs')";
+  const visible = await db().prepare(`SELECT run.id,run.data,run.created_at,run.updated_at FROM records run
+    JOIN records chat ON chat.owner=run.owner AND chat.kind='conversation' AND chat.id=run.data->>'$.conversationId'
+    WHERE run.owner=? AND run.kind='workflow-run' AND run.id=?
+      AND ${workspacePrivacyRevisionSql('run.owner','0')} IS NOT NULL
+      AND COALESCE(${anchorListType},'null') IN ('array','null')
+      AND NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN ${anchorListType}='array' THEN run.data->>'$.lineage.contextMessageRefs' ELSE '[]' END) ref WHERE NOT EXISTS (
+        SELECT 1 FROM records message JOIN records original ON original.owner=message.owner AND original.kind='conversation'
+          AND original.id=message.data->>'$.conversationId'
+        WHERE message.owner=run.owner AND message.kind='message' AND message.id=${anchor}->>'$.id'
+          AND original.id=${anchor}->>'$.conversationId'))`).bind(owner,id).first<Row>();
+  const run = parse<WorkflowRun>(visible);
+  return run?.owner === owner ? run : null;
 }
 
 /** Owner-wide recall requires a literal quoted name. Other queries stay in one chat. */
@@ -194,8 +214,8 @@ const NO_GUARD: Guard = { sql: '', bindings: [] };
  * answer has committed, may be claimed/advanced/draft only while its conversation head is unchanged.
  */
 const HEAD_BINDING_SQL = (t: string) => ` AND (json_type(${t}.data,'$.headBinding') IS NULL
-    OR EXISTS (SELECT 1 FROM records am WHERE am.owner=${t}.owner AND am.kind='message' AND json_extract(am.data,'$.workflowRunId')=${t}.id)
-    OR COALESCE((SELECT hb.id FROM records hb WHERE hb.owner=${t}.owner AND hb.kind='message' AND json_extract(hb.data,'$.conversationId')=json_extract(${t}.data,'$.conversationId') ORDER BY hb.created_at DESC,hb.id DESC LIMIT 1),'')=COALESCE(json_extract(${t}.data,'$.headBinding.id'),''))`;
+    OR EXISTS (SELECT 1 FROM records am WHERE am.owner=${t}.owner AND am.kind='message' AND ${hasWorkflowReceipt('am.data')} AND ${workflowRunMarker('am.data')}=${t}.id)
+    OR COALESCE((SELECT hb.id FROM records hb WHERE hb.owner=${t}.owner AND hb.kind='message' AND ${messageConversation('hb.data')}=json_extract(${t}.data,'$.conversationId') ORDER BY hb.created_at DESC,hb.id DESC LIMIT 1),'')=COALESCE(json_extract(${t}.data,'$.headBinding.id'),''))`;
 
 /**
  * Acquire the run's own lease (not the turn lease). Privacy changes make the run stale.

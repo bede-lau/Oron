@@ -675,3 +675,76 @@ test('an overload after cursor reservation rotates the next signed tick past the
  const names=seen.filter(args=>args[0]==='Oron scheduler segment timing').map(args=>args[1]);
  assert.ok(names.indexOf('whatsapp-advisories')<names.indexOf('events'),'the recovery starts at the next segment');
 });
+
+// Historical property for b0b6014c. Only the exact held occurrence can recover its missing notice.
+for (const elapsedMinutes of [5, 20, 120]) {
+ test(`Held job reconstructs one exact notice after ${elapsedMinutes} minutes`, async t => {
+  const { sqlite, telegram, goal } = await dueGoalFixture(t);
+  const { jobRunId, tickAccountabilityJobs } = await import('../lib/oron/jobs.ts');
+  const { eventId } = await import('../lib/oron/events.ts');
+  const { dismissNotice } = await import('../lib/oron/event-consumer.ts');
+  const scheduledFor = Date.parse('2026-03-02T09:00:00Z');
+  let now = scheduledFor + elapsedMinutes * 60_000;
+  Date.now = () => now;
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.nextRunAt',NULL,'$.lastRunStatus','uncertain','$.lastRunAt',?) WHERE id=?")
+   .run(scheduledFor, goal.jobId);
+  const runKey = jobRunId(goal.jobId, scheduledFor);
+  for (const occurrence of [scheduledFor - 24 * 60 * 60_000, scheduledFor]) {
+   sqlite.prepare("INSERT INTO records VALUES(?,'owner','job-run',?,?,?)").run(
+    jobRunId(goal.jobId, occurrence), JSON.stringify({
+     jobId: goal.jobId, scheduledFor: occurrence, status: 'uncertain', startedAt: occurrence, attempts: 1,
+    }), occurrence, occurrence,
+   );
+  }
+  const events = () => sqlite.prepare("SELECT id FROM records WHERE kind='event' AND json_extract(data,'$.type')='job.run.uncertain'").all()
+   .map(row => row.id);
+  const notices = () => sqlite.prepare("SELECT id,json_extract(data,'$.status') AS status FROM records WHERE kind='notice'").all();
+  const before = sqlite.prepare("SELECT data FROM records WHERE id=?").get(goal.jobId)?.data;
+  await tickAccountabilityJobs('owner', now);
+  assert.deepEqual(events(), []);
+  assert.deepEqual(notices(), []);
+
+  assert.equal((await signedTick()).status, 200);
+  assert.deepEqual(events(), [eventId('owner', 'job.run.uncertain', runKey)]);
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].status, 'open');
+  assert.equal(await dismissNotice('owner', String(notices()[0].id), now), true);
+  now += 60_000;
+  assert.equal((await signedTick()).status, 200);
+  assert.deepEqual(events(), [eventId('owner', 'job.run.uncertain', runKey)]);
+  assert.deepEqual(notices().map(notice => notice.status), ['dismissed']);
+  assert.equal(sqlite.prepare("SELECT data FROM records WHERE id=?").get(goal.jobId)?.data, before);
+  assert.deepEqual(telegram, []);
+ });
+}
+
+// Historical property for ee21f5b1. One malformed legacy record cannot stop outcome lookup.
+for (const corruptedKind of ['followup', 'workflow-run'] as const) {
+ for (const malformed of ['{', '{"invalid":}', 'truncated legacy text']) {
+  test(`Commitment outcome lookup skips malformed ${corruptedKind} rows: ${malformed}`, async t => {
+   const { sqlite, telegram } = await dueGoalFixture(t);
+   const { settleCommitmentOutcomes } = await import('../lib/oron/commitment-outcome.ts');
+   const initial = Date.now();
+   const insert = sqlite.prepare("INSERT INTO records VALUES(?,'owner',?,?,?,?)");
+   const tracking = (runId: string) => JSON.stringify({
+    title: 'Fixture follow-up', status: 'active', commitment: { completionPlan: { state: 'tracking', runId } },
+   });
+   const scheduled = tracking('fixture-healthy-run');
+   insert.run('fixture-valid-followup', 'followup', scheduled, initial, initial);
+   insert.run('fixture-healthy-run', 'workflow-run', JSON.stringify({ status: 'running', privacyRevision: 0 }), initial, initial);
+   if (corruptedKind === 'workflow-run') {
+    insert.run('fixture-another-followup', 'followup', tracking('fixture-malformed'), initial, initial);
+   } else {
+    insert.run('fixture-another-run', 'workflow-run', JSON.stringify({ status: 'succeeded', privacyRevision: 0 }), initial, initial);
+   }
+   insert.run('fixture-malformed', corruptedKind, malformed, initial, initial);
+
+   const rows = sqlite.prepare('SELECT id,data FROM records WHERE id LIKE ? ORDER BY id');
+   const prior = rows.all('fixture-%');
+   await assert.doesNotReject(settleCommitmentOutcomes('owner', initial));
+   await assert.doesNotReject(settleCommitmentOutcomes('owner', initial + 60_000, 'fixture-healthy-run'));
+   assert.deepEqual(rows.all('fixture-%'), prior);
+   assert.deepEqual(telegram, []);
+  });
+ }
+}

@@ -1,4 +1,4 @@
-import {studentWatchActors,studentGroupNoticeActors} from './student-workspace';
+import {configuredStudentWatchActors,studentGroupNoticeCandidates,studentWatchActors} from './student-workspace';
 import {HttpError} from './auth';
 import {db,runtime,keyGet,keySet,settings,saveSettings} from './store';
 import {syncAllSources} from './sources';
@@ -91,8 +91,9 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning];
- if(schedulerCredential&&studentGroupNoticeActors().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
- if(studentWatchActors().length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner),{error:'Student watches need attention.'});});
+ if(schedulerCredential&&studentGroupNoticeCandidates().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
+ const watchActors=schedulerCredential?await segment('student-watch-discovery',()=>studentWatchActors(owner),[]):configuredStudentWatchActors().filter(actor=>actor!==owner);
+ if(watchActors.length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner,Date.now(),watchActors),{error:'Student watches need attention.'});});
  if(runtime().SITE_ORIGIN&&runtime().TOKEN_ENCRYPTION_KEY)tasks.push(async()=>{
   result.youtubePush=await segment('youtube-push',async()=>(await import('./youtube-websub')).maintainYouTubePush(owner),{error:'YouTube push subscriptions could not be checked.'});
  });
@@ -116,6 +117,10 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
   const next=(cursor+completed)%tasks.length;
   await segment('scheduler-cursor',()=>keySet(cursorKey,String(next)),undefined);
   if(completed<tasks.length)result.deferred={remaining:tasks.length-completed};
+ }
+ // Upgrade work uses spare time and stays outside the delivery task cursor and response counts.
+ if(schedulerCredential&&!overloaded()&&Date.now()-startedAt<20_000){
+  await segment('legacy-workflow-erase-repair',async()=>(await import('./conversations')).repairLegacyWorkflowErase(db(),owner),undefined);
  }
  await segment('receipt',()=>keySet('last-service-tick:'+owner,new Date().toISOString()),undefined);
  result.brief=await segment('brief',()=>getBriefStatus(owner),{error:'Brief status needs attention.'});

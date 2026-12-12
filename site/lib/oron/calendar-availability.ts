@@ -16,9 +16,7 @@
  *   DST transitions inside the window are handled.
  */
 import {addLocalDays,localDateTime,validTimeZone,zonedTimeToUtc} from './schedule-time';
-import {googleToken} from './google';
-import {settings} from './store';
-import type {GoogleConnectionGuard} from './conversations';
+import {calendarReadIds,readCalendarEventPages,type CalendarReadFailure,type CalendarReadOptions} from './calendar-events-read';
 import type {AssistantReply} from './format';
 
 export type AvailabilityKind='dinner'|'lunch'|'breakfast'|'coffee'|'meeting'|'general';
@@ -47,7 +45,7 @@ export function priorPendingAvailability(priorTurns:PriorTurn[]|undefined):Pendi
   return null;
 }
 /** Merge a short answer into the request that was waiting for it, or null when it does not answer it. */
-function replaceToken(request:string,token:string,replacement:string):string|null{
+export function replaceToken(request:string,token:string,replacement:string):string|null{
   const index=request.toLowerCase().indexOf(token.toLowerCase());
   return index<0?null:request.slice(0,index)+replacement+request.slice(index+token.length);
 }
@@ -70,16 +68,13 @@ export type AvailabilityIntent={kind:AvailabilityKind;durationMinutes:number;day
 export type BusyInterval={start:number;end:number;calendarId:string;allDay:boolean;title?:string};
 export type AvailabilityRead=
   |{status:'complete';busy:BusyInterval[];calendars:string[];events:number}
-  |{status:'unavailable';reason:string;calendars:string[]};
+  |CalendarReadFailure;
 export type FreeSlot={date:string;start:number;end:number};
 type PriorTurn={role:string;availability?:unknown};
 type ParseOptions={now:number;timeZone:string;priorTurns?:PriorTurn[]};
 
 const DAY_MS=86_400_000;
 const MAX_DAYS=14;
-const MAX_PAGES=8;
-const MAX_PAGE_BYTES=512_000;
-const MAX_CALENDARS=6;
 const MAX_OFFERED=3;
 const WEEKDAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december'];
@@ -119,8 +114,17 @@ export function readIntent(value:unknown):AvailabilityIntent|null{
   const {kind,durationMinutes,dayStart,dayEnd,scope,calendars}=value;
   if(typeof kind!=='string'||!(kind in KIND_DEFAULTS)||typeof durationMinutes!=='number'||!validClock(dayStart)||!validClock(dayEnd))return null;
   if(typeof scope.label!=='string'||!validDate(scope.startDate)||!validDate(scope.endDate))return null;
-  const offered=Array.isArray(value.offered)?value.offered.flatMap(slot=>isRecord(slot)&&typeof slot.start==='number'&&typeof slot.end==='number'&&Number.isFinite(slot.start)&&Number.isFinite(slot.end)&&slot.end>slot.start?[{start:slot.start,end:slot.end}]:[]).slice(0,MAX_OFFERED):[];
-  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[],fixedStart:validClock(value.fixedStart)?value.fixedStart:null,...(validTimeZone(value.timeZone)?{timeZone:value.timeZone}:{}),...(typeof value.checkedAt==='number'&&Number.isFinite(value.checkedAt)?{checkedAt:value.checkedAt}:{}),...(offered.length?{offered}:{})};
+  const offered:OfferedSlot[]=[];
+  if(Array.isArray(value.offered))for(const slot of value.offered){
+    if(!isRecord(slot))continue;
+    const {start,end}=slot;
+    if(typeof start!=='number'||typeof end!=='number'||end<=start||!Number.isFinite(new Date(start).getTime())||!Number.isFinite(new Date(end).getTime()))continue;
+    offered.push({start,end});
+    if(offered.length===MAX_OFFERED)break;
+  }
+  // An offer field or check timestamp identifies a modern receipt, even if damaged or empty.
+  const hasOfferReceipt=Object.hasOwn(value,'offered')||Object.hasOwn(value,'checkedAt');
+  return {kind:kind as AvailabilityKind,durationMinutes,dayStart,dayEnd,scope:{label:scope.label,startDate:scope.startDate,endDate:scope.endDate},calendars:Array.isArray(calendars)?calendars.filter((id):id is string=>typeof id==='string'):[],fixedStart:validClock(value.fixedStart)?value.fixedStart:null,...(validTimeZone(value.timeZone)?{timeZone:value.timeZone}:{}),...(typeof value.checkedAt==='number'&&Number.isFinite(new Date(value.checkedAt).getTime())?{checkedAt:value.checkedAt}:{}),...(hasOfferReceipt?{offered}:{})};
 }
 export function weekdayIndex(date:string){return new Date(date+'T00:00:00Z').getUTCDay();}
 function daysBetween(a:string,b:string){return Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/DAY_MS);}
@@ -307,76 +311,38 @@ export function parseAvailabilityRequest(message:string,options:ParseOptions):Av
   return {kind,durationMinutes,dayStart,dayEnd,scope,timeZone,assumed,companion:parseCompanion(text),followUp,fixedStart:fixed};
 }
 
-async function boundedJson(response:Response):Promise<Record<string,unknown>>{
-  if(!response.body)throw new Error('empty calendar response');
-  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
-  try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_PAGE_BYTES)throw new Error('calendar page exceeded its size limit');chunks.push(value);}}
-  catch(error){await reader.cancel().catch(()=>undefined);throw error;}
-  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-  const value:unknown=JSON.parse(new TextDecoder().decode(bytes));
-  if(!isRecord(value))throw new Error('calendar returned an invalid result');
-  return value;
-}
 const isSelfDeclined=(attendees:unknown)=>Array.isArray(attendees)&&attendees.some(item=>isRecord(item)&&item.self===true&&item.responseStatus==='declined');
 
-type ReadOptions={fetcher?:typeof fetch;token?:()=>Promise<string>;onConnectionGuard?:(guard:GoogleConnectionGuard)=>void;now?:number;includeTitles?:boolean};
+type ReadOptions=CalendarReadOptions&{now?:number;includeTitles?:boolean};
 /** Complete busy intervals for the window, or an honest `unavailable`. Never partial. */
 export async function readCalendarBusy(owner:string,calendarIds:string[],timeMin:number,timeMax:number,timeZone:string,options:ReadOptions={}):Promise<AvailabilityRead>{
-  const calendars=[...new Set(calendarIds.filter(id=>typeof id==='string'&&id.length>0&&id.length<=200&&!/[\r\n\0]/.test(id)))];
-  if(!calendars.length)return {status:'unavailable',reason:'no calendar is connected',calendars};
-  if(calendars.length>MAX_CALENDARS)return {status:'unavailable',reason:`more calendars are connected (${calendars.length}) than one check can read`,calendars};
-  const identity=(value:Record<string,unknown>)=>value.googleConnectionId??value.googleRefreshToken??value.googleAccessToken;
-  let token:string;
-  const before=options.token?null:await settings(owner).catch(()=>null);
-  if(!options.token&&!before?.googleAccessToken)return {status:'unavailable',reason:'Google Calendar is not connected',calendars};
-  try{token=await (options.token??(()=>googleToken(owner)))();}catch(error){return {status:'unavailable',reason:error instanceof Error&&/reconnect|expired|revoked/i.test(error.message)?'Google access needs reconnecting':'Google access could not be refreshed',calendars};}
-  const initial=options.token?null:await settings(owner).catch(()=>null);
-  if(before&&(!initial||identity(before)!==identity(initial)))return {status:'unavailable',reason:'the Google connection changed during the check',calendars};
-  const fetcher=options.fetcher??fetch;
-  const deadline=AbortSignal.timeout(20_000);
-  const busy:BusyInterval[]=[];let events=0;
-  for(const calendarId of calendars){
-    let pageToken:string|undefined;
-    for(let page=0;;page++){
-      if(page>=MAX_PAGES)return {status:'unavailable',reason:`the ${calendarId==='primary'?'primary':'connected'} calendar has more events than one check can read`,calendars};
-      const url=new URL('https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(calendarId)+'/events');
-      url.search=new URLSearchParams({timeMin:new Date(timeMin).toISOString(),timeMax:new Date(timeMax).toISOString(),singleEvents:'true',orderBy:'startTime',maxResults:'250',timeZone,fields:`nextPageToken,items(id,status,transparency,eventType,start,end,attendees(self,responseStatus)${options.includeTitles?',summary':''})`,...(pageToken?{pageToken}:{})}).toString();
-      let response:Response;
-      try{response=await fetcher(url,{headers:{Authorization:'Bearer '+token},redirect:'manual',signal:deadline});}
-      catch{return {status:'unavailable',reason:'Google Calendar did not respond in time',calendars};}
-      if(response.status===401||response.status===403)return {status:'unavailable',reason:`Google denied read access to the ${calendarId==='primary'?'primary':'connected'} calendar`,calendars};
-      if(response.status===404)return {status:'unavailable',reason:`a connected calendar (${calendarId==='primary'?'primary':'secondary'}) was not found`,calendars};
-      if(!response.ok)return {status:'unavailable',reason:'Google Calendar returned an error',calendars};
-      let result:Record<string,unknown>;
-      try{result=await boundedJson(response);}catch{return {status:'unavailable',reason:'the calendar response could not be read completely',calendars};}
-      if(!Array.isArray(result.items))return {status:'unavailable',reason:'the calendar returned an invalid event list',calendars};
-      for(const item of result.items){
-        if(!isRecord(item))return {status:'unavailable',reason:'the calendar returned an invalid event',calendars};
+  const calendars=calendarReadIds(calendarIds),busy:BusyInterval[]=[];
+  let events=0;
+  const failure=await readCalendarEventPages(owner,calendars,options,{
+    timeZone,
+    window:()=>[timeMin,timeMax],
+    fields:()=>`nextPageToken,items(id,status,transparency,eventType,start,end,attendees(self,responseStatus)${options.includeTitles?',summary':''})`,
+    consume(items,calendarId){
+      if(!Array.isArray(items))return 'the calendar returned an invalid event list';
+      for(const item of items){
+        if(!isRecord(item))return 'the calendar returned an invalid event';
         events++;
         if(item.status==='cancelled'||item.transparency==='transparent'||item.eventType==='workingLocation'||item.eventType==='birthday'||isSelfDeclined(item.attendees))continue;
         const title=options.includeTitles&&typeof item.summary==='string'?item.summary.replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,160):'';
         const start=isRecord(item.start)?item.start:{},end=isRecord(item.end)?item.end:{};
         if(typeof start.date==='string'&&typeof end.date==='string'){
-          if(!validDate(start.date)||!validDate(end.date))return {status:'unavailable',reason:'an all-day event had an unreadable date',calendars};
-          busy.push({start:zonedTimeToUtc(start.date,'00:00',timeZone),end:zonedTimeToUtc(end.date,'00:00',timeZone),calendarId,allDay:true,...(title?{title}:{})});
+          if(!validDate(start.date)||!validDate(end.date))return 'an all-day event had an unreadable date';
+          const startMs=zonedTimeToUtc(start.date,'00:00',timeZone),endMs=zonedTimeToUtc(end.date,'00:00',timeZone);
+          if(startMs!==endMs)busy.push({start:startMs,end:endMs,calendarId,allDay:true,...(title?{title}:{})});
           continue;
         }
         const startMs=typeof start.dateTime==='string'?Date.parse(start.dateTime):NaN,endMs=typeof end.dateTime==='string'?Date.parse(end.dateTime):NaN;
-        if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)return {status:'unavailable',reason:'an event had an unreadable time',calendars};
-        busy.push({start:startMs,end:endMs,calendarId,allDay:false,...(title?{title}:{})});
+        if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<startMs)return 'an event had an unreadable time';
+        if(startMs!==endMs)busy.push({start:startMs,end:endMs,calendarId,allDay:false,...(title?{title}:{})});
       }
-      if(result.nextPageToken===undefined||result.nextPageToken===null||result.nextPageToken==='')break;
-      if(typeof result.nextPageToken!=='string'||result.nextPageToken.length>2000)return {status:'unavailable',reason:'the calendar returned an invalid continuation',calendars};
-      pageToken=result.nextPageToken;
-    }
-  }
-  if(initial){
-    const after=await settings(owner).catch(()=>null);
-    if(!after||identity(initial)!==identity(after))return {status:'unavailable',reason:'the Google connection changed during the check',calendars};
-    const field=typeof initial.googleRefreshToken==='string'&&initial.googleRefreshToken?'googleRefreshToken':'googleAccessToken';
-    if(typeof initial[field]!=='string'||!initial[field])return {status:'unavailable',reason:'the Google connection is unavailable',calendars};
-    options.onConnectionGuard?.({field,value:initial[field]} as GoogleConnectionGuard);
-  }
+    },
+  });
+  if(failure)return failure;
   return {status:'complete',busy,calendars,events};
 }
 
@@ -404,6 +370,14 @@ export function freeSlots(request:Pick<AvailabilityRequest,'durationMinutes'|'da
 export function shortDate(date:string){const [y,m,d]=date.split('-').map(Number);return `${WEEKDAYS[weekdayIndex(date)].slice(0,3).replace(/^./,c=>c.toUpperCase())} ${d} ${MONTHS[m-1].slice(0,3).replace(/^./,c=>c.toUpperCase())}${y!==new Date().getUTCFullYear()?' '+y:''}`;}
 function hourLabel(time:string){const [h,m]=time.split(':').map(Number);const suffix=h>=12?'pm':'am';const hour=h%12===0?12:h%12;return m?`${hour}:${String(m).padStart(2,'0')} ${suffix}`:`${hour} ${suffix}`;}
 export function clockLabel(timestamp:number,timeZone:string){return hourLabel(localDateTime(timestamp,timeZone).time);}
+export function clockRangeLabel(start:number,end:number,timeZone:string){
+  const from=localDateTime(start,timeZone),to=localDateTime(end,timeZone);
+  const startLabel=hourLabel(from.time),endLabel=hourLabel(to.time);
+  if(end<=start||from.date!==to.date||from.time<to.time)return `${startLabel}–${endLabel}`;
+  const offsets=new Intl.DateTimeFormat('en-GB',{timeZone,timeZoneName:'shortOffset'});
+  const offset=(timestamp:number)=>offsets.formatToParts(timestamp).find(part=>part.type==='timeZoneName')!.value;
+  return `${startLabel} ${offset(start)}–${endLabel} ${offset(end)}`;
+}
 function zoneLabel(timeZone:string){return timeZone==='Europe/London'?'London time':timeZone;}
 export function durationLabel(minutes:number){return minutes%60===0?`${minutes/60}-hour`:`${minutes}-minute`;}
 export function kindLabel(kind:AvailabilityKind){return kind==='general'?'slot':kind;}
@@ -412,8 +386,8 @@ export function calendarsLabel(calendars:string[]){const others=calendars.filter
 export type AvailabilityAnswer={reply:AssistantReply;completion:{status:'evidence_ready'|'incomplete';checks:{id:string;status:'satisfied'|'missing';detail:string}[];limitations:string[]};availability:AvailabilityIntent;slots:FreeSlot[]};
 /** Deterministic reply: exact slots from a complete read, or an honest refusal. */
 export function describeAvailability(request:AvailabilityRequest,read:AvailabilityRead,now:number):AvailabilityAnswer{
-  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars,fixedStart:request.fixedStart,timeZone:request.timeZone};
-  // Offered slots are recorded only from a complete read, so a later booking can never pick a guessed interval.
+  const availability:AvailabilityIntent={kind:request.kind,durationMinutes:request.durationMinutes,dayStart:request.dayStart,dayEnd:request.dayEnd,scope:request.scope,calendars:read.calendars,fixedStart:request.fixedStart,timeZone:request.timeZone,offered:[]};
+  // Only a complete read can record a check time or concrete offers.
   const offering=(slots:FreeSlot[]):AvailabilityIntent=>({...availability,checkedAt:now,offered:slots.slice(0,MAX_OFFERED).map(slot=>({start:slot.start,end:slot.end}))});
   const scopeText=request.scope.label;
   const companion=request.companion?` I’ve only checked your calendar, not ${request.companion}’s.`:'';
@@ -426,16 +400,16 @@ export function describeAvailability(request:AvailabilityRequest,read:Availabili
   const detail=`${read.events} event${read.events===1?'':'s'} read across ${read.calendars.length} calendar${read.calendars.length===1?'':'s'} with recurring events expanded.`;
   const completion={status:'evidence_ready' as const,checks:[{id:'calendar_availability_read',status:'satisfied' as const,detail}],limitations:[]};
   const endOf=(slot:FreeSlot)=>Math.min(slot.end,slot.start+request.durationMinutes*60_000);
-  const span=(slot:FreeSlot)=>`${shortDate(slot.date)} ${clockLabel(slot.start,request.timeZone)}–${clockLabel(endOf(slot),request.timeZone)}`;
+  const span=(slot:FreeSlot)=>`${shortDate(slot.date)} ${clockRangeLabel(slot.start,endOf(slot),request.timeZone)}`;
   if(request.fixedStart){
     // One exact time: yes/no for that start and duration, then the nearest fits that day.
     const start=zonedTimeToUtc(request.scope.startDate,request.fixedStart,request.timeZone),end=start+request.durationMinutes*60_000;
     const clash=read.busy.some(item=>item.end>start&&item.start<end);
     const past=start<now;
-    const asked=`${shortDate(request.scope.startDate)} ${clockLabel(start,request.timeZone)}–${clockLabel(end,request.timeZone)}`;
+    const asked=`${shortDate(request.scope.startDate)} ${clockRangeLabel(start,end,request.timeZone)}`;
     const alternatives=freeSlots({...request,scope:{...request.scope,endDate:request.scope.startDate}},read.busy,now).filter(slot=>slot.start!==start).slice(0,2);
     const verdict=past?`${asked} has already passed.`:clash?`${asked} is taken.`:`Yep, ${asked} is free (${zoneLabel(request.timeZone)}).`;
-    const backup=(past||clash)&&alternatives.length?` ${alternatives.map(slot=>`${clockLabel(slot.start,request.timeZone)}–${clockLabel(endOf(slot),request.timeZone)}`).join(' or ')} works instead.`:'';
+    const backup=(past||clash)&&alternatives.length?` ${alternatives.map(slot=>clockRangeLabel(slot.start,endOf(slot),request.timeZone)).join(' or ')} works instead.`:'';
     const fixedSlots=clash||past?alternatives:[{date:request.scope.startDate,start,end}];
     return {reply:{summary:`${verdict}${backup}${companion}`.slice(0,420),sections:[],sources,followUp:null},completion,availability:offering(fixedSlots),slots:fixedSlots};
   }

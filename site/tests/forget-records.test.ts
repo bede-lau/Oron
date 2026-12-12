@@ -47,7 +47,12 @@ test('forgetting purges browser field copies and the joined composition graph wi
 
 test('a retry resumes chat cleanup after private records were already deleted',async t=>{
  const {insert,get,database}=fixture(t);insert('memory','memory',{content:'Private fact'});insert('chat','conversation',{title:'Private fact',preview:'Private fact',messageCount:1});insert('message','message',{conversationId:'chat',memoryIds:['memory'],wikiIds:[],sourceIds:[],role:'assistant',content:'Private fact'});
- const runBatch=database.batch;let failOnce=true;database.batch=async statements=>{if(failOnce){failOnce=false;throw new Error('temporary chat cleanup failure');}return runBatch(statements);};
+ const runBatch=database.batch;let failOnce=true;database.batch=async statements=>{
+  if(failOnce&&statements.some(statement=>statement.sql.startsWith('DELETE FROM records')&&statement.sql.includes("json_type(data,'$.memoryIds') IS NULL"))){
+   failOnce=false;throw new Error('temporary chat cleanup failure');
+  }
+  return runBatch(statements);
+ };
  await assert.rejects(forgetPrivateRecord('owner','memory','memory'),/temporary chat cleanup failure/);assert.equal(get('memory'),null);assert.equal(get('message').content,'Private fact');
  await forgetPrivateRecord('owner','memory','memory');assert.equal(get('message'),null);assert.equal(get('chat').preview,'');
 });
@@ -56,7 +61,11 @@ test('DELETE receipt is content-free, owner-scoped and retains IDs erased before
  const {insert,get,database}=fixture(t);insert('memory','memory',{content:'Secret profile'});insert('wiki','wiki-page',{memoryIds:['memory'],content:'Secret derivative'});
  insert('chat','conversation',{title:'Secret conversation',preview:'Secret snippet',messageCount:2});insert('memory-message','message',{conversationId:'chat',memoryIds:['memory'],wikiIds:[],content:'Secret memory message'});insert('wiki-message','message',{conversationId:'chat',memoryIds:[],wikiIds:['wiki'],content:'Secret wiki message'});
  insert('other-chat','conversation',{title:'Other owner',preview:'Other',messageCount:1},'other');insert('other-message','message',{conversationId:'other-chat',memoryIds:['memory'],content:'Other owner message'},'other');
- const runBatch=database.batch;let batches=0;database.batch=async statements=>{batches++;if(batches===2)throw new Error('temporary second chat purge failure');return runBatch(statements);};
+ const runBatch=database.batch;database.batch=async statements=>{
+  if(statements.some(statement=>statement.sql.startsWith('DELETE FROM records')&&statement.sql.includes("json_type(data,'$.wikiIds') IS NULL")))
+   throw new Error('temporary second chat purge failure');
+  return runBatch(statements);
+ };
  await assert.rejects(forgetPrivateRecord('owner','memory','memory'),/temporary second chat purge failure/);assert.equal(get('memory-message'),null);assert.ok(get('wiki-message'));
  database.batch=runBatch;
  const retry=await forgetPrivateRecord('owner','memory','memory');

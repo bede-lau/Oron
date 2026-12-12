@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp,readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHmac} from 'node:crypto';
@@ -267,17 +267,35 @@ test('student topic wake timeout is independent and the ordinary tick still comp
  assert.equal(service.health().lastStatus,'ok');assert.equal(service.health().studentTopicWatchLastStatus,'failed:timeout');await service.stop();
 });
 
-test('student topic Retry-After cancels the response body and changes only its independent delay',async()=>{
+test('student topic Retry-After bounds dates and seconds without changing the ordinary delay',async t=>{
  const dir=await mkdtemp(join(tmpdir(),'oron-sched-student-retry-'));
  const config={...readConfig({ENABLED:'true',ORON_SITE_URL:'https://fixture.example',ORON_SCHEDULER_SECRET:SECRET,ORON_STUDENT_TOPIC_WATCH_WORKER:'true'}),interval:30_000,stateFile:join(dir,'state.json')};
- let cancelled=false;const service=createService(config,{log:()=>{},fetchImpl:async(url)=>{
+ const now=Date.UTC(2026,10,28,12);
+ let cancelled=false,status=503,retryAfter='120';
+ const service=createService(config,{now:()=>now,log:()=>{},fetchImpl:async(url)=>{
   if(url.endsWith(TICK_PATH))return Response.json({ok:true});
-  if(url.endsWith(STUDENT_TOPIC_WATCH_PATH))return new Response(new ReadableStream({cancel(){cancelled=true;}}),{status:503,headers:{'retry-after':'120'}});
+  if(url.endsWith(STUDENT_TOPIC_WATCH_PATH))return new Response(new ReadableStream({cancel(){cancelled=true;}}),{status,headers:{'retry-after':retryAfter}});
   throw new Error('unexpected URL');
  }});
- await service.start();await service.tickOnce();await service.studentTopicWatchOnce();
- const health=service.health();assert.equal(cancelled,true);assert.equal(health.studentTopicWatchNextDelayMs,120_000);assert.equal(health.nextDelayMs,config.interval);
- assert.equal(health.lastStatus,'ok');assert.equal(health.studentTopicWatchLastStatus,'failed:503');await service.stop();
+ t.after(async()=>{await service.stop();await rm(dir,{recursive:true,force:true});});
+ await service.start();await service.tickOnce();
+ for(const [code,header,expected] of [
+  [503,'120',120_000],
+  [429,new Date(now+95_000).toUTCString(),95_000],
+  [503,new Date(now+3_600_000).toUTCString(),LIMITS.backoffMaxMs],
+  [429,'3600',LIMITS.backoffMaxMs],
+  [503,'15',15_000],
+ ]){
+  status=code;retryAfter=header;cancelled=false;
+  const result=await service.studentTopicWatchOnce();
+  const health=service.health();
+  assert.equal(result.retryAfterMs,expected,header);
+  assert.equal(health.studentTopicWatchNextDelayMs,Math.max(config.interval,expected),header);
+  assert.equal(cancelled,true,header);
+  assert.equal(health.nextDelayMs,config.interval,header);
+  assert.equal(health.lastStatus,'ok',header);
+  assert.equal(health.studentTopicWatchLastStatus,`failed:${code}`,header);
+ }
 });
 
 test('student topic transport failures use a separate bounded exponential backoff',async()=>{

@@ -42,7 +42,7 @@ const eventListing='https://www.eventbrite.co.uk/e/workshop-fixture-tickets-2000
 const lumaListing='https://luma.com/fixture-lse-workshop';
 const gmailNoticeDate=(new Date().getUTCFullYear()+1)+'-01-18';
 
-async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
+async function setup(t,{study=false,assist=false,content=false,summary=false,groups=false,dynamicGroupMembers=false,groupAnswers=false,telegram=false,ledger=false,capture=false,publicEvent=null,publicEventLive=false,draftWrite=false,agendaScheduler=false,contactConfirmation=false,labelWrite=false,eventMove=false,eventCancel=false}={}){
  const compiled=join(process.cwd(),'dist','server');
  const cfg=JSON.parse(await readFile(join(compiled,'wrangler.json'),'utf8'));
  const modules=[cfg.main,...(await readdir(compiled,{recursive:true})).filter(n=>n!==cfg.main&&/\.m?js$/.test(n))]
@@ -56,7 +56,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const appliedLabels=new Set(),labelWrites=[];
  const blocked=new Set(),changedInbox=new Set(),archivedInbox=new Set(),telegramSends=[],dayReads=[];
  const received=String(Date.now());
- let calendarGate;
+ let calendarGate,groupAnswerGate;
  const bindings={SITE_OWNER_PRIVATE:'true',SITE_ORIGIN:origin,TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,15).toString('base64'),
   STUDENT_JOURNAL_PARTICIPANTS:roster,STUDENT_GOOGLE_CALENDAR_PARTICIPANTS:roster,
   STUDENT_GOOGLE_EVENT_PARTICIPANTS:roster,STUDENT_GMAIL_PARTICIPANTS:roster,STUDENT_CONTACTS_PARTICIPANTS:roster,
@@ -64,7 +64,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(study||telegram)bindings.STUDENT_STUDY_GOAL_PARTICIPANTS=roster;
  if(ledger)bindings.STUDENT_LEDGER_PARTICIPANTS=roster;
  if(capture)bindings.STUDENT_CALENDAR_CAPTURE_PARTICIPANTS=roster;
- if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:roster});
+ if(groups)Object.assign(bindings,{GROUP_COORDINATION_PREVIEW:'pilot',GROUP_COORDINATION_PILOT_PARTICIPANTS:dynamicGroupMembers?JSON.stringify([a]):roster});
  if(groups&&telegram)bindings.STUDENT_GROUP_TELEGRAM_PARTICIPANTS=roster;
  if(telegram)Object.assign(bindings,{STUDENT_TELEGRAM_PARTICIPANTS:roster,TELEGRAM_BOT_TOKEN:telegramBot,
   TELEGRAM_WEBHOOK_URL:telegramWebhook,TELEGRAM_WEBHOOK_SECRET:telegramSecret});
@@ -75,8 +75,11 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  if(assist)bindings.STUDENT_GMAIL_DRAFT_MODEL='gpt-6.1-terra';
  if(summary)bindings.STUDENT_GMAIL_SUMMARY_MODEL='gpt-6.1-terra';
  if(assist==='runtime')Object.assign(bindings,{ORON_AGENT_RUNTIME_URL:draftRelay,ORON_AGENT_RUNTIME_SECRET:relaySecret});
- else if(assist||summary)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
- const modelRequests=[];
+ else if(assist||summary||groupAnswers)bindings.OPENAI_API_KEY='synthetic-openai-draft-credential';
+ if(groupAnswers)bindings.OPENAI_MODEL_INTERPRETATION='gpt-6.1-terra';
+ const liveGroupModelKey=groupAnswers==='live'?process.env.OPENAI_API_KEY?.trim():undefined;
+ if(liveGroupModelKey)bindings.OPENAI_API_KEY=liveGroupModelKey;
+ const modelRequests=[],liveGroupStatuses=[];
  for(const lane of Object.values(lanes).filter(lane=>(content||lane!==lanes.gmailContent)&&
   (draftWrite||lane!==lanes.gmailDraft)&&(labelWrite||lane!==lanes.gmailLabel)))Object.assign(bindings,{
   [lane.env+'PROJECT_NUMBER']:lane.project,[lane.env+'CLIENT_ID']:client(lane),[lane.env+'CLIENT_SECRET']:secret(lane),
@@ -117,7 +120,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
     }
     throw Error('Unknown Telegram fixture method');
    }
-   if((assist||summary)&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
+   if((assist||summary||groupAnswers)&&(url.href==='https://api.openai.com/v1/responses'||url.href===draftRelay+'/v1/openai')){
     assert.equal(request.method,'POST');
     const raw=await request.text();
     let input;
@@ -132,10 +135,31 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
      assert.equal(envelope.method,'POST');
      input=JSON.parse(envelope.body);
     }else{
-     assert.equal(auth,'Bearer synthetic-openai-draft-credential');
+     assert.ok(auth==='Bearer '+(liveGroupModelKey??'synthetic-openai-draft-credential'),'the model request used the configured fixture connection');
      input=JSON.parse(raw);
     }
     modelRequests.push(input);
+    if(liveGroupModelKey){
+     try{
+      const upstream=await fetch('https://api.openai.com/v1/responses',{
+       method:'POST',redirect:'error',headers:{Authorization:'Bearer '+liveGroupModelKey,'Content-Type':'application/json'},
+       body:raw,signal:AbortSignal.timeout(20_000),
+      });
+      liveGroupStatuses.push(upstream.status);
+      if(upstream.ok)return new Response(await upstream.text(),{status:upstream.status,headers:{'Content-Type':'application/json'}});
+      return Response.json({error:'The live fixture model returned an error.'},{status:upstream.status});
+     }catch{
+      liveGroupStatuses.push('connection-error');
+      return Response.json({error:'The live fixture could not reach the model.'},{status:502});
+     }
+    }
+    if(groupAnswers){
+     const gate=groupAnswerGate;
+     if(gate){groupAnswerGate=undefined;gate.markStarted();await gate.response;}
+     const asksForPlan=JSON.stringify(input.input).includes('When is our next study session?');
+     const selection={includePlan:asksForPlan,taskIndexes:blocked.has('group-answer-invalid')?[99]:asksForPlan?[]:[0]};
+     return Response.json({id:'resp-fixture-group',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify(selection)}]}]});
+    }
     if(summary){
      if(blocked.has('summary-change-after-model'))blocked.add('gmail-content-changed-body');
      return Response.json({id:'resp-fixture-summary',status:'completed',output:[{type:'reasoning',id:'reasoning-fixture',summary:[]},{type:'message',role:'assistant',content:[{type:'output_text',text:'The message says to keep the marked text literal.'}]}]});
@@ -422,6 +446,12 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
   t.after(response.resolve);
   return {started:started.promise,release:response.resolve};
  }
+ function holdGroupAnswer(){
+  const started=Promise.withResolvers(),response=Promise.withResolvers();
+  groupAnswerGate={markStarted:started.resolve,response:response.promise};
+  t.after(response.resolve);
+  return {started:started.promise,release:response.resolve};
+ }
  async function sendTelegram(chat,id,text,extras={}){
   const before=telegramSends.length;
   const response=await worker.dispatchFetch(telegramWebhook,{method:'POST',headers:{'content-type':'application/json','x-telegram-bot-api-secret-token':telegramSecret},
@@ -444,7 +474,7 @@ async function setup(t,{study=false,assist=false,content=false,summary=false,gro
  const groupPage=(path,actor)=>worker.dispatchFetch(origin+path,{redirect:'manual',headers:actor?
   {'oai-authenticated-user-id':actor,'oai-authenticated-user-email':actor+'@example.invalid'}:{}});
  return {request,start,connect,callback,blocked,calls,unexpected,db,events,providerDrafts,gmailBodies,changedInbox,archivedInbox,
-  holdCalendarRead,modelRequests,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
+  holdCalendarRead,holdGroupAnswer,modelRequests,liveGroupStatuses,sendTelegram,linkTelegram,dayReads,telegramSends,tick,labelWrites,groupPage,receivedAt:new Date(Number(received)).toISOString()};
 }
 
 test('compiled student Gmail applies one exact label and recovers a lost response with a read',{timeout:45_000},async t=>{
@@ -1013,6 +1043,72 @@ test('compiled day Inbox check stays scoped, uses metadata only and leaves other
  assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
 });
 
+test('compiled Calendar day brief requires a current opt-in and drops a response after opt-out',{timeout:45_000},async t=>{
+ const f=await setup(t,{study:true}),dayPath=base+'/day',calendarPath=lanes.calendar.path;
+ const version=await f.connect(a,lanes.calendar);
+ const peerVersion=await f.connect(b,lanes.calendar);
+ const reminder='bring the seminar handout';
+ const draft=await f.request(a,dayPath,{text:'Remind me to '+reminder+' tomorrow at 16:00 UTC',timeZone:'UTC'});
+ assert.equal((await f.request(a,dayPath,{text:'confirm reminder',version:draft.version})).stage,'saved');
+ const local=await f.request(a,dayPath+'?day=tomorrow&zone=UTC');
+ const manual={operation:'calendar-brief',day:'tomorrow',zone:'UTC',expectedDate:local.date};
+ const setting={operation:'set-day-brief-preference',version,revision:null,enabled:true};
+ const eventReads=()=>f.calls.filter(call=>call==='calendar').length;
+ const before=eventReads();
+ assert.deepEqual((await f.request(a,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ assert.deepEqual((await f.request(b,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ await f.request(a,dayPath,{...manual,automaticRevision:'00000000-0000-4000-8000-000000000001'},409);
+ await f.request(b,calendarPath,setting,409);
+ const enabled=await f.request(a,calendarPath,setting);
+ assert.equal(enabled.dayBriefPreference.enabled,true);
+ const revision=enabled.dayBriefPreference.revision;
+ assert.equal(typeof revision,'string');
+ await f.request(a,calendarPath,{...setting,enabled:false},409);
+ const automatic={...manual,automaticRevision:revision};
+ await f.request(b,dayPath,automatic,409);
+ assert.equal(eventReads(),before,'only reading the selected day with current consent may query events');
+ const checked=await f.request(a,dayPath,automatic);
+ assert.equal(checked.googleCalendar.state,'checked');
+ assert.ok(Number.isFinite(checked.googleCalendar.checkedAt));
+ assert.deepEqual(checked.googleCalendar.events,[{title:'Seminar '+a,time:'00:00'}]);
+ assert.equal(checked.items[0].title,reminder);
+ const peer=await f.request(b,dayPath,manual);
+ assert.deepEqual(peer.googleCalendar.events,[{title:'Seminar '+b,time:'00:00'}]);
+ assert.deepEqual(peer.items,[]);
+
+ f.blocked.add('calendar');
+ const unavailable=await f.request(a,dayPath,automatic);
+ assert.deepEqual(unavailable.googleCalendar,{state:'unavailable'});
+ assert.equal(unavailable.items[0].title,reminder);
+ f.blocked.delete('calendar');
+ const hold=f.holdCalendarRead(),pending=f.request(a,dayPath,automatic,409);
+ await Promise.race([hold.started,pending.then(()=>assert.fail('Automatic read did not reach the fixture provider'))]);
+ try{
+  const disabled=await f.request(a,calendarPath,{...setting,revision,enabled:false});
+  assert.equal(disabled.dayBriefPreference.enabled,false);
+  assert.notEqual(disabled.dayBriefPreference.revision,revision);
+ }finally{hold.release();}
+ const retired=await pending;
+ assert.equal(retired.googleCalendar,undefined);
+ const afterDisable=eventReads();
+ await f.request(a,dayPath,automatic,409);
+ assert.equal(eventReads(),afterDisable);
+ assert.equal((await f.request(a,dayPath+'?day=tomorrow&zone=UTC')).items[0].title,reminder);
+ assert.equal((await f.request(a,dayPath,manual)).googleCalendar.state,'checked');
+ const current=await f.request(a,calendarPath);
+ const reenabled=await f.request(a,calendarPath,{...setting,revision:current.dayBriefPreference.revision});
+ await f.request(a,calendarPath,{operation:'disconnect',version});
+ const nextVersion=await f.connect(a,lanes.calendar);
+ assert.notEqual(nextVersion,version);
+ assert.deepEqual((await f.request(a,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ const afterReconnect=eventReads();
+ await f.request(a,dayPath,{...manual,automaticRevision:reenabled.dayBriefPreference.revision},409);
+ assert.equal(eventReads(),afterReconnect);
+ assert.equal((await f.request(b,calendarPath)).version,peerVersion);
+ assert.deepEqual((await f.request(b,calendarPath)).dayBriefPreference,{enabled:false,revision:null});
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled signed self-leave disconnects one student and restoration requires a fresh connection',{timeout:45_000},async t=>{
  const f=await setup(t),self=base+'/self-access',admin='/api/student-workspace-access',owner='fixture-owner';
  await f.connect(a,lanes.gmail);await f.connect(b,lanes.gmail);
@@ -1248,6 +1344,224 @@ test('compiled Google consent, private reads and independently verified calendar
  assert.doesNotMatch(persisted,/fixture-access-|fixture-refresh-|Reviewed seminar|fixture mail body excluded/);
 });
 
+test('compiled My groups shows only the current student’s live memberships and pending invites',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true}),page='/group-coordination',endpoint='/api/group-coordination';
+ const title='Revision group for student A',otherTitle='Private group for student B',privateTask='GROUP_TASK_PRIVATE_CANARY';
+ const list=actor=>f.request(actor,endpoint);
+ const groupA=await f.request(a,endpoint,{title},201),groupB=await f.request(b,endpoint,{title:otherTitle},201);
+ const path=endpoint+'/'+groupA.id;
+ assert.deepEqual(await list(a),{entries:[{id:groupA.id,title,access:'owner'}],next:null});
+ assert.deepEqual(await list(b),{entries:[{id:groupB.id,title:otherTitle,access:'owner'}],next:null});
+ await f.request('unlisted',endpoint,undefined,404);
+ assert.equal((await f.groupPage(page,'unlisted')).status,404);
+ const unnamed=await f.groupPage(page);
+ assert.ok([302,303,307,308].includes(unnamed.status));
+ const task=await f.request(a,path,{operation:'add-task',revision:groupA.revision,title:privateTask});
+ const invited=await f.request(a,path,{operation:'invite',participant:b,revision:task.revision});
+ const pending=(await list(b)).entries.find(entry=>entry.id===groupA.id);
+ assert.equal(pending.access,'invited');
+ assert.deepEqual(Object.keys(pending).sort(),['access','expiresAt','id','title']);
+ assert.ok(pending.expiresAt>Date.now());
+ const rendered=await f.groupPage(page,b);
+ assert.equal(rendered.status,200);
+ assert.match(rendered.headers.get('cache-control')||'',/no-store/);
+ const html=await rendered.text();
+ assert.match(html,new RegExp('href="'+page+'/'+groupA.id+'"'));
+ assert.match(html,new RegExp('href="'+page+'/'+groupB.id+'"'));
+ assert.doesNotMatch(html,new RegExp(privateTask));
+ const badCursor=await f.groupPage(page+'?after=invalid-group-cursor',b);
+ assert.equal(badCursor.status,200);
+ assert.match(await badCursor.text(),new RegExp(groupA.id));
+ const joined=await f.request(b,path,{operation:'join',revision:invited.revision});
+ assert.deepEqual((await list(b)).entries.find(entry=>entry.id===groupA.id),{id:groupA.id,title,access:'member'});
+ await f.request(b,path,{operation:'leave',revision:joined.revision});
+ assert.deepEqual(await list(b),{entries:[{id:groupB.id,title:otherTitle,access:'owner'}],next:null});
+ const refreshed=await f.groupPage(page,b);
+ assert.equal(refreshed.status,200);
+ assert.doesNotMatch(await refreshed.text(),new RegExp(groupA.id+'|'+privateTask));
+ assert.equal((await f.groupPage(page+'/'+groupA.id,b)).status,404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled My groups binds an F00 invitee to the signed group invitation and current workspace grant',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true,dynamicGroupMembers:true});
+ const endpoint='/api/group-coordination',page='/group-coordination',studentOwner='fixture-owner';
+ const invitee='student-c',stranger='student-d',taskTitle='GROUP_SHARED_TASK_CANARY';
+ const enrol=async(actor)=>{
+  const issued=await f.request(studentOwner,'/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  const code=issued.code;
+  await f.request(actor,'/api/student-workspace/invitation',{operation:'preview',code});
+  await f.request(actor,'/api/student-workspace/invitation',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ };
+ await enrol(invitee);await enrol(stranger);
+ const group=await f.request(a,endpoint,{title:'Dynamic invitation study group'},201),path=endpoint+'/'+group.id;
+ assert.deepEqual(await f.request(invitee,endpoint),{entries:[],next:null},'F00 consent alone does not show any group');
+ const beforeInvite=await f.groupPage(page,invitee);
+ assert.equal(beforeInvite.status,200);
+ assert.doesNotMatch(await beforeInvite.text(),new RegExp(group.id));
+ const task=await f.request(a,path,{operation:'add-task',revision:group.revision,title:taskTitle});
+ const invitation=await f.request(a,path,{operation:'invite',revision:task.revision,participant:invitee});
+ const pending=await f.request(invitee,path);
+ assert.equal(pending.access,'invited');
+ assert.deepEqual(Object.keys(pending).sort(),['access','expiresAt','id','revision','title']);
+ assert.doesNotMatch(JSON.stringify(pending),new RegExp(taskTitle));
+ const invitedGroups=await f.request(invitee,endpoint);
+ assert.deepEqual(invitedGroups.entries,[{id:group.id,title:'Dynamic invitation study group',access:'invited',expiresAt:pending.expiresAt}]);
+ const invitedPage=await f.groupPage(page,invitee);
+ assert.equal(invitedPage.status,200);
+ assert.match(await invitedPage.text(),new RegExp('href="'+page+'/'+group.id+'"'));
+ assert.deepEqual(await f.request(stranger,endpoint),{entries:[],next:null});
+ await f.request(stranger,path,undefined,404);
+ await f.request(stranger,path+'/ask',{revision:invitation.revision,question:'What is the task?'},404);
+ const joined=await f.request(invitee,path,{operation:'join',revision:invitation.revision});
+ assert.equal(joined.access,'member');
+ const shared=await f.request(invitee,path);
+ assert.ok(shared.tasks.some(item=>item.title===taskTitle),'the shared task becomes visible after exact join');
+ assert.deepEqual(f.modelRequests,[]);assert.deepEqual(f.unexpected,[]);
+
+ const access=await f.request(studentOwner,'/api/student-workspace-access');
+ const member=access.participants.find(item=>item.actor===invitee);
+ assert.ok(member);
+ await f.request(studentOwner,'/api/student-workspace-access',{actor:invitee,active:false,generation:member.generation});
+ await f.request(invitee,path,undefined,404);
+ assert.equal((await f.groupPage(page+'/'+group.id,invitee)).status,404,'compiled group page stops serving the board after F00 revocation');
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled My groups stays unavailable while the pilot flag is off',{timeout:30_000},async t=>{
+ const f=await setup(t);
+ await f.request(a,'/api/group-coordination',undefined,404);
+ assert.equal((await f.groupPage('/group-coordination',a)).status,404);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled group answers use only current shared facts and discard a reply after membership ends',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true,groupAnswers:true});
+ const endpoint='/api/group-coordination',taskTitle='Bring the lab exercise sheet';
+ const other='OTHER_GROUP_PRIVATE_CANARY',question='Which task is still open?';
+ const group=await f.request(a,endpoint,{title:'Biology revision'},201);
+ await f.request(b,endpoint,{title:other},201);
+ const path=endpoint+'/'+group.id;
+ const task=await f.request(a,path,{operation:'add-task',title:taskTitle,revision:group.revision});
+ const invited=await f.request(a,path,{operation:'invite',participant:b,revision:task.revision});
+ const ask=(actor,revision,expected=200)=>f.request(actor,path+'/ask',{revision,question},expected);
+ await ask(b,invited.revision,404);
+ await ask('unlisted',invited.revision,404);
+ assert.equal(f.modelRequests.length,0);
+ const joined=await f.request(b,path,{operation:'join',revision:invited.revision});
+ await ask(a,task.revision,409);
+ assert.equal(f.modelRequests.length,0);
+ let revision=joined.revision;
+ const change=async(actor,input)=>{
+  const view=await f.request(actor,path,{...input,revision});
+  revision=view.revision;
+  return view;
+ };
+ const start=Math.ceil(Date.now()/60_000)*60_000+86_400_000,end=start+3_600_000;
+ const availabilityStart=start-900_000;
+ for(const actor of [a,b])await change(actor,{operation:'share-availability',start:availabilityStart,end:end+900_000});
+ const proposed=await change(a,{operation:'propose-plan',title:'Biology study session',start,end,format:'in-person',place:'Library room 4'});
+ for(const actor of [a,b])await change(actor,{operation:'accept-plan',planId:proposed.plan.id});
+ const before=(await f.db.prepare('SELECT id,owner,kind,data FROM records ORDER BY id').all()).results;
+ const answer=await ask(b,revision);
+ assert.equal(answer.kind,'answer');assert.equal(answer.revision,revision);
+ assert.deepEqual(answer.tasks,[{title:taskTitle,status:'open',assignee:'owner'}]);
+ assert.equal(answer.plan,null);
+ const planAnswer=await f.request(b,path+'/ask',{revision,question:'When is our next study session?'});
+ assert.equal(planAnswer.kind,'answer');
+ assert.deepEqual(planAnswer.plan,{title:'Biology study session',start,end,format:'in-person',place:'Library room 4',agreed:true});
+ assert.deepEqual(planAnswer.tasks,[]);
+ assert.deepEqual((await f.db.prepare('SELECT id,owner,kind,data FROM records ORDER BY id').all()).results,before);
+ const [sent]=f.modelRequests,wire=JSON.stringify(sent.input);
+ assert.match(wire,new RegExp(taskTitle));assert.match(wire,/Which task is still open/);
+ assert.doesNotMatch(wire,new RegExp(other+'|student-a|student-b|'+group.id+'|'+availabilityStart));
+ assert.equal(sent.store,false);assert.equal(sent.tools,undefined);assert.equal(sent.previous_response_id,undefined);
+ f.blocked.add('group-answer-invalid');
+ await ask(b,revision,502);
+ f.blocked.delete('group-answer-invalid');
+ const gate=f.holdGroupAnswer();
+ const pending=ask(b,revision,404);
+ try {
+  await Promise.race([gate.started,pending.then(()=>{throw Error('The group answer did not reach the fixture provider');})]);
+  await f.request(b,path,{operation:'leave',revision});
+ } finally {gate.release();}
+ const discarded=await pending;
+ assert.equal(discarded.tasks,undefined);
+ assert.equal(f.modelRequests.length,4);
+ assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.calls,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled group fact sharing confirms an exact snapshot once for current joined members',{timeout:60_000},async t=>{
+ const f=await setup(t,{groups:true,groupAnswers:true});
+ const groups='/api/group-coordination',title='Prepare the biology worksheet',question='Do I need to prepare the biology worksheet?';
+ const group=await f.request(a,groups,{title:'Biology lab group'},201),path=groups+'/'+group.id;
+ const task=await f.request(a,path,{operation:'add-task',revision:group.revision,title});
+ const taskId=task.tasks[0].id;
+ const invited=await f.request(a,path,{operation:'invite',revision:task.revision,participant:b});
+ const joined=await f.request(b,path,{operation:'join',revision:invited.revision});
+ const answer=await f.request(a,path+'/ask',{revision:joined.revision,question});
+ assert.equal(answer.kind,'answer');assert.equal(typeof answer.shareToken,'string');assert.ok(answer.shareToken.length>32);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ assert.equal((await f.request(a,path)).revision,joined.revision);
+ const confirm=token=>({approved:true,token});
+ await f.request(a,path+'/share-answer',{approved:false,token:answer.shareToken},400);
+ await f.request(b,path+'/share-answer',confirm(answer.shareToken),409);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ const [first,replay]=await Promise.all([
+  f.request(a,path+'/share-answer',confirm(answer.shareToken)),
+  f.request(a,path+'/share-answer',confirm(answer.shareToken)),
+ ]);
+ assert.deepEqual(replay,first);assert.notEqual(first.revision,joined.revision);
+ const own=await f.request(a,path),peer=await f.request(b,path);
+ assert.equal(own.revision,first.revision);assert.equal(own.sharedAnswer.id,first.id);assert.equal(peer.sharedAnswer.id,first.id);
+ assert.deepEqual(own.sharedAnswer.tasks,[{title,status:'open',assignee:'you'}]);
+ assert.deepEqual(peer.sharedAnswer.tasks,[{title,status:'open',assignee:'owner'}]);
+ assert.equal(peer.sharedAnswer.plan,null);
+ assert.doesNotMatch(JSON.stringify(peer),new RegExp(question.slice(0,-1)));
+ const raw=await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first();
+ const stored=JSON.parse(raw.data).sharedAnswer;
+ assert.ok(stored);assert.doesNotMatch(JSON.stringify(stored),new RegExp(title+'|Do I need to|Authorization'));
+ const completed=await f.request(a,path,{operation:'complete-task',taskId,revision:first.revision});
+ assert.equal(completed.sharedAnswer,undefined);
+ await f.request(a,path+'/share-answer',confirm(answer.shareToken),409);
+ assert.equal((await f.request(b,path)).sharedAnswer,undefined);
+ assert.equal(f.modelRequests.length,1);assert.deepEqual(f.telegramSends,[]);assert.deepEqual(f.unexpected,[]);
+});
+
+test('optional live model selects exact facts for a synthetic study group', {
+ timeout:60_000,skip:process.env.ORON_TEST_LIVE_GROUP_ANSWER!=='1'||!process.env.OPENAI_API_KEY?.trim(),
+},async t=>{
+ const f=await setup(t,{groups:true,groupAnswers:'live'});
+ const endpoint='/api/group-coordination',title='Algebra study session',place='Library table 7',taskTitle='Bring the algebra practice sheet';
+ const group=await f.request(a,endpoint,{title:'Synthetic algebra group'},201),path=endpoint+'/'+group.id;
+ let revision=group.revision;
+ async function change(actor,input){
+  const result=await f.request(actor,path,{...input,revision});
+  revision=result.revision;
+  return result;
+ }
+ await change(a,{operation:'invite',participant:b});
+ await change(b,{operation:'join'});
+ const start=Math.ceil((Date.now()+86_400_000)/60_000)*60_000,end=start+3_600_000;
+ for(const actor of [a,b])await change(actor,{operation:'share-availability',start,end});
+ const proposed=await change(a,{operation:'propose-plan',title,start,end,format:'in-person',place});
+ for(const actor of [a,b])await change(actor,{operation:'accept-plan',planId:proposed.plan.id});
+ await change(a,{operation:'add-task',title:taskTitle});
+ await change(b,{operation:'add-task',title:'Print the geometry handout'});
+ const before=await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first();
+ try{
+  const answer=await f.request(b,path+'/ask',{revision,question:'When and where is our agreed algebra study session, and who is bringing the algebra practice sheet?'});
+  const {shareToken,...facts}=answer;
+  assert.ok(typeof shareToken==='string'&&shareToken.length>32);
+  assert.deepEqual(facts,{revision,kind:'answer',plan:{title,start,end,agreed:true,format:'in-person',place},tasks:[{title:taskTitle,status:'open',assignee:'owner'}]});
+  const unrelated=await f.request(b,path+'/ask',{revision,question:'What time does my private train leave for Brighton?'});
+  assert.deepEqual(unrelated,{revision,kind:'no-match',plan:null,tasks:[]});
+ }finally{t.diagnostic('Provider statuses '+JSON.stringify(f.liveGroupStatuses));}
+ assert.deepEqual(f.liveGroupStatuses,[200,200]);
+ assert.deepEqual(await f.db.prepare('SELECT data FROM records WHERE id=?').bind(group.id).first(),before);
+ assert.deepEqual(f.unexpected,[]);
+});
+
 test('compiled agreed group plan verifies one private event and fences a changed meeting place',{timeout:45_000},async t=>{
  const f=await setup(t,{groups:true});
  const page='/group-coordination',access=page+'/access';
@@ -1336,6 +1650,36 @@ test('compiled agreed group plan verifies one private event and fences a changed
  assert.equal(f.events.size,1);
  assert.equal(f.calls.filter(call=>call==='create').length,1);
  assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled invited chat capture saves one private reminder from a workbook with no Google enrollment',{timeout:60_000},async t=>{
+ const f=await setup(t),capture=base+'/calendar-capture',goals=base+'/study-goals';
+ const who='student-c',peer='student-d';
+ for(const actor of [who,peer]){
+  const {code}=await f.request('fixture-owner','/api/student-invitations',{operation:'create',email:actor+'@example.invalid'});
+  await f.request(actor,base+'/invitation',{operation:'accept',code,consentVersion:'student-workspace-consent-v1'});
+ }
+ const form=new FormData(),bytes=await readFile(new URL('./fixtures/student-capture/event-rows.xlsx',import.meta.url));
+ form.set('file',new File([bytes],'class-list.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ form.set('consent','inspect-workbook');
+ const workbook=await f.request(who,capture,form);
+ assert.equal(workbook.kind,'workbook');
+ const row=await f.request(who,capture,{operation:'selectRow',token:workbook.rows[2].token});
+ const fields={title:'Study hour',start:'2030-02-14T15:00:00Z',end:'2030-02-14T16:00:00Z',location:'Library',allDay:false,timeZone:'Europe/London'};
+ const revised=await f.request(who,capture,{operation:'correct',token:row.token,fields});
+ const approve={operation:'saveEventReminder',token:revised.token,approved:true};
+ await f.request(peer,capture,approve,409);
+ await f.request(who,capture,{...approve,token:row.token},409);
+ assert.deepEqual((await f.request(who,goals)).goals,[]);
+ const saved=await f.request(who,capture,approve);
+ assert.deepEqual(await f.request(who,capture,approve),saved);
+ const {goals:items}=await f.request(who,goals);
+ assert.equal(items.length,1);assert.equal(items[0].title,fields.title);
+ assert.equal(items[0].workspaceOnly,true);assert.equal(items[0].deadlineSource.name,'class-list.xlsx');
+ assert.equal(items[0].nextDueAt,Date.parse(fields.start));
+ assert.deepEqual((await f.request(peer,goals)).goals,[]);
+ await f.request(who,base+'/google-calendar',undefined,404);
+ assert.deepEqual(f.unexpected,[]);assert.equal(f.modelRequests.length,0);
 });
 
 test('compiled selected workbook event enters a private Google review and fences a discarded source',{timeout:45_000},async t=>{
@@ -1837,6 +2181,72 @@ test('compiled journal consent keeps a paused report off after old and repeated 
  const other=await read(b);
  assert.equal(other.overview.ratingCount,1);
  assert.deepEqual(other.entries.map(row=>row.note),['Independent current reflection']);
+ assert.deepEqual(f.calls,[]);
+ assert.deepEqual(f.unexpected,[]);
+});
+
+test('compiled journal clear is private, reviewed, atomic and safe to retry',{timeout:35_000},async t=>{
+ const f=await setup(t,{study:true});
+ const journal='/api/student-workspace/journal',preferences=journal+'/preferences';
+ const clear=journal+'/clear',reminder=journal+'/growth-reminder',goals='/api/student-workspace/study-goals';
+ const read=actor=>f.request(actor,journal);
+ const enable=(actor,view,overview=true)=>f.request(actor,preferences,{enabled:true,overview,preferencesRevision:view.preferencesRevision});
+ const add=(actor,view,note,status=201)=>f.request(actor,journal,{date:view.today,mood:3,note,
+  growthGoal:'Fixture goal',nextStep:'Fixture next step',requestId:crypto.randomUUID(),preferencesRevision:view.preferencesRevision},status);
+ const review=(actor,view)=>f.request(actor,clear,{operation:'review',preferencesRevision:view.preferencesRevision});
+ const confirm=(actor,token,status=200)=>f.request(actor,clear,{operation:'confirm',token},status);
+
+ await enable(a,await read(a));
+ await enable(b,await read(b));
+ const aBefore=await read(a),bBefore=await read(b);
+ const first=await add(a,aBefore,'Synthetic original reflection');
+ const peer=await add(b,bBefore,'Synthetic peer reflection');
+ const day=await f.request(a,'/api/student-workspace/day?day=tomorrow&zone=Europe%2FLondon');
+ const followUp=await f.request(a,reminder,{operation:'review',id:first.id,revision:first.revision,
+  title:'Separate scheduled reminder',date:day.date,time:'12:00',timeZone:'Europe/London'});
+ assert.deepEqual(await f.request(a,reminder,{operation:'confirm',token:followUp.token}),{saved:true});
+
+ const staged=await review(a,await read(a));
+ assert.equal(staged.phase,'review');
+ assert.equal(staged.count,1);
+ assert.ok(staged.expiresAt>Date.now());
+ await confirm(b,staged.token,409);
+ assert.deepEqual((await read(a)).entries.map(entry=>entry.id),[first.id]);
+ await add(a,aBefore,'Synthetic late reflection');
+ await confirm(a,staged.token,409);
+ const newer=await read(a);
+ assert.equal(newer.entries.length,2);
+ assert.ok(newer.overview);
+ const exact=await review(a,newer);
+ assert.equal(exact.count,2);
+ const [receipt,recovered]=await Promise.all([confirm(a,exact.token),confirm(a,exact.token)]);
+ assert.equal(receipt.phase,'cleared');
+ assert.ok(Number.isFinite(receipt.clearedAt));
+ assert.deepEqual(recovered,receipt);
+ assert.deepEqual(Object.keys(receipt).sort(),['clearedAt','phase']);
+
+ const cleared=await read(a);
+ assert.deepEqual(cleared.preferences,{enabled:false,overview:false});
+ assert.deepEqual(cleared.entries,[]);
+ assert.equal(cleared.overview,null);
+ assert.deepEqual((await read(b)).entries.map(entry=>entry.id),[peer.id]);
+ assert.deepEqual((await f.request(a,goals)).goals.map(item=>item.title),['Separate scheduled reminder']);
+ await enable(a,cleared,false);
+ await add(a,aBefore,'Stale browser reflection',409);
+ const resumed=await read(a);
+ const fresh=await add(a,resumed,'Synthetic new reflection');
+ assert.deepEqual(await confirm(a,exact.token),receipt);
+ assert.deepEqual((await read(a)).entries.map(entry=>entry.id),[fresh.id]);
+
+ for(let index=1;index<200;index++)await add(a,resumed,'Synthetic capacity reflection '+index);
+ const full=await review(a,await read(a));
+ assert.equal(full.count,200);
+ const second=await confirm(a,full.token);
+ assert.equal(second.phase,'cleared');
+ assert.ok(second.clearedAt>receipt.clearedAt);
+ assert.deepEqual(await confirm(a,exact.token),receipt);
+ assert.deepEqual((await read(a)).entries,[]);
+ assert.deepEqual((await read(b)).entries.map(entry=>entry.id),[peer.id]);
  assert.deepEqual(f.calls,[]);
  assert.deepEqual(f.unexpected,[]);
 });

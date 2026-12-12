@@ -27,3 +27,42 @@ for(const [status,expected,abort] of [[401,401,true],[403,502,true],[401,401,fal
  const controller=new AbortController(),previousFetch=globalThis.fetch;let requestSignal:AbortSignal|undefined;globalThis.fetch=(async(input,init)=>{assert.equal(String(input),'https://oauth2.googleapis.com/token');requestSignal=init?.signal??undefined;const response=new Response('{"error":"invalid_grant"}',{status});Object.defineProperty(response,'json',{value:async()=>{if(!abort)throw new SyntaxError('incomplete response');if(requestSignal?.aborted)throw new DOMException('aborted','AbortError');return await new Promise<never>((_resolve,reject)=>requestSignal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')),{once:true}));}});if(abort)queueMicrotask(()=>controller.abort());return response;}) as typeof fetch;t.after(()=>{globalThis.fetch=previousFetch;});
  await assert.rejects(googleToken('owner',controller.signal),(error:unknown)=>error instanceof Error&&(error as {status?:number}).status===expected);assert.equal(requestSignal?.aborted,abort,'the shared scheduler signal reaches the token response body');const saved=JSON.parse((await keyGet('settings:owner'))!);assert.equal(await unseal(saved.googleAccessToken,'owner'),'expired-access');assert.equal(await unseal(saved.googleRefreshToken,'owner'),'refresh-token');
 });
+
+// Historical fix fe9aa3f6
+// Historical case helper shared by both adjacent but independently replayed OAuth fixes.
+function brokenTokenReply(status:number,kind:'syntax'|'stream'){
+ const response=new Response('{"error":"invalid_grant"}',{status});
+ Object.defineProperty(response,'json',{value:async()=>{throw kind==='syntax'?new SyntaxError('Truncated fixture JSON'):new TypeError('Fixture body stream stopped');}});
+ return response;
+}
+
+for(const mode of ['syntax','stream'] as const)test('Unreadable Google 403 remains retryable despite a scheduler deadline: '+mode,async t=>{
+ const sqlite=fixture(t),owner='fixture-owner';
+ await saveSettings(owner,{googleAccessToken:await seal('old access',owner),googleRefreshToken:await seal('old refresh',owner),googleExpires:0,googleConnectionId:'bound'});
+ const start=sqlite.prepare('SELECT value FROM keys WHERE key=?').get('settings:'+owner);
+ const controller=new AbortController();const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ let calls=0;
+ globalThis.fetch=async(input,init)=>{
+  calls++;assert.equal(String(input),'https://oauth2.googleapis.com/token');assert.equal(init?.redirect,'manual');
+  controller.abort();
+  return brokenTokenReply(403,mode);
+ };
+ await assert.rejects(googleToken(owner,controller.signal),(e:unknown)=>e instanceof Error&&(e as {status?:number}).status===502);
+ assert.equal(calls,1);assert.deepEqual(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('settings:'+owner),start);
+});
+
+// Historical fix 314e52fd
+for(const status of [401,500])for(const mode of ['syntax','stream'] as const)test('A Google 401 remains proven before the scheduler deadline: '+status+' / '+mode,async t=>{
+ const sqlite=fixture(t),owner='fixture-owner';
+ await saveSettings(owner,{googleAccessToken:await seal('old access',owner),googleRefreshToken:await seal('old refresh',owner),googleExpires:0,googleConnectionId:'bound'});
+ const start=sqlite.prepare('SELECT value FROM keys WHERE key=?').get('settings:'+owner);
+ const controller=new AbortController();const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ let calls=0;
+ globalThis.fetch=async(input,init)=>{
+  calls++;assert.equal(String(input),'https://oauth2.googleapis.com/token');assert.equal(init?.signal?.aborted,false);
+  return brokenTokenReply(status,mode);
+ };
+ await assert.rejects(googleToken(owner,controller.signal),(e:unknown)=>e instanceof Error&&(e as {status?:number}).status===(status===401?401:502));
+ assert.equal(controller.signal.aborted,false);assert.equal(calls,1);
+ assert.deepEqual(sqlite.prepare('SELECT value FROM keys WHERE key=?').get('settings:'+owner),start);
+});

@@ -3,7 +3,7 @@ import {HttpError} from './auth';
 import {nextStudentGoalOccurrence,previousStudentGoalOccurrence,validateStudentGoalFields,workoutSessionAt,type StudentGoalFields} from './student-workout-routine';
 import type {GoalRunSourcePath} from './jobs';
 import {db,get,list,seal,unseal,type Data,type RecordItem} from './store';
-import {studentCaptureEnabled,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentCaptureGrantEnabled,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import type {CommitmentTime,PublicDeadlineEvidence} from './student-commitment-capture';
 
 const KIND='student-study-goal';
@@ -11,9 +11,12 @@ const LIMIT=100;
 type Fields=StudentGoalFields;
 export type ReminderTarget={id:string;version:string};
 type GoalReplyGuard={sql:string;bindings:(string|number|null)[]};
+type CreateOnlyRekey={fromId:string;toId:string};
+type PrivateOriginDestination={signedId:string;id:string;nextDueAt:number};
+type GoalStorageDestination={createOnlyRekey?:CreateOnlyRekey;privateOrigin?:PrivateOriginDestination};
 type PrivateCommitment={person:string|null;deadline?:CommitmentTime;followUp?:CommitmentTime|null;source?:PublicDeadlineEvidence};
 type Proposal={workspaceOnly?:boolean;id:string;gmailOrigin?:string;fields:Fields;commitment?:PrivateCommitment;generation:string|null;expires:number;nextDueAt:number;channelVersion?:string;target?:ReminderTarget};
-type DeadlineSource={name:string;fingerprint:string;sheet:string;row:number};
+type DeadlineSource={name:string;fingerprint:string;sheet?:string;row?:number;url?:string};
 export type StudentStepOutcome={status:'completed'|'deferred';scheduledFor:number;recordedAt:number};
 export type StudentWorkoutOutcome=StudentStepOutcome&{session:string};
 type Saved=Fields&{workspaceOnly?:boolean;deadlineSource?:DeadlineSource;commitment?:PrivateCommitment;deferredFrom?:number;lastStepOutcome?:StudentStepOutcome;workoutHistory?:StudentWorkoutOutcome[];nextDueAt:number|null;lastCheckedAt:number|null;status:'active'|'stopped'|'completed';completedAt?:number};
@@ -25,7 +28,7 @@ export type StudyGoalReview={fields:Fields;token:string;nextDueAt:number;telegra
 const aad=(grant:StudentGrant,purpose:string)=>grant.scope+':study-goal:'+purpose;
 
 function requireGoalAccess(grant:StudentGrant){
- if(!studentStudyEnabled(grant.actor))throw new HttpError(404,'Student study goals unavailable.');
+ if(!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student study goals unavailable.');
 }
 function mutationGuard(grant:StudentGrant){
  requireGoalAccess(grant);
@@ -137,14 +140,26 @@ export async function reviewStudyGoal(grant:StudentGrant,input:Data,now=Date.now
  const proposal:Proposal={...(workspaceOnly?{workspaceOnly:true}:{}),id:origin?.id??crypto.randomUUID(),...(origin?.gmailSource?{gmailOrigin:origin.gmailSource}:{}),fields,commitment,nextDueAt,channelVersion,target,generation:grant.generation,expires:now+10*60_000};
  return {fields,nextDueAt,token:await seal(JSON.stringify(proposal),aad(grant,'review')),...(target?{telegram:!!channelVersion}:{})};
 }
-export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>){
+export async function confirmStudyGoal(grant:StudentGrant,token:unknown,now=Date.now(), originGuard?:ReturnType<typeof studentMutationGuard>,originExpires?:number,validateOrigin?:()=>Promise<void>,storageDestination?:GoalStorageDestination){
  requireGoalAccess(grant);
  if(typeof token!=='string'||token.length>8000)throw new HttpError(400,'Review the goal before saving.');
  let proposal:Proposal;
  try{proposal=JSON.parse(await unseal(token,aad(grant,'review')));}
  catch{throw new HttpError(409,'Review the goal again in your workspace.');}
  if(proposal.generation!==grant.generation)throw new HttpError(409,'Workspace access changed. Review the goal again.');
- const id=proposal.target?.id??proposal.id;
+ const {createOnlyRekey,privateOrigin}=storageDestination??{};
+ if(createOnlyRekey&&(
+  !/^student-dining-follow-up:[a-f0-9]{64}$/.test(createOnlyRekey.fromId)||
+  !(/^(?:student-dining-follow-up:[a-f0-9]{64}|student-dining-follow-up:v2:[a-f0-9]{64})$/.test(createOnlyRekey.toId))||
+  createOnlyRekey.fromId===createOnlyRekey.toId||proposal.id!==createOnlyRekey.fromId||proposal.target!==undefined||
+  proposal.workspaceOnly!==true||proposal.channelVersion!==undefined||proposal.fields.schedule.type!=='once'||proposal.commitment?.person!==null||privateOrigin
+ ))throw new HttpError(409,'The original reminder changed. Review the follow-up again.');
+ // A trusted origin may move the same signed private reminder to its corrected storage ID.
+ if(privateOrigin&&(!originGuard||originExpires===undefined||!validateOrigin||proposal.id!==privateOrigin.signedId||
+  proposal.nextDueAt!==privateOrigin.nextDueAt||proposal.target||proposal.workspaceOnly!==true||
+  proposal.fields.schedule.type!=='once'||proposal.channelVersion||proposal.gmailOrigin||createOnlyRekey))
+  throw new HttpError(409,'Review the goal again in your workspace.');
+ const id=privateOrigin?.id??proposal.target?.id??createOnlyRekey?.toId??proposal.id;
  const existing=await get(grant.scope,KIND,id);
  if(existing&&(!proposal.target||existing.appliedReview===proposal.id))return studyGoalView(grant,existing,now);
  let revision:StudentStudyGoal|undefined;
@@ -203,18 +218,18 @@ export async function savePrivateDeadlineBatch(grant:StudentGrant,reviewId:strin
   throw new HttpError(409,'This deadline batch changed. Review it again.');
  }
  if(expires<=now||rows.some(r=>r.nextDueAt<=now))throw new HttpError(409,'A deadline or review has passed. Review it again.');
- const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,payload:await seal(JSON.stringify({...row.fields,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
+ const records=await Promise.all(rows.map(async row=>({id:row.id,kind:KIND,data:JSON.stringify({version:crypto.randomUUID(),appliedReview:reviewId,workspaceOnly:true,payload:await seal(JSON.stringify({...row.fields,workspaceOnly:true,deadlineSource:row.source,nextDueAt:row.nextDueAt,lastCheckedAt:null,status:'active'}),aad(grant,row.id))})})));
  records.push({id:receipt,kind:'student-deadline-receipt',data:JSON.stringify({reviewId,count:rows.length})});
  const encoded=JSON.stringify(records),at=Date.now();
- if(!studentCaptureEnabled(grant.actor)||!studentStudyEnabled(grant.actor))throw new HttpError(404,'Student deadline capture unavailable.');
+ if(!studentCaptureGrantEnabled(grant)||!studentStudyGrantEnabled(grant))throw new HttpError(404,'Student deadline capture unavailable.');
  const result=await db().prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
   SELECT json_extract(value,'$.id'),?,json_extract(value,'$.kind'),json_extract(value,'$.data'),?,? FROM json_each(?)
-  WHERE (SELECT value FROM keys WHERE key=?)=? AND ?<? AND ?<?
+  WHERE (SELECT value FROM keys WHERE key=?)=? AND round(unixepoch('subsec')*1000) < min(?,?)
   AND (SELECT COUNT(*) FROM records WHERE owner=? AND kind=?) + ? <= ?
   AND NOT EXISTS(SELECT 1 FROM records WHERE id=? AND (owner<>? OR kind<>'student-deadline-receipt'))
   AND NOT EXISTS(SELECT 1 FROM records WHERE id<>? AND id IN (SELECT json_extract(value,'$.id') FROM json_each(?)))${guard.sql}
   ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind='student-deadline-receipt' AND excluded.kind='student-deadline-receipt'`)
-  .bind(grant.scope,at,at,encoded,markerKey,revision,at,expires,at,Math.min(...rows.map(r=>r.nextDueAt)),grant.scope,KIND,rows.length,LIMIT,receipt,grant.scope,receipt,encoded,...guard.bindings).run();
+  .bind(grant.scope,at,at,encoded,markerKey,revision,expires,Math.min(...rows.map(r=>r.nextDueAt)),grant.scope,KIND,rows.length,LIMIT,receipt,grant.scope,receipt,encoded,...guard.bindings).run();
  if(result.meta.changes!==records.length){
   const saved=await get(grant.scope,'student-deadline-receipt',receipt);
   if(saved?.reviewId===reviewId&&(await Promise.all(rows.map(r=>get(grant.scope,KIND,r.id)))).every(r=>r?.appliedReview===reviewId))return rows.map(r=>r.id);

@@ -474,3 +474,32 @@ test('accepted ownership transfer preserves the group plan and tasks, then forme
  await call('mira',{operation:'accept-ownership',handoffId:handoff.id},409,oldRevision);
  const preserved=await call('mira');assert.equal(preserved.plan,null);assert.equal((preserved.tasks as Data[]).length,1);
 });
+
+test('historical group update writes owner only on exact accepted transfer',async t=>{
+ const f=groupPlanFixture();t.after(f.close);
+ const database=(env as unknown as {DB:{prepare:(query:string)=>unknown}}).DB;
+ const original=database.prepare.bind(database),ownershipWrites:boolean[]=[];
+ t.mock.method(database,'prepare',(query:string)=>{
+  if(query.startsWith('UPDATE records SET '))ownershipWrites.push(/\bowner\s*=/.test(query.split(' WHERE ')[0]));
+  return original(query);
+ });
+ const creation=await f.request('sam','',{title:'Synthetic study board'});
+ assert.equal(creation.status,201);
+ const created=await creation.json() as Data;
+ let revision=created.revision;
+ const call=async(actor:string,body:Data)=>{
+  const response=await f.request(actor,created.id,{...body,revision});
+  const result=await response.json() as Data;
+  assert.equal(response.status,200,JSON.stringify(result));revision=result.revision;return result;
+ };
+ for(const participant of ['mira','jay']){
+  await call('sam',{operation:'invite',participant});
+  await call(participant,{operation:'join'});
+ }
+ await call('sam',{operation:'add-task',title:'Review synthetic notes'});
+ const offered=await call('sam',{operation:'offer-ownership',participant:'mira'});
+ const transferred=await call('mira',{operation:'accept-ownership',handoffId:offered.ownerHandoff.id});
+ assert.equal(transferred.access,'owner');
+ assert.equal((await (await f.request('sam',created.id)).json() as Data).access,'member');
+ assert.deepEqual(ownershipWrites,[false,false,false,false,false,false,true]);
+});

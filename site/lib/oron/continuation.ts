@@ -3,6 +3,7 @@ import {conversationStore,type Message} from './conversations';
 import {currentPrivacyRevision} from './workflow-store';
 import {isSourceEligible,provenanceIds} from './knowledge';
 import {canonicalJson,sha256Hex} from './workflow-contracts';
+import {readMessageSourceProofs} from './inherited-source-proof';
 
 /**
  * Long-session continuation: a bounded, provenance-bound digest of the turns that fall
@@ -98,12 +99,13 @@ export async function buildContinuation(owner:string,conversationId:string,optio
  if(!first)return null;
  const older=olderTurns(first.messages,recentWindow);
  if(!older.length)return null;
+ const proofs=await readMessageSourceProofs(db(),owner,older.filter(turn=>turn.role==='assistant').map(turn=>turn.id),options.now);
  const privacyRevision=await currentPrivacyRevision(owner);
  const sourceIds=[...new Set(older.flatMap(turn=>provenanceIds(turn)))];
  const sources=new Map((await Promise.all(sourceIds.map(id=>get(owner,'source',id)))).filter((s):s is RecordItem=>!!s).map(s=>[s.id,s]));
  const sourceOk=(turn:Message)=>provenanceIds(turn).every(id=>{const source=sources.get(id);return !!source&&isSourceEligible(source as never,now);})
   &&(turn.sourceRevisions||[]).every(ref=>{const source=sources.get(ref.id);return !!source&&(!ref.expiresAt||ref.expiresAt>now)&&(ref.revision===undefined||ref.revision===(source.revision??source.syncedAt??source.updatedAt));});
- const admitted=older.filter(turn=>(turn.role==='user'||turn.role==='assistant')&&!turn.privateCalculation&&!turn.attachments?.length&&turn.unscopedContext!==true&&sourceOk(turn));
+ const admitted=older.filter(turn=>(turn.role==='user'||turn.role==='assistant')&&!turn.privateCalculation&&!turn.attachments?.length&&turn.unscopedContext!==true&&sourceOk(turn)&&proofs.get(turn.id)!==null);
  const turns=admitted.map(turn=>({role:turn.role,text:turnText(turn),message:turn}));
  let summary='',method:ContinuationSummary['method']='extractive',model:string|undefined;
  let quoted=turns;
@@ -163,6 +165,8 @@ export async function checkContinuation(owner:string,record:ContinuationSummary,
  const newer=await db().prepare(`SELECT COUNT(*) AS n FROM records WHERE owner=? AND kind='message' AND json_extract(data,'$.conversationId')=? AND (created_at>? OR (created_at=? AND id>?))`).bind(owner,record.conversationId,record.throughCreatedAt,record.throughCreatedAt,record.throughMessageId).first<{n:number}>();
  // The digest must end exactly where the verbatim window begins; otherwise rebuild.
  if(Number(newer?.n??0)!==recentWindow)return {status:'invalid',reason:'window_moved'};
+ const proofs=await readMessageSourceProofs(db(),owner,record.messageRefs.map(ref=>ref.id),options.now);
+ if([...proofs.values()].includes(null))return {status:'invalid',reason:'source_revoked'};
  return {status:'current'};
 }
 

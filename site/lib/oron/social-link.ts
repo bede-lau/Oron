@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import { fetchOpenAI } from './openai-runtime-fetch';
 import { runtime, type Data } from './store';
 import { redactCredentials } from './credential-guard';
@@ -46,19 +47,9 @@ const BODY_SCHEMA = {
 
 async function limitedJson(response: Response): Promise<Data> {
   if (Number(response.headers.get('content-length')) > MAX_RELAY_BYTES) throw Error('too-large');
-  const reader = response.body?.getReader();
-  if (!reader) throw Error('no-body');
-  const parts: Uint8Array[] = [];
-  let bytes = 0;
-  while (true) {
-    const {value, done} = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > MAX_RELAY_BYTES) { await reader.cancel(); throw Error('too-large'); }
-    parts.push(value);
-  }
-  const decoder = new TextDecoder();
-  return JSON.parse(parts.map(value => decoder.decode(value, {stream:true})).join('') + decoder.decode());
+  if (!response.body) throw Error('no-body');
+  const bytes = await readBoundedBodyBytes(response.body, MAX_RELAY_BYTES, () => Error('too-large'), 'cancel-on-overflow');
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 const bounded = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';

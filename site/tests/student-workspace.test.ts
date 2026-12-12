@@ -14,7 +14,7 @@ test('the main app sends only enrolled students to their private journals while 
   return {status:response.status,json:await response.json() as JournalResponse};
  };
  assert.equal((await f.landing(a)).branch,'StudentShell');assert.equal((await f.landing(b)).branch,'StudentShell');
- const ownerPage=await f.landing(owner);assert.equal(ownerPage.branch,'OwnerShell');assert.equal(ownerPage.props.initialState.marker,'private-owner-state');
+ const ownerPage=await f.landing(owner);assert.equal(ownerPage.branch,'OwnerShell');assert.equal(ownerPage.props.initialState.user.name,owner);assert.equal(ownerPage.props.initialState.user.privacyRevision,0);
  const otherPage=await f.landing('outsider');assert.equal(otherPage.props.initialState,undefined);assert.match(otherPage.props.initialError,/belongs to another/);
  await assert.rejects(f.landing(null),/redirect:/);
  assert.equal((await call(null,path)).status,401);assert.equal((await call('outsider',path)).status,404);assert.equal((await call(owner,path)).status,404);

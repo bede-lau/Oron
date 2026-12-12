@@ -100,6 +100,7 @@ export async function readWorkflowProgress(owner: string, conversationId: string
     completion: pending && !receiptCheck ? 'approval_required' as const : run.status === 'succeeded' && !next || run.status === 'cancelled' && !uncertain ? 'evidence_ready' as const : 'incomplete' as const,
     provenance: {
       guard, memoryRevisions, autoMemoryGuards, wikiRevisions: lineage.wikiRevisions ?? [], sourceRevisions: lineage.sourceRevisions,
+      inheritedSourceProof: lineage.inheritedSourceProof,
       contextMessageRefs: [originId, anchorId].map(id => ({ id, conversationId: run.conversationId })).concat(lineage.contextMessageRefs),
     },
     runGuard: { id: run.id, updatedAt: run.updatedAt, privacyRevision: run.privacyRevision, status: run.status, conversationId: run.conversationId },

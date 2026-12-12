@@ -15,7 +15,6 @@ registerHooks({
   if(context.parentURL===mainFile){
    if(name==='./oron-app')return {url:'data:text/javascript,export default function OwnerShell(){}',shortCircuit:true};
    if(name==='./student-journal')return {url:'data:text/javascript,export default function StudentShell(){}',shortCircuit:true};
-   if(name==='@/lib/oron/workspace')return {url:'data:text/javascript,export const loadWorkspaceState=async()=>({state:{marker:"private-owner-state"}})',shortCircuit:true};
   }
   return next(name,context);
  },
@@ -29,6 +28,8 @@ const {GET,POST,PATCH,DELETE}=await import('../app/api/[...path]/route.ts');
 
 export function studentFixture(siteOrigin='http://localhost'){
  const sqlite=new DatabaseSync(':memory:');
+ // Keep the database clock aligned with tests that advance Date.now.
+ sqlite.function('unixepoch',value=>value==='subsec'?Date.now()/1000:null);
  sqlite.exec('CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER); CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER)');
  let intercept:{match:string;action:()=>void}|undefined;
  function before(sql:string){if(intercept && sql.includes(intercept.match)){const {action}=intercept;intercept=undefined;action();}}

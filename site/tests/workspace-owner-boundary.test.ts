@@ -14,7 +14,7 @@ registerHooks({
     return next(specifier,context);
   },
 });
-const {ownerForUser,ownerUser}=await import('../lib/oron/auth.ts');
+const {ownerForUser,ownerUser,ownerWorkspaceAccess}=await import('../lib/oron/auth.ts');
 const {get,keyGet,put}=await import('../lib/oron/store.ts');
 const other={...identity,userId:'pilot-b',displayName:'Pilot B',email:'b@example.org'};
 
@@ -64,4 +64,14 @@ test('a guarded write collision cannot report a successful save to the other own
   assert.equal((await get(identity.userId,'memory','stable-id'))?.text,'original');
   await put(identity.userId,'memory',{text:'correct owner and kind'},'stable-id');
   assert.equal((await get(identity.userId,'memory','stable-id'))?.text,'correct owner and kind');
+});
+
+
+test('workspace owner authorization reads only the pinned owner privacy revision',async t=>{
+  const {sqlite,DB}=isolatedWorkspace();t.after(()=>sqlite.close());env.DB=DB;
+  assert.deepEqual({...await ownerWorkspaceAccess(identity)},{owner:identity.userId,privacyRevision:0});
+  await put(identity.userId,'privacy-revision',{revision:4},'privacy-revision:'+identity.userId);
+  await put(other.userId,'privacy-revision',{revision:20},'privacy-revision:'+other.userId);
+  assert.deepEqual({...await ownerWorkspaceAccess(identity)},{owner:identity.userId,privacyRevision:4});
+  await assert.rejects(ownerWorkspaceAccess(other),{status:403});
 });

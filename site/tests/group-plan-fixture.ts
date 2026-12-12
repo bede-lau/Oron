@@ -15,9 +15,11 @@ const {GET, POST} = await import('../app/api/[...path]/route.ts');
 export function groupPlanFixture() {
   const store = new DatabaseSync(':memory:');
   store.exec('CREATE TABLE records(id TEXT PRIMARY KEY, owner TEXT, kind TEXT, data TEXT, created_at INTEGER, updated_at INTEGER)');
+  store.exec('CREATE TABLE keys(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)');
   Object.assign(env, {GROUP_COORDINATION_PREVIEW:'true', GROUP_COORDINATION_PILOT_PARTICIPANTS:JSON.stringify(['sam','mira','jay','owner','member']), DB:{
     prepare: (sql: string) => ({bind: (...args: SQLInputValue[]) => ({
       first: async () => store.prepare(sql).get(...args) ?? null,
+      all: async () => ({results:store.prepare(sql).all(...args)}),
       run: async () => ({meta:{changes:store.prepare(sql).run(...args).changes}}),
     })}),
   }});
@@ -32,5 +34,5 @@ export function groupPlanFixture() {
       ? POST(new Request(url, {method:'POST', headers:{origin:'http://localhost','content-type':'application/json'}, body:JSON.stringify(body)}))
       : GET(new Request(url)));
   }
-  return {request, close:() => store.close()};
+  return {request, sqlite:store, close:() => store.close()};
 }

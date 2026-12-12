@@ -1,8 +1,9 @@
 import {HttpError} from './auth';
-import {db,keyGet,seal,unseal,type Data} from './store';
+import {db,seal,type Data} from './store';
 import {studentGmailDraftWriteEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {studentGoogleStatus,studentReadBinding,withStudentReadToken} from './student-google-calendar';
-import {authorizeCode,authorizeUrl,hash,randomSecret,studentGmailDraftWriteConfiguration} from './student-google-provider';
+import {authorizeCode,authorizeUrl,hash,studentGmailDraftWriteConfiguration} from './student-google-provider';
+import {gmailWriteCallbackInput,gmailWriteProof,googleWriteConfigurationWitness,loadGoogleReview,openGoogleReview,storeGoogleReview,type GoogleReviewSnapshot} from './student-google-review';
 import {savedGmailReplyDraftWitness,selectSavedGmailReplyDraft} from './student-gmail-reply-drafts';
 import {buildGmailReplyDraft,createStudentGmailDraft,verifyStudentGmailDraft,type GmailDraftExpectation} from './student-gmail-draft-provider';
 
@@ -12,7 +13,7 @@ type Proof={state:string;nonce:string;verifier:string};
 type Draft={expected:GmailDraftExpectation;sourceKey:string;sourceRevision:string;account:string;proof?:Proof;
  access?:string;accessUntil?:number;configuration?:string;draftId?:string;started?:number};
 type Envelope=Binding&{phase:Phase;revision:string;generation:string|null;expires:number;sealed:string};
-type Snapshot={raw:string|null;entry:Envelope|null};
+type Snapshot=GoogleReviewSnapshot<Envelope>;
 type Witness={sql:string;bindings:unknown[]};
 type Source=Awaited<ReturnType<typeof selectSavedGmailReplyDraft>>;
 
@@ -25,13 +26,8 @@ const wasAttempted=(phase:Phase)=>['checking','uncertain','verified'].includes(p
 async function permitted(g:StudentGrant){
  if(!studentGmailDraftWriteEnabled(g.actor)||!await studentGrantCurrent(g))throw unavailable();
 }
-async function load(key:string):Promise<Snapshot>{
- const raw=await keyGet(key);
- return {raw,entry:raw?JSON.parse(raw) as Envelope:null};
-}
-async function open(key:string,entry:Envelope){
- return JSON.parse(await unseal(entry.sealed,key)) as Draft;
-}
+const load=loadGoogleReview<Envelope>;
+const open=(key:string,entry:Envelope)=>openGoogleReview<Draft>(entry.sealed,key);
 async function connections(g:StudentGrant,metadataVersion:string,contentVersion?:string){
  await permitted(g);
  const content={...g,readService:'gmail-content' as const},metadata={...g,readService:'gmail' as const};
@@ -42,19 +38,11 @@ async function connections(g:StudentGrant,metadataVersion:string,contentVersion?
  if(left.sub!==right.sub)throw changed();
  return {subject:left.sub,contentVersion:version,sql:left.sql+right.sql,bindings:[...left.bindings,...right.bindings]};
 }
-async function projectWitness(){
- const c=studentGmailDraftWriteConfiguration();
- return hash(JSON.stringify([c.client,c.secret,c.project,c.ownerProject,c.scope,c.redirect]));
-}
+const projectWitness=()=>googleWriteConfigurationWitness(studentGmailDraftWriteConfiguration());
 async function persist(g:StudentGrant,key:string,s:Snapshot,phase:Phase,draft:Draft,binding:Binding,expires:number,...witnesses:Witness[]){
  await permitted(g);
  const entry:Envelope={phase,revision:crypto.randomUUID(),generation:g.generation,expires,sealed:await seal(JSON.stringify(draft),key),...binding};
- const raw=JSON.stringify(entry),grant=studentMutationGuard(g);
- const sql='INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?'+grant.sql+witnesses.map(w=>w.sql).join('')+
- ' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at';
- const result=await db().prepare(sql).bind(key,raw,Date.now(),key,s.raw,...grant.bindings,...witnesses.flatMap(w=>w.bindings)).run();
- if(!result.meta.changes)throw changed();
- return {entry,raw};
+ return storeGoogleReview(key,s.raw,entry,changed,[studentMutationGuard(g),...witnesses]);
 }
 function show(entry:Envelope,d:Draft,source?:Source){
  const phase=entry.phase==='exchange'?'oauth':entry.phase==='checking'&&!d.draftId&&Date.now()-(d.started??0)>25_000?'uncertain':entry.phase;
@@ -130,10 +118,9 @@ export async function studentGmailProviderDraft(g:StudentGrant,input:Data){
  if(op==='authorize'){
   if(record.phase!=='review')throw changed();
   const configuration=await projectWitness(),c=studentGmailDraftWriteConfiguration();
-  const state=await seal(JSON.stringify({key,revision:record.revision,expires:record.expires}),oauthContext(g));
-  const proof={state,nonce:randomSecret(),verifier:randomSecret()},data={...draft,proof,configuration};
+  const proof=await gmailWriteProof(key,record.revision,record.expires,oauthContext(g)),data={...draft,proof,configuration};
   await persist(g,key,snapshot,'oauth',data,binding,record.expires,identity,sourceGuard);
-  return {url:await authorizeUrl(c,state,proof.nonce,proof.verifier)};
+  return {url:await authorizeUrl(c,proof.state,proof.nonce,proof.verifier)};
  }
  if(op!=='create'||record.phase!=='ready'||!draft.access||!draft.accessUntil||draft.accessUntil<=Date.now()||draft.configuration!==await projectWitness())throw changed();
  const checkBeforeWrite={expected:draft.expected,sourceKey:draft.sourceKey,sourceRevision:draft.sourceRevision,account:draft.account,started:Date.now()};
@@ -159,14 +146,7 @@ export async function studentGmailProviderDraft(g:StudentGrant,input:Data){
 
 export async function studentGmailProviderDraftCallback(g:StudentGrant,url:URL){
  await permitted(g);
- const state=url.searchParams.get('state'),code=url.searchParams.get('code');
- let key:string;
- try{
-  if(!state||state.length>3000||url.searchParams.getAll('state').length!==1||!code||code.length>4096||url.searchParams.getAll('code').length!==1)throw changed();
-  const proof=JSON.parse(await unseal(state,oauthContext(g)));
-  if(typeof proof.key!=='string'||!proof.key.startsWith(prefix(g))||proof.expires<=Date.now())throw changed();
-  key=proof.key;
- }catch{throw changed();}
+ const {state,code,key}=await gmailWriteCallbackInput(url,oauthContext(g),prefix(g),changed);
  const snapshot=await load(key),entry=snapshot.entry;
  if(!entry||entry.phase!=='oauth'||entry.generation!==g.generation||entry.expires<=Date.now())throw changed();
  const draft=await open(key,entry),proof=draft.proof;
@@ -177,7 +157,7 @@ export async function studentGmailProviderDraftCallback(g:StudentGrant,url:URL){
  const sourceGuard=savedGmailReplyDraftWitness(g,draft.sourceKey,draft.sourceRevision);
  const clean:Draft={...draft};delete clean.proof;
  const claimed=await persist(g,key,snapshot,'exchange',clean,binding,entry.expires,identity,sourceGuard);
- const credentials=await authorizeCode(studentGmailDraftWriteConfiguration(),code!,proof.verifier,proof.nonce);
+ const credentials=await authorizeCode(studentGmailDraftWriteConfiguration(),code,proof.verifier,proof.nonce);
  if(credentials.sub!==identity.subject||draft.configuration!==await projectWitness()||Date.now()>=entry.expires)throw changed();
  await persist(g,key,claimed,'ready',{...clean,access:credentials.access,accessUntil:credentials.expires},binding,entry.expires,identity,sourceGuard);
 }

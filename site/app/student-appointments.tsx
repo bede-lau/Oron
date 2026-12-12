@@ -11,7 +11,7 @@ type AppointmentQuote=StudentAppointmentReview['quote'];
 type RescheduleReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;quote:AppointmentQuote;previous:AppointmentQuote};
 type CancellationReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;checkedAt?:number};
 type AppointmentReview=StudentAppointmentReview&{reschedule?:RescheduleReview;cancellation?:CancellationReview};
-type Snapshot={configured:boolean;reviews:AppointmentReview[];cancellationEnabled?:true};
+type Snapshot={configured:boolean;reviews:AppointmentReview[];cancellationEnabled?:true;recoveryAvailable?:true};
 type Availability={kind:'available'|'unavailable';date:string;slots:string[];checkedAt:number};
 type Change='approve'|'check'|'cancel';
 type CancellationAction='approve-cancellation'|'check-cancellation'|'discard-cancellation-review';
@@ -92,6 +92,15 @@ export default function StudentAppointments(){
   }catch(e){if(mounted.current&&sequence.current===current)await showError(e);}
   finally{if(mounted.current&&sequence.current===current)setLoading(false);}
  }
+ async function recoverConfirmed(){
+  if(busy.current||!view?.recoveryAvailable)return;
+  busy.current=true;setWorking(true);setError('');const current=++sequence.current;
+  try{
+   const snapshot=await post<Snapshot>({operation:'recover-confirmed'});
+   if(mounted.current&&sequence.current===current){setView(snapshot);setError('');}
+  }catch(reason){if(mounted.current&&sequence.current===current)await showError(reason);}
+  finally{busy.current=false;if(mounted.current)setWorking(false);}
+ }
  async function reviewTime(){
   if(busy.current||availability?.kind!=='available'||availability.date!==date||!availability.slots.includes(time))return;
   const target=reschedulingId?view?.reviews.find(row=>row.id===reschedulingId):undefined;
@@ -162,6 +171,10 @@ export default function StudentAppointments(){
   <p>Try a free appointment with a synthetic attendee in a private booking sandbox.</p>
   {error&&<p role="alert">{error}</p>}
   {view&&!view.configured&&<p role="status">The appointment sandbox is unavailable.</p>}
+  {view?.configured&&view.recoveryAvailable&&<section aria-label="Previous confirmed test appointment" className="space-y-2">
+   <p>A previously confirmed sandbox appointment can be recovered with its original receipt.</p>
+   <Button type="button" variant="outline" disabled={working} onClick={()=>void recoverConfirmed()}>Recover previous test appointment</Button>
+  </section>}
   {view?.configured&&reschedulingId===null&&<form className="grid gap-3" onSubmit={e=>{e.preventDefault();void lookup();}}>
    <label>Appointment date (UTC)<input type="date" required value={date} min={today} max={utcDay(clock+30*86400000)} disabled={working} onChange={e=>selectDate(e.target.value)}/></label>
    <Button type="submit" variant="outline" disabled={!date||loading||working}>{loading?'Checking availability…':'Check availability'}</Button>

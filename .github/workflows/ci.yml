@@ -37,14 +37,35 @@ jobs:
         run: npm run lint
       - name: Backend tests
         run: npm run test:backend
+      - name: Historical UI checks (headless WebKit, fixture transports)
+        run: |
+          npm ci --prefix ../agent-runtime-service --ignore-scripts
+          node ../agent-runtime-service/node_modules/playwright/cli.js install --with-deps webkit
+          node --test --test-concurrency=1 \
+            tests/historical-workspace-status.browser.mjs \
+            tests/historical-workspace-controls.browser.mjs \
+            tests/historical-student-ui-properties.browser.mjs
       - name: Unattended student check-ins and page watches (fixture transports)
         run: node --experimental-loader ./tests/node-loader.mjs --test --test-concurrency=2 ../scheduler-service/tests/*.integration.mjs
       - name: Evaluations (fixture providers)
         run: npm run test:evaluations
+      - name: Attachment routing and receipt recovery controls
+        working-directory: .
+        run: |
+          node --experimental-loader ./site/tests/node-loader.mjs evals/admission.mjs
+          node --experimental-loader ./site/tests/node-loader.mjs evals/recovery.mjs
       - name: Build
         run: npm run build
       - name: Compiled Worker application checks (fixture transports)
-        run: node --test tests/public-watch-workerd.e2e.mjs tests/student-google-workerd.e2e.mjs tests/private-providers-workerd.e2e.mjs tests/student-commitment-followup-workerd.e2e.mjs tests/vault-sync-workerd.e2e.mjs tests/vault-bridge.test.mjs
+        run: >-
+          node --test --test-concurrency=2
+          tests/public-watch-workerd.e2e.mjs tests/student-google-workerd.e2e.mjs tests/private-providers-workerd.e2e.mjs
+          tests/student-commitment-followup-workerd.e2e.mjs tests/vault-sync-workerd.e2e.mjs tests/vault-bridge.test.mjs
+          tests/calendar-continuation-workerd.e2e.mjs tests/workspace-forget-fence-workerd.e2e.mjs
+          tests/direct-forget-reads-workerd.e2e.mjs tests/conversation-erase-fence-workerd.e2e.mjs
+          tests/source-erase-recovery-workerd.e2e.mjs tests/workflow-read-privacy-workerd.e2e.mjs
+          tests/workflow-origin-erase-workerd.e2e.mjs tests/legacy-workflow-read-recovery-workerd.e2e.mjs
+          tests/legacy-workflow-turn-receipt-workerd.e2e.mjs
 
   services:
     name: Scheduler service and Telegram relay tests

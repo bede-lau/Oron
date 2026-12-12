@@ -1,3 +1,4 @@
+import {claimStudentModelSlot} from './student-model-quota';
 import {normalizeAction} from './actions-store';
 import type {CalendarAction} from './action-types';
 import {extractAttachmentEvent} from './attachment-calendar';
@@ -5,7 +6,7 @@ import {chatAttachmentMimeType,validateChatAttachments,validateChatAttachmentByt
 import {calendarLines,calendarText,calendarTimestamp} from './calendar-file';
 import {HttpError} from './auth';
 import {db,keyGet,seal,unseal,type Data} from './store';
-import {studentCaptureEnabled,studentGmailContentEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentCaptureGrantEnabled,studentGmailContentEnabled,studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {studentReadBinding} from './student-google-calendar';
 import {localDateTime,validClockTime,validTimeZone} from './schedule-time';
 import {readPublicEventSnapshot} from './calendar-event-link';
@@ -21,25 +22,20 @@ type DeadlineTicket={kind:'deadline-inspection'|'deadline-row'|'deadline-review'
 type Ticket=Omit<CapturePreview,'token'|'canCorrect'>&{kind?:'inspection'|'row';selectionRevision?:string;revision:string;eventId:string;stamp:number;readable:boolean;gmail?:GmailBinding};
 const types=new Map([['image/jpeg','jpg'],['image/png','png'],['application/pdf','pdf'],['text/plain','txt'],['text/csv','csv']]);
 const currentKey=(g:StudentGrant)=>'student-calendar-capture-review:'+g.scope;
-const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation]);
+const aad=(g:StudentGrant)=>JSON.stringify(['student-calendar-file',g.scope,g.generation,...(g.invitation?[g.invitation]:[])]);
 const stale=()=>new HttpError(409,'This review expired or changed. Select the attachment again.');
 async function permitted(g:StudentGrant){
- if(!studentCaptureEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar capture unavailable.');
+ if(!studentCaptureGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student calendar capture unavailable.');
 }
 async function marker(g:StudentGrant,previous:string|null,next:string){
  const guard=studentMutationGuard(g);
- if(!studentCaptureEnabled(g.actor))throw stale();
+ if(!studentCaptureGrantEnabled(g))throw stale();
  const result=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?${guard.sql} ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`)
   .bind(currentKey(g),next,Date.now(),currentKey(g),previous,...guard.bindings).run();
  if(!result.meta.changes)throw stale();
 }
 async function claimCaptureQuota(g:StudentGrant,now:number){
- const quota='student-calendar-limit:'+g.scope,slot=Math.floor(now/900_000),guard=studentMutationGuard(g);
- const claim=await db().prepare(`INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE 1=1${guard.sql}
-   ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(value,'$.slot')=? THEN json_set(value,'$.count',json_extract(value,'$.count')+1) ELSE excluded.value END,updated_at=excluded.updated_at
-   WHERE json_extract(value,'$.slot')<>? OR json_extract(value,'$.count')<8`)
-  .bind(quota,JSON.stringify({slot,count:1}),now,...guard.bindings,slot,slot).run();
- if(!claim.meta.changes)throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
+ if(!await claimStudentModelSlot('student-calendar-limit:'+g.scope,now,studentMutationGuard(g)))throw new HttpError(429,'Extraction is unavailable or the eight-per-quarter-hour limit was reached.');
 }
 function fieldsOf(input:Data):CaptureFields{
  if(typeof input?.title!=='string'||!input.title.trim()||typeof input.allDay!=='boolean'||typeof input.location!=='string')throw new HttpError(400,'Enter an event title and choose timed or all-day.');
@@ -68,7 +64,7 @@ async function current(g:StudentGrant,token:unknown){
  if(typeof t.kind==='string'&&t.kind.startsWith('deadline-'))throw stale();
  if(t.expires<=Date.now()||active!==t.revision&&!(t.kind==='row'&&t.selectionRevision===active))throw stale();
  if(t.gmail){
-  if(!studentGmailContentEnabled(g.actor)||!studentCaptureEnabled(g.actor))throw stale();
+  if(!studentGmailContentEnabled(g.actor)||!studentCaptureGrantEnabled(g))throw stale();
   const [content,metadata]=await Promise.all([
    studentReadBinding({...g,readService:'gmail-content'},t.gmail.version),
    studentReadBinding({...g,readService:'gmail'},t.gmail.metadataVersion),
@@ -155,11 +151,11 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
   const {workbookRows,eventRowFields}=await import('./calendar-workbook-rows');
   const source={name:upload.name,fingerprint};
   if(deadline){
-   if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Student study goals unavailable.');
+   if(!studentStudyGrantEnabled(g))throw new HttpError(404,'Student study goals unavailable.');
    const rows=await workbookRows(bytes,'deadline');
    const base:DeadlineTicket={kind:'deadline-inspection',revision,expires,source};
    const output={kind:'deadlines' as const,source,expires,token:await seal(JSON.stringify(base),aad(g)),rows:await Promise.all(rows.map(async row=>({sheet:row.sheet,row:row.row,title:row.title,due:row.due,token:await seal(JSON.stringify({...base,kind:'deadline-row',source:{...source,sheet:row.sheet,row:row.row},title:row.title,due:row.due}),aad(g))})))};
-   await permitted(g);if(!studentStudyEnabled(g.actor)||Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
+   await permitted(g);if(!studentStudyGrantEnabled(g)||Date.now()>=expires||await keyGet(currentKey(g))!==revision)throw stale();
    return output;
   }
   const rows=await workbookRows(bytes);
@@ -189,7 +185,7 @@ export async function extractStudentCalendar(g:StudentGrant,form:FormData){
   source:{name:upload.name,fingerprint}});
 }
 async function deadlineAction(g:StudentGrant,input:Data){
- await permitted(g);if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Student study goals unavailable.');
+ await permitted(g);if(!studentStudyGrantEnabled(g))throw new HttpError(404,'Student study goals unavailable.');
  const open=async(value:unknown)=>{try{if(typeof value!=='string'||value.length>15000)throw stale();return JSON.parse(await unseal(value,aad(g))) as DeadlineTicket;}catch{throw stale();}};
  const ticket=await open(input.token),now=Date.now();
  if(ticket.expires<=now||await keyGet(currentKey(g))!==ticket.revision)throw stale();
@@ -214,7 +210,7 @@ async function deadlineAction(g:StudentGrant,input:Data){
   await marker(g,ticket.revision,revision);
   const reviewed:DeadlineTicket={kind:'deadline-review',revision,reviewId,expires:ticket.expires,source:ticket.source,rows:selected};
   const token=await seal(JSON.stringify(reviewed),aad(g));await permitted(g);
-  if(!studentStudyEnabled(g.actor)||Date.now()>=ticket.expires||await keyGet(currentKey(g))!==revision)throw stale();
+  if(!studentStudyGrantEnabled(g)||Date.now()>=ticket.expires||await keyGet(currentKey(g))!==revision)throw stale();
   const rows=selected.map(row=>{
    const {schedule,title,timeZone}=row.fields;
    if(schedule.type!=='once')throw stale();
@@ -225,7 +221,7 @@ async function deadlineAction(g:StudentGrant,input:Data){
  if(input.operation!=='confirmDeadlines'||ticket.kind!=='deadline-review'||!ticket.reviewId||!ticket.rows?.length||Object.keys(input).some(k=>!['operation','token'].includes(k)))throw stale();
  const {savePrivateDeadlineBatch}=await import('./student-study-goals');
  const ids=await savePrivateDeadlineBatch(g,ticket.reviewId,ticket.revision,currentKey(g),ticket.expires,ticket.rows);
- await permitted(g);if(!studentStudyEnabled(g.actor)||await keyGet(currentKey(g))!==ticket.revision)throw stale();
+ await permitted(g);if(!studentStudyGrantEnabled(g)||await keyGet(currentKey(g))!==ticket.revision)throw stale();
  return {status:'saved' as const,ids};
 }
 async function publicEvent(g:StudentGrant,input:Data){
@@ -274,6 +270,18 @@ export async function changeStudentCalendar(g:StudentGrant,input:Data){
   const fields=fieldsOf(input.fields);
   const revision=crypto.randomUUID();
   await marker(g,t.revision,revision);return preview(g,{...t,revision,fields,question:null,draft:undefined});
+ }
+ if(input.operation==='saveEventReminder'){
+  if(input.approved!==true||Object.keys(input).some(key=>!['operation','approved','token'].includes(key))||
+   !studentStudyGrantEnabled(g)||t.gmail||t.kind||!t.fields||t.question||t.fields.allDay)throw stale();
+  const {title,start,timeZone}=t.fields;
+  const at=Date.parse(start),{date,time}=localDateTime(at,timeZone);
+  const {reviewStudyGoal,savePrivateDeadlineBatch}=await import('./student-study-goals');
+  const checked=await reviewStudyGoal(g,{title,nextStep:title,tone:'direct',timeZone,schedule:{type:'once',date,time}});
+  if(checked.nextDueAt!==at||checked.fields.title!==title)throw new HttpError(400,'Check the exact event title and start time before saving a reminder.');
+  const ids=await savePrivateDeadlineBatch(g,t.revision,t.revision,currentKey(g),t.expires,[{id:t.eventId,source:t.source,fields:checked.fields,nextDueAt:at}]);
+  await current(g,input.token);
+  return {status:'saved' as const,ids};
  }
  if(input.operation!=='export'||input.approved!==true||!t.fields||t.question)throw new HttpError(409,'Review the exact event and approve the calendar file.');
  const fields=t.fields,dates=fields.allDay?['DTSTART;VALUE=DATE:'+fields.start.replaceAll('-',''),'DTEND;VALUE=DATE:'+fields.end.replaceAll('-','')]:

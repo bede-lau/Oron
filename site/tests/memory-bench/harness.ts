@@ -34,7 +34,7 @@ export type ReadKind = 'memoryList' | 'wikiList' | 'priorSessionSearch' | 'workf
 export function persistentMemoryRead(sql: string, values: SQLInputValue[]): ReadKind | null {
   if (sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?')) return values[1] === 'memory' ? 'memoryList' : values[1] === 'wiki-page' ? 'wikiList' : null;
   // Same-chat search (older turns of the current conversation) is working context, not persistent memory, so it is never ablated.
-  if ((sql.includes("lower(json_extract(m.data,'$.content')) LIKE") || sql.includes("instr(lower(json_extract(m.data,'$.content')),?)>0")) && !sql.includes("m.data ->> '$.conversationId'=? AND m.id NOT IN")) return 'priorSessionSearch';
+  if (sql.includes("lower(json_extract(m.data,'$.content'))") && !sql.includes("m.data ->> '$.conversationId'=? AND m.id NOT IN")) return 'priorSessionSearch';
   if (sql.includes("kind='workflow-template-lifecycle' ORDER BY updated_at DESC LIMIT")) return 'workflowTemplates';
   return null;
 }

@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from './bounded-response-bytes';
 import {HttpError} from './auth';
 
 const endpoint='https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -17,15 +18,7 @@ async function readJsonBounded(response:Response):Promise<unknown>{
  const size=response.headers.get('content-length');
  if(size!==null&&(!/^\d+$/.test(size)||Number(size)>bodyLimit))throw eventChanged();
  if(!response.body)throw eventChanged();
- const reader=response.body.getReader(),chunks:Uint8Array[]=[];let total=0;
- try{
-  while(true){
-   const {done,value}=await reader.read();if(done)break;
-   total+=value.byteLength;if(total>bodyLimit){await reader.cancel();throw eventChanged();}
-   chunks.push(value);
-  }
- }finally{reader.releaseLock();}
- const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ const bytes=await readBoundedBodyBytes(response.body,bodyLimit,eventChanged,'release');
  try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)) as unknown;}
  catch{throw eventChanged();}
 }

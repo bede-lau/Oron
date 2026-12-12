@@ -1,12 +1,14 @@
 import {HttpError} from './auth';
-import {db,keyGet,seal,unseal} from './store';
-import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
+import {db,keyGet,seal} from './store';
+import {studentGoogleEnabled,studentGmailEnabled,studentGmailContentEnabled,studentContactsEnabled,studentGrantCurrent,studentMutationGuard,studentStudyEnabled,type StudentGrant} from './student-workspace';
 import {authorizeCode,authorizeUrl,clientProject,countPrimaryCalendar,hash,randomSecret,readPrimaryCalendar,renewTokens,studentGoogleConfiguration,type Credentials,type ReadService} from './student-google-provider';
+import {googleCallbackCode,loadGoogleReview,openGoogleReview,storeGoogleReview,type GoogleReviewSnapshot} from './student-google-review';
 
 type Pending={state:string;nonce:string;verifier:string};
 type Phase='oauth'|'exchange'|'review'|'connected';
-type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string};
-type Snapshot={raw:string|null;entry:Envelope|null};
+type DayBriefPreference={enabled:boolean;revision:string|null};
+type Envelope={phase:Phase;version:string;generation:string|null;config:string;until:number|null;subject?:string;refreshUntil?:number;sealed:string;dayBriefPreference?:DayBriefPreference};
+type Snapshot=GoogleReviewSnapshot<Envelope>;
 type ReadGrant=StudentGrant&{readService?:ReadService};
 const readPermissions={calendar:{prefix:'student-google-calendar:',enabled:studentGoogleEnabled},gmail:{prefix:'student-gmail:',enabled:studentGmailEnabled},'gmail-content':{prefix:'student-gmail-content:',enabled:studentGmailContentEnabled},contacts:{prefix:'student-contacts:',enabled:studentContactsEnabled}};
 const prefix=(g:ReadGrant)=>readPermissions[g.readService??'calendar'].prefix;
@@ -25,9 +27,7 @@ async function configured(g:ReadGrant){
  if(stored?.id&&clientProject(stored.id)!==config.ownerProject)throw new HttpError(503,'Choose an independent Google project for this student connection.');
  return {config,witness:await hash(JSON.stringify([config.client,config.redirect,config.secret]))};
 }
-async function snapshot(g:ReadGrant):Promise<Snapshot>{
- const raw=await keyGet(prefix(g)+g.scope);return {raw,entry:raw?JSON.parse(raw):null};
-}
+const snapshot=(g:ReadGrant)=>loadGoogleReview<Envelope>(prefix(g)+g.scope);
 async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null,extra:{sql:string;bindings:unknown[]}={sql:'',bindings:[]}){
  await ensure(g);
  const key=prefix(g)+g.scope,guard=studentMutationGuard(g);
@@ -38,14 +38,13 @@ async function replace(g:ReadGrant,previous:Snapshot,next:Envelope|null,extra:{s
   const [r]=await db().batch((g.readService??'calendar')==='calendar'?[erase,draft]:[erase]);
   if(!r.meta.changes)throw changed();return;
  }
- const raw=JSON.stringify(next);
  // The subject is an opaque digest and can belong to only one workspace.
  const ownSubject=" AND NOT EXISTS(SELECT 1 FROM keys WHERE key GLOB ? AND key<>? AND json_extract(value,'$.subject')=? AND (json_extract(value,'$.until') IS NULL OR json_extract(value,'$.until')>?))";
  const previousDeadline=next.phase==='oauth'?null:previous.entry?.until??null;
- const query='INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (? IS NULL OR ?>?)'+guard.sql+extra.sql+ownSubject+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at';
- const now=Date.now();
- const res=await db().prepare(query).bind(key,raw,now,key,previous.raw,previousDeadline,previousDeadline,now,...guard.bindings,...extra.bindings,prefix(g)+'*',key,next.subject??null,now).run();
- if(!res.meta.changes)throw changed();
+ await storeGoogleReview(key,previous.raw,next,changed,[
+  {sql:' AND (? IS NULL OR ?>?)',bindings:now=>[previousDeadline,previousDeadline,now]},guard,extra,
+  {sql:ownSubject,bindings:now=>[prefix(g)+'*',key,next.subject??null,now]},
+ ]);
 }
 function matches(entry:Envelope|null,g:ReadGrant,witness:string){
  return !!entry&&entry.generation===g.generation&&entry.config===witness&&(entry.until===null||entry.until>Date.now());
@@ -56,9 +55,7 @@ async function exact(g:ReadGrant,s:Snapshot,witness:string){
 async function encrypted(g:ReadGrant,value:Pending|Credentials){
  return seal(JSON.stringify(value),prefix(g)+g.scope);
 }
-async function contents<T>(g:ReadGrant,entry:Envelope):Promise<T>{
- return JSON.parse(await unseal(entry.sealed,prefix(g)+g.scope)) as T;
-}
+const contents=<T>(g:ReadGrant,entry:Envelope)=>openGoogleReview<T>(entry.sealed,prefix(g)+g.scope);
 export async function studentGoogleStatus(g:ReadGrant){
  await ensure(g);
  const s=await snapshot(g);
@@ -71,9 +68,22 @@ export async function studentGoogleStatus(g:ReadGrant){
  if(s.entry.config!==witness)return {phase:'stale' as const,version:s.entry.version};
  if(s.entry.phase==='connected'||s.entry.phase==='review'){
   const {sub}=await contents<Credentials>(g,s.entry);await exact(g,s,witness);
-  return {phase:s.entry.phase,version:s.entry.version,account:sub.slice(-6)};
+  return {phase:s.entry.phase,version:s.entry.version,account:sub.slice(-6),...( (g.readService??'calendar')==='calendar'?{dayBriefPreference:s.entry.dayBriefPreference??{enabled:false,revision:null}}:{})};
  }
  return {phase:'pending' as const,version:s.entry.version};
+}
+export async function setStudentCalendarDayBriefPreference(g:ReadGrant,input:{version:unknown;revision:unknown;enabled:unknown}){
+ if((g.readService??'calendar')!=='calendar'||!studentStudyEnabled(g.actor))throw unavailable();
+ const {witness}=await configured(g);
+ if(typeof input.enabled!=='boolean'||typeof input.version!=='string'||input.version.length>100||
+  input.revision!==null&&(typeof input.revision!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.revision)))throw new HttpError(400,'Choose the current Calendar preference.');
+ const s=await snapshot(g),entry=s.entry;
+ if(!entry||entry.phase!=='connected'||entry.version!==input.version||!matches(entry,g,witness))throw changed();
+ const current=entry.dayBriefPreference??{enabled:false,revision:null};
+ if(input.revision!==current.revision)throw changed();
+ const next={...entry,dayBriefPreference:{enabled:input.enabled,revision:crypto.randomUUID()}};
+ await replace(g,s,next);
+ return studentGoogleStatus(g);
 }
 export async function beginStudentGoogle(g:ReadGrant){
  const {config,witness}=await configured(g),s=await snapshot(g);
@@ -89,7 +99,7 @@ export async function callbackStudentGoogle(g:ReadGrant,url:URL){
  const flow=await contents<Pending>(g,entry);
  if(url.searchParams.getAll('state').length!==1||flow.state!==url.searchParams.get('state'))throw changed();
  if(url.searchParams.has('error')){await replace(g,s,null);throw new HttpError(400,'Google access was not granted.');}
- const code=url.searchParams.get('code');if(url.searchParams.getAll('code').length!==1||!code||code.length>4096)throw changed();
+ const code=googleCallbackCode(url,changed);
  const exchanging:Envelope={...entry,phase:'exchange',sealed:'',version:crypto.randomUUID()};
  await replace(g,s,exchanging);
  const reservation={raw:JSON.stringify(exchanging),entry:exchanging};

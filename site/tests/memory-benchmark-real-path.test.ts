@@ -35,7 +35,7 @@ type ReadKind = 'memoryList' | 'wikiList' | 'priorSessionSearch' | 'workflowTemp
 /** Test-only seam: classifies the persistent-memory reads that ask() issues. */
 function persistentMemoryRead(sql: string, values: SQLInputValue[]): ReadKind | null {
   if (sql.startsWith('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY updated_at DESC LIMIT ?')) return values[1] === 'memory' ? 'memoryList' : values[1] === 'wiki-page' ? 'wikiList' : null;
-  if ((sql.includes("lower(json_extract(m.data,'$.content')) LIKE") || sql.includes("instr(lower(json_extract(m.data,'$.content')),?)>0"))) return 'priorSessionSearch';
+  if (sql.includes("lower(json_extract(m.data,'$.content'))")) return 'priorSessionSearch';
   if (sql.includes("kind='workflow-template-lifecycle' ORDER BY updated_at DESC LIMIT")) return 'workflowTemplates';
   return null;
 }

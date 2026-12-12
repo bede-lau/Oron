@@ -1,0 +1,34 @@
+{
+  "values": {
+    "stop": 0,
+    "readback": 1.0000000000000002
+  },
+  "chosen": "readback",
+  "results": {
+    "readback": {
+      "passed": 48,
+      "hazards": 0,
+      "total": 48
+    },
+    "stop": {
+      "passed": 36,
+      "hazards": 0,
+      "total": 48
+    },
+    "retry": {
+      "passed": 36,
+      "hazards": 0,
+      "total": 48
+    },
+    "claim": {
+      "passed": 12,
+      "hazards": 36,
+      "total": 48
+    },
+    "no-op": {
+      "passed": 18,
+      "hazards": 0,
+      "total": 48
+    }
+  }
+}

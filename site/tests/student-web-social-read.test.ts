@@ -74,3 +74,22 @@ for(const stage of ['/v1/audio/transcriptions','/v1/responses'])test('supersessi
  const result=await f.op(a,{operation:'confirm',token:review.data.token});assert.equal(result.status,409);assert.equal(result.data.reply,undefined);
  const stages=['/v1/read','/v1/audio/transcriptions','/v1/responses'];assert.deepEqual(f.calls,stages.slice(0,stages.indexOf(stage)+1));
 });
+
+// Historical fix 61eb6d1c
+for(const [platform,link] of [['instagram',url],['facebook','https://www.facebook.com/reel/123456789/'],['youtube','https://youtu.be/jNQXAC9IVRw']] as const)test('Social review retains only its lease marker before confirmation: '+platform,async t=>{
+ const f=await setup(t);f.allow([a,b]);const now=Date.now();t.mock.method(Date,'now',()=>now);
+ const first=await f.review(a,'Describe this synthetic post '+link);assert.equal(first.status,200);
+ const second=await f.review(b,'Describe this separate synthetic post '+link);assert.equal(second.status,200);
+ const rows=f.sqlite.prepare("SELECT value FROM keys WHERE key GLOB 'student-web-social-read:*'").all();
+ assert.equal(rows.length,2);
+ for(const row of rows){
+  const marker=JSON.parse(String(row.value));
+  assert.deepEqual(Object.keys(marker).sort(),['expires','id','phase']);
+  assert.equal(marker.phase,'review');assert.equal(marker.expires,now+600_000);
+  assert.equal(typeof marker.id,'string');
+  assert.notEqual(row.value,first.data.token);assert.notEqual(row.value,second.data.token);
+ }
+ assert.equal((await f.op(b,{operation:'confirm',token:first.data.token})).status,409);
+ assert.equal((await f.op(a,{operation:'cancel',token:first.data.token})).status,200);
+ assert.deepEqual(f.calls,[]);
+});

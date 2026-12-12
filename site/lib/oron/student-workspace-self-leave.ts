@@ -19,6 +19,6 @@ export async function studentWorkspaceSelfLeave(g:StudentGrant,input:unknown){
  if(input.operation!=='leave'||Object.keys(input).length!==2||typeof input.token!=='string'||input.token.length>10000)throw new HttpError(400,'Use the workspace leave review controls.');
  let proof:unknown;try{proof=JSON.parse(await unseal(input.token,scope(g)));}catch{throw stale();}
  if(!valid(proof)||typeof proof.expires!=='number'||!Number.isFinite(proof.expires)||proof.expires<=Date.now()||!await studentGrantCurrent(g))throw stale();
- if(!await updateStudentAccess(g.owner,g.actor,false,g.generation))throw stale();
+ if(!await updateStudentAccess(g.owner,g.actor,false,g.generation,true))throw stale();
  return {status:'left' as const};
 }

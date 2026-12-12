@@ -134,3 +134,21 @@ test('explicit dates do not mask the declared calendar clock or range',()=>{
  assert.match(questionOf('Prepare a calendar event called Invalid for Saturday 28 November 2026 at 25 pm').question,/25 pm.*isn’t a valid time/);
  assert.equal(draftOf('Book dinner Friday 7 as "Quick dinner"').payload.start,'2026-10-23T19:00:00+01:00');
 });
+
+test('a numeric date clause ends the title while literal slash text stays in the title',()=>{
+ for(const date of ['7/11','07/11/26','07/11/2026']){
+  const {payload}=draftOf(`Book called QA for ${date} at 9am`);
+  assert.deepEqual([payload.title,payload.start],['QA','2026-11-07T09:00:00+00:00']);
+ }
+ const quotedTitles=[['"QA for 7/11"','QA for 7/11'],['“QA for 7/11”','QA for 7/11'],
+  ["'QA for 7/11'",'QA for 7/11'],['‘QA for 7/11’','QA for 7/11'],
+  ["'Rita's QA for 7/11'","Rita's QA for 7/11"],['‘Rita’s QA for 7/11’','Rita’s QA for 7/11']];
+ for(const [quoted,title] of quotedTitles){
+  const {payload}=draftOf(`Book meeting called ${quoted} for 8/11 at 9am`);
+  assert.deepEqual([payload.title,payload.start],[title,'2026-11-08T09:00:00+00:00'],quoted);
+ }
+ for(const title of ['QA for 30/02','Review for 7/11 points']){
+  const {payload}=draftOf(`Book meeting called ${title} on 2026-11-08 at 9am`);
+  assert.deepEqual([payload.title,payload.start],[title,'2026-11-08T09:00:00+00:00']);
+ }
+});

@@ -301,3 +301,28 @@ test('lost cancellation acknowledgement uses GET-only recovery; 404 and wrong-ID
   assert.equal(deletes.length,1);assert.equal((await f.state(b)).phase,'empty');
  }finally{globalThis.fetch=originalFetch;}
 });
+
+for(const status of [302,307,308])test('historical Calendar redirect receipt stays unverified for '+status,async t=>{
+ const f=await fixture(t),ready=await f.ready(),provider=globalThis.fetch;
+ const transport:{method:string;policy:RequestRedirect|undefined}[]=[];
+ let redirected=true;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(!url.pathname.startsWith('/calendar/v3/calendars/primary/events'))return provider(input,init);
+  transport.push({method:init?.method??'GET',policy:init?.redirect});
+  const response=await provider(input,init);
+  return redirected?new Response(response.body,{status,headers:{location:'https://calendar-fixture.example.invalid/unverified'}}):response;
+ };
+ const attempted=await f.op(a,{operation:'create',version:ready.version});
+ assert.equal(attempted.status,200);assert.equal(attempted.data.phase,'checking');
+ assert.equal(attempted.data.eventId,undefined);
+ assert.deepEqual(transport,[{method:'POST',policy:'manual'},{method:'GET',policy:'manual'}]);
+ assert.equal(f.inserts.length,1);
+ assert.equal((await f.op(a,{operation:'create',version:ready.version})).status,409);
+ assert.equal(transport.length,2);
+ redirected=false;
+ const waiting=await f.state(),verified=await f.op(a,{operation:'check',version:waiting.version});
+ assert.equal(verified.data.phase,'verified');assert.equal(verified.data.eventId,f.inserts[0].body.id);
+ assert.equal(f.inserts.length,1);
+ assert.deepEqual(transport[2],{method:'GET',policy:'manual'});
+});
