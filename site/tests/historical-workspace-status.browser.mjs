@@ -60,7 +60,7 @@ async function mount(t, source, apiPath, respond, timeZone = 'Europe/London') {
     },
   });
   const { code } = (Array.isArray(result) ? result[0] : result).output.find(part => part.isEntry);
-  const browser = await playwright.chromium.launch({ headless: true });
+  const browser = await playwright.webkit.launch({ headless: true });
   t.after(() => browser.close());
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: timeZone });
   const page = await context.newPage();

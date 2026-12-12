@@ -7,7 +7,7 @@ import { build } from 'vite';
 import { playwright } from './historical-ui-browser-fixture.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const baseline = '207ab0db74280fa97d62db186243e2be1005f0bf';
+const baseline = '5fb91a58f22b5fcc01b28689ecca85efef2e24dc';
 const files = ['attachment', 'message', 'avatar', 'field', 'radio-group', 'collapsible', 'alert-dialog'];
 const fixture = `
 import React, {useEffect} from 'react';

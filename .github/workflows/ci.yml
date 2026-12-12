@@ -40,7 +40,7 @@ jobs:
       - name: Historical browser checks (fixture transports)
         run: |
           npm ci --prefix ../agent-runtime-service --ignore-scripts
-          node ../agent-runtime-service/node_modules/playwright/cli.js install --with-deps chromium
+          node ../agent-runtime-service/node_modules/playwright/cli.js install --with-deps webkit
           node --test --test-concurrency=1 \
             tests/historical-workspace-status.browser.mjs \
             tests/historical-workspace-controls.browser.mjs \
