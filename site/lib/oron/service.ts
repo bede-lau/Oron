@@ -91,20 +91,24 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  // source refresh, delivery and time-sensitive jobs on every signed tick.
  if(budgeted){await proactiveEmail();await telegram();await sources();await delivery();await jobs();}
  const tasks=budgeted?[events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning]:[proactiveEmail,telegram,sources,delivery,jobs,events,whatsappAdvisories,voicePurge,telegramImagePurge,skillPurge,inbox,workflows,memoryLearning];
- if(schedulerCredential&&studentGroupNoticeCandidates().length)tasks.push(async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
+ // Cursor values identify slots, not ranks in this tick's changing list of eligible tasks.
+ const slots=tasks.map((_,index)=>index);
+ const optionalStart=slots.length;
+ function include(offset:number,work:()=>Promise<void>){slots.push(optionalStart+offset);tasks.push(work);}
+ if(schedulerCredential&&studentGroupNoticeCandidates().length)include(0,async()=>{result.groupNotices=await segment('student-group-notices',async()=>(await import('./group-notice-delivery')).tickGroupNotices(owner),{error:'Private group notices need attention.'});});
  const watchActors=schedulerCredential?await segment('student-watch-discovery',()=>studentWatchActors(owner),[]):configuredStudentWatchActors().filter(actor=>actor!==owner);
- if(watchActors.length)tasks.push(async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner,Date.now(),watchActors),{error:'Student watches need attention.'});});
- if(runtime().SITE_ORIGIN&&runtime().TOKEN_ENCRYPTION_KEY)tasks.push(async()=>{
+ if(watchActors.length)include(1,async()=>{result.studentWatches=await segment('student-watches',async()=>(await import('./student-public-watch')).tickStudentWatches(owner,Date.now(),watchActors),{error:'Student watches need attention.'});});
+ if(runtime().SITE_ORIGIN&&runtime().TOKEN_ENCRYPTION_KEY)include(2,async()=>{
   result.youtubePush=await segment('youtube-push',async()=>(await import('./youtube-websub')).maintainYouTubePush(owner),{error:'YouTube push subscriptions could not be checked.'});
  });
  const cursorKey='scheduler:segment-cursor:'+owner;
  let cursor=0;
  if(budgeted&&!overloaded()){
   const raw=await segment('scheduler-cursor',()=>keyGet(cursorKey),null);
-  const parsed=Number(raw);if(Number.isInteger(parsed)&&parsed>=0&&parsed<tasks.length)cursor=parsed;
+  const parsed=Number(raw);if(Number.isInteger(parsed)&&parsed>=0)cursor=Math.max(0,slots.findIndex(slot=>slot>=parsed));
   // Reserve a different starting point before work. A killed request or later D1
   // overload cannot keep restarting the same slow segment forever.
-  await segment('scheduler-cursor',()=>keySet(cursorKey,String((cursor+1)%tasks.length)),undefined);
+  await segment('scheduler-cursor',()=>keySet(cursorKey,String(slots[(cursor+1)%tasks.length])),undefined);
  }
  let completed=0;
  while(completed<tasks.length&&!overloaded()){
@@ -115,7 +119,7 @@ export async function serviceTick(owner:string,sourcePath:GoalRunSourcePath=GOAL
  }
  if(budgeted&&!overloaded()){
   const next=(cursor+completed)%tasks.length;
-  await segment('scheduler-cursor',()=>keySet(cursorKey,String(next)),undefined);
+  await segment('scheduler-cursor',()=>keySet(cursorKey,String(slots[next])),undefined);
   if(completed<tasks.length)result.deferred={remaining:tasks.length-completed};
  }
  // Upgrade work uses spare time and stays outside the delivery task cursor and response counts.

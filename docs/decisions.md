@@ -1435,6 +1435,10 @@ A name identifies a plan. It cannot make unrelated requirements part of that pla
 
 An owner can link a commitment after approving and completing the action. Waiting for another scheduler pass leaves the next reply out of date. Add an optional verified binding to the internal transaction proof. Save the acknowledgement and completed commitment together only if the exact receipt and all existing authority checks still hold. A verified send or task creation is insufficient when the owner wants a reply or task completion. Those conditions stay with the existing observers. No tool schema, provider, model or execution policy changes.
 
+### Keep scheduler positions stable as optional work changes
+
+A saved position in a compact list can silently change meaning when watch eligibility changes. In a signed fixture with one available task per wake, the last maintenance task never ran in 22 wakes. Reserve fixed numeric slots for optional work after the existing permanent prefix. Skip a missing slot forward on read. This preserves numeric storage and the no-option order, unlike storing handler names, and avoids running dummy jobs that would consume the only available turn. Existing values from a different list shape may change the first starting position once. No cursor grants authority to execute a task. Keep the existing registration and credential checks, reserve before work, and record the next position after the completed prefix.
+
 ## Draft a Google Task from a confirmed owner commitment
 
 A generic proposal would have to reconstruct private fields hidden from routing. Register a selection-only task tool with no model-supplied payload. Resolve the immediately confirmed or selected promise in storage and recheck its original source. Extend the action binding and execution guard registration so a task cannot run from an uncommitted review, closed promise or changed source. Reuse the existing Google Tasks provider, account inspection, approval and completion observer. Only an explicit request to track completion adds an observation. No permissions, delivery preferences or model settings change.

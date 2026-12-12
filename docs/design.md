@@ -1382,6 +1382,10 @@ Vary a named plan's verification clause through the signed owner web turn with t
 
 Run the isolated web readback and plan approval fixtures. Link after a verified Calendar result and after both Calendar and Gmail steps succeed. Verify the next reply and receipt links, including for a snoozed promise. Change a payload or receipt, remove a proof or withdraw one during the write. Force a storage error, check that both the acknowledgement and completion roll back, and retry without another provider write. A second condition before or after a named plan must keep the promise open.
 
+### Scheduler rotation and eligibility changes
+
+Reserve the successor of the first available task before work. After processing a nonempty prefix, save its next eligible slot. An overload after reservation leaves the rotation advanced. The deferral count includes eligible work only. A pre-existing numeric cursor may resume at a different position on the first wake. The signed scheduler regression changes watch membership over 22 exhausted-budget wakes. Verify maintenance is reached twice, only one eligible task consumes each remaining turn, and existing overload, delivery order and scheduled check-in tests still pass. The progress claim assumes serialized successful wakes and durable cursor updates. It does not promise provider completion.
+
 ## From a promise to a reviewed Google Task
 
 After confirmation or an explicit status lookup, ask to put that commitment in Google Tasks. Show a single review for the default list, with the saved title and due date and no private notes. Only start tracking when asked. Task creation leaves the promise open until a separate read proves completion. Exercise signed web requests with simulated Gmail, Notion, Drive and Tasks, including changed access, stale selections, missing reviews, repeat approvals, cross-chat duplicates, revoked tracking and expired credentials.

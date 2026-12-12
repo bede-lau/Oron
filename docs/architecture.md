@@ -1061,6 +1061,10 @@ The commitment policy checks the owner's full finish clause independently of the
 
 The outcome reader can return a verified binding within its private evidence guard. A direct effect requires an approved payload, exact target and verified provider receipt. A completed plan requires every action and its matching receipt, with the same transactional check used by scheduled settlement. The conversation transaction admits that proof and saves the reply, instruction and completion together. Pending results keep their existing recovery paths. A reply or Google Task completion always requires independent observation.
 
+### Scheduler rotation
+
+The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.
+
 ## Draft from a selected commitment
 
 The router offers prepare_commitment_task only for a current owner selection. The adapter resolves its confirmation, title, date and original evidence in storage. Both draft creation and the chat acknowledgement check the source and ownership. Execution requires a persisted review, the same open commitment and the original source and account. The existing Google Tasks action handles destination inspection, approval and reconciliation. An optional completion watch binds to the stored normalized payload and exact provider task.
