@@ -1336,6 +1336,10 @@ Verify with signed web and Telegram fixtures for independent channel grants, two
 
 Two different synthetic adult accounts review and approve free bookings. Drop one successful create response and one reschedule response. Reconcile through a read, check the provider's independent receipt and assert two creates, one update and no extra writes. Fail on image mismatch, test failure or skip. Stop the isolated containers on exit and leave the test network and stopped containers on the ephemeral runner until its lifetime ends.
 
+## Multi-step follow-up checks
+
+Use the isolated owner web turns in workflow-chat.test.ts. Put different pending drafts in two chats and ask about the remote plan by name. A short follow-up opens that draft, while an explicit latest-plan request opens the local draft. Check expiry, missing or replaced messages, cancellation, provider uncertainty, lost access and intervening topics. Verify the router receives no private plan details and the stored actions remain unchanged. The signed web route exercises separate Calendar and Gmail approvals with either, both or neither acknowledgement lost. It checks exact receipt links, repeated confirmation, and a status request 32 minutes later. A late status cannot switch to a different plan.
+
 ### F02 · Question, snapshot and action
 
 | Component | Contract and expected change | Protected boundary | Evidence |

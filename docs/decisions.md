@@ -1395,6 +1395,10 @@ Docker Desktop failed a bounded engine check and a direct socket ping. Keep Oron
 
 Run only on relevant pull requests or manual dispatch. The job needs read-only checkout, no hosted secrets and no deployed provider. Leave the laptop's Docker state alone. Exercise test bookings and a move without requesting a cancellation.
 
+## Preserve the selected plan across short follow-ups
+
+A named status from another conversation could be followed by a review of the newest local plan. Store a short-lived reference on the status reply and resolve the original run directly, even when newer plans exist. Repeating a title can be ambiguous and exposing private history to the selector is unnecessary. If the draft or check changed, request a fresh review. Execution still requires separate approval.
+
 ### 12 December · F02 private commitment questions in student chat
 
 [Taskwarrior](https://github.com/GothenburgBitFactory/taskwarrior/blob/develop/doc/man/task.1.in) provides status and due-date filters. [todo.txt](https://github.com/todotxt/todo.txt-cli/blob/master/USAGE.md) also supports text filtering. Use structured status and absolute deadlines for this workflow. Searching task text for a person's name could confuse the person responsible with someone mentioned in a note.

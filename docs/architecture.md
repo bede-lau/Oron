@@ -1025,6 +1025,10 @@ Student admission combines static and active invited access. The existing STUDEN
 
 The appointment workflow runs the existing signed student tests on a clean Ubuntu runner. Pull the MySQL and Easy!Appointments images by digest before constructing the internal Docker network. The current harness exposes only the loopback bridge with the test instance identity. No new app permission, connector, dependency or deployed service.
 
+## Resume a reviewed plan from its status
+
+A direct owner turn can refer to the immediately preceding plan status or review. The router sees an availability flag and a private placeholder. The server resolves the run, source conversation, original message pair, plan hash and revision from the saved reply. Every read checks current privacy, lineage, account and action state. A review also checks the displayed action, revision and kind. A receipt check cannot replace an approval. The original 15-minute deadline survives status refreshes. After expiry, a status request may freshly resolve a single plan in the current conversation. The preceding run ID can only veto a mismatch. An expired reference cannot reopen an approval or search a different conversation.
+
 ### F02 · Ask about unfinished work
 
 The existing signed web chat endpoint routes an explicit open-work question to a local projection before any conversation or model write. Read at most the current 100 goals in the caller's scope. Use the existing commitment lifecycle to distinguish an active private promise from a dismissed or completed one. Keep source evidence, account bindings, notifications and follow-up metadata out of the response. The current grant is rechecked after decryption.
