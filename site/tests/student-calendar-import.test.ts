@@ -119,3 +119,24 @@ test('a file preview prepared before forgetting cannot repopulate the pending re
  assert.equal(raced,true);assert.equal(late.status,409);assert.equal((await f.brief(one)).calendarVersion,null);
  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM keys WHERE key GLOB 'student-calendar-review:*'").get()?.n,0);
 });
+
+test('a timetable review that expires at the first database write imports nothing',async t=>{
+ const f=setup(t),r=await f.review(one,ics([regular('atomic','An expired seminar',1)]));
+ assert.equal(r.status,200);
+ const cutoff=Date.now()+600_000;
+ f.onNext('INSERT INTO keys(key,value,updated_at)',()=>{Date.now=()=>cutoff;});
+ assert.equal((await f.apply(one,r.data,[0])).status,409);
+ assert.equal(f.sqlite.prepare("SELECT count(*) AS n FROM keys WHERE key GLOB 'student-calendar:*'").get()?.n,0);
+});
+
+test('a forget review expiring at the write keeps the confirmed timetable intact',async t=>{
+ const f=setup(t),r=await f.review(one,ics([regular('keep','Keep this tutorial',1)]));
+ assert.equal((await f.apply(one,r.data,[0])).status,200);
+ const version=(await f.brief(one)).calendarVersion;
+ const removal=await f.op<{token:string}>(one,{operation:'reviewForget',version});
+ assert.equal(removal.status,200);
+ const cutoff=Date.now()+600_000;
+ f.onNext('UPDATE keys SET value=',()=>{Date.now=()=>cutoff;});
+ assert.equal((await f.op(one,{operation:'confirmForget',token:removal.data.token})).status,409);
+ assert.match((await f.brief(one)).message,/Keep this tutorial/);
+});

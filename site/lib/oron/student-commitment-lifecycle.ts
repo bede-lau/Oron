@@ -3,15 +3,17 @@ import {exactReminderTime} from './commitment-conversation';
 import {validTimeZone,zonedTimeToUtc} from './schedule-time';
 import {literalPerson,type CommitmentFields,type PublicDeadlineEvidence} from './student-commitment-capture';
 import {studyGoalView,type StudentStudyGoal} from './student-study-goals';
-import {studentMutationGuard,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentMutationGuard,type StudentGrant} from './student-workspace';
 import {db,get,keyGet,seal,unseal,type Data} from './store';
 
 type Action='edit'|'complete'|'dismiss'|'forget';
 export type CommitmentItem={id:string;version:string;gmailSource?:true;source?:PublicDeadlineEvidence;fields:CommitmentFields;deadlineAt:number;overdue:boolean;status:'Unfinished'|'Completed'|'Dismissed'};
 export type CommitmentChangeReview={id:string;version:string;review:string;token:string;action:Action;fields:CommitmentFields};
-type Draft={version:string;action:Action;fields:CommitmentFields;at:number|null;expires:number;generation:string|null};
+type Draft={version:string;action:Action;fields:CommitmentFields;at:number|null;expires:number;generation:string|null;invitation?:string};
 const kind='student-study-goal',removed=kind+'-removed';
 const stale=()=>new HttpError(409,'This commitment or its review changed. Refresh your day and review it again.');
+const reviewContext=(g:StudentGrant,id:string,review:string)=>g.invitation?JSON.stringify(['student-commitment-review-v2',g.scope,id,review,g.invitation,g.generation]):g.scope+':commitment-review:'+id+review;
+export const studentReminderCursorContext=(g:StudentGrant,key:string,channel:string)=>g.invitation?JSON.stringify([key,g.generation,channel,g.invitation]):JSON.stringify([key,g.generation,channel]);
 
 export function commitmentItem(g:StudentStudyGoal,now=Date.now()):CommitmentItem|null{
  if(!g.commitment||g.schedule.type!=='once')return null;
@@ -51,26 +53,27 @@ export async function reviewCommitmentChange(g:StudentGrant,input:Data,now=Date.
   }
  }
  const review=crypto.randomUUID(),guard=studentMutationGuard(g);
- const draft:Draft={version,fields,at,action,generation:g.generation,expires:now+600_000};
- const encrypted=await seal(JSON.stringify(draft),g.scope+':commitment-review:'+id+review);
- const result=await db().prepare("UPDATE records SET data=json_set(data,'$.commitmentReview',?) WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=?"+guard.sql)
-  .bind(review,g.scope,kind,id,version,...guard.bindings).run();
+ const draft:Draft={version,fields,at,action,generation:g.generation,expires:now+600_000,...(g.invitation?{invitation:g.invitation}:{})};
+ const encrypted=await seal(JSON.stringify(draft),reviewContext(g,id,review));
+ const result=await db().prepare("UPDATE records SET data=json_set(data,'$.commitmentReview',?) WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND ?>round(unixepoch('subsec')*1000)"+guard.sql)
+  .bind(review,g.scope,kind,id,version,draft.expires,...guard.bindings).run();
  if(!result.meta.changes)throw stale();
  return {id,version,review,token:encrypted,action,fields};
 }
 export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date.now()){
  const {id,version,review,token}=input;
  if(typeof id!=='string'||typeof version!=='string'||typeof review!=='string'||typeof token!=='string'||token.length>8000)throw stale();
+ if(!await studentGrantCurrent(g))throw stale();
  let draft:Draft;
- try{draft=JSON.parse(await unseal(token,g.scope+':commitment-review:'+id+review));}catch{throw stale();}
- if(draft.version!==version||draft.generation!==g.generation)throw stale();
- const accepted=async()=>[await get(g.scope,kind,id),await get(g.scope,removed,id)].some(row=>row?.commitmentReceipt===review&&row.receiptGeneration===g.generation);
+ try{draft=JSON.parse(await unseal(token,reviewContext(g,id,review)));}catch{throw stale();}
+ if(draft.version!==version||draft.generation!==g.generation||draft.invitation!==g.invitation)throw stale();
+ const accepted=async()=>[await get(g.scope,kind,id),await get(g.scope,removed,id)].some(row=>row?.commitmentReceipt===review&&row.receiptGeneration===g.generation&&row.receiptInvitation===g.invitation);
  const row=await get(g.scope,kind,id);
  // An exact retry may acknowledge a completed action after the preview expires.
  if(!row||row.commitmentReview!==review||row.version!==version||draft.expires<=now){if(await accepted())return {saved:true};throw stale();}
  const goal=await studyGoalView(g,row,now),current=commitmentItem(goal);
  if(!current)throw stale();
- const {fields,action}=draft,guard=studentMutationGuard(g),receipt={commitmentReceipt:review,receiptGeneration:g.generation};
+ const {fields,action}=draft,guard=studentMutationGuard(g),receipt={commitmentReceipt:review,receiptGeneration:g.generation,...(g.invitation?{receiptInvitation:g.invitation}:{})};
  let resultData:Data=receipt;
  if(action!=='forget'){
   const active=action==='edit';
@@ -81,34 +84,36 @@ export async function confirmCommitmentChange(g:StudentGrant,input:Data,now=Date
  }
  // Older browser reschedule reviews were encrypted without a queryable target ID.
  const cursor='student-reminder-chat:web:'+g.scope,raw=await keyGet(cursor);
- let legacy:string|null=null;
- if(raw)try{
-  const old=JSON.parse(raw);
-  if(action==='forget'&&!old.sealed&&!old.targetId&&old.savedVersion)legacy=raw;
-  else if(old.sealed&&!old.targetId&&old.generation===g.generation){
-   const pending=JSON.parse(await unseal(old.sealed,JSON.stringify([cursor,g.generation,'web'])));
-   if(pending.target?.id===id)legacy=raw;
-   else if(action==='forget'&&pending.commitmentFields&&pending.token){
-    const original=JSON.parse(await unseal(pending.token,g.scope+':study-goal:review'));
-    if(original.id===id)legacy=raw;
+ let legacy:string|null=null,old:Record<string,unknown>|null=null;
+ if(raw){
+  try{old=JSON.parse(raw) as Record<string,unknown>;}catch{legacy=raw;}
+  if(old)try{
+   if(old.invitation===g.invitation&&old.generation===g.generation&&action==='forget'&&!old.sealed&&!old.targetId&&old.savedVersion)legacy=raw;
+   else if(old.invitation===g.invitation&&old.sealed&&!old.targetId&&old.generation===g.generation&&typeof old.sealed==='string'){
+    const pending=JSON.parse(await unseal(old.sealed,studentReminderCursorContext(g,cursor,'web')));
+    if(pending.target?.id===id)legacy=raw;
+    else if(action==='forget'&&pending.commitmentFields&&pending.token){
+     const original=JSON.parse(await unseal(pending.token,g.scope+':study-goal:review'));
+     if(original.id===id)legacy=raw;
+    }
    }
+  }catch{
+   // Only the exact matching grant context owns this unreadable legacy cursor.
+   if(old&&old.invitation===g.invitation&&old.generation===g.generation&&typeof old.sealed==='string')legacy=raw;
   }
- }catch{
-  // An unreadable draft belongs to this workspace and cannot be resumed. Only
-  // invalidate that exact cursor so a new draft in another tab survives.
-  legacy=raw;
  }
  const writeAt=Math.max(now,Date.now());
  const deadlineChanged=fields.date!==current.fields.date||fields.time!==current.fields.time||fields.timeZone!==current.fields.timeZone;
- if(draft.expires<=writeAt||(action==='edit'&&deadlineChanged&&zonedTimeToUtc(fields.date,fields.time,fields.timeZone)<=writeAt)||(action==='edit'&&draft.at!==null&&draft.at!==goal.nextDueAt&&draft.at<=writeAt)){
+ const writeDeadline=Math.min(draft.expires,...(action==='edit'&&deadlineChanged?[zonedTimeToUtc(fields.date,fields.time,fields.timeZone)]:[]),...(action==='edit'&&draft.at!==null&&draft.at!==goal.nextDueAt?[draft.at]:[]));
+ if(writeDeadline<=writeAt){
   if(await accepted())return {saved:true};
   throw stale();
  }
  const changed=await db().batch([
-  db().prepare("UPDATE records SET kind=?,data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.commitmentReview')=?"+guard.sql)
-   .bind(action==='forget'?removed:kind,JSON.stringify(resultData),writeAt,g.scope,kind,id,version,review,...guard.bindings),
-  db().prepare("DELETE FROM keys WHERE key=? AND (value=? OR CASE WHEN json_valid(value) THEN json_extract(value,'$.targetId') END=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND json_extract(data,'$.commitmentReceipt')=?)"+guard.sql)
-   .bind(cursor,legacy,id,g.scope,id,review,...guard.bindings),
+  db().prepare("UPDATE records SET kind=?,data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND json_extract(data,'$.version')=? AND json_extract(data,'$.commitmentReview')=? AND ?>round(unixepoch('subsec')*1000)"+guard.sql)
+   .bind(action==='forget'?removed:kind,JSON.stringify(resultData),writeAt,g.scope,kind,id,version,review,writeDeadline,...guard.bindings),
+  db().prepare("DELETE FROM keys WHERE key=? AND (value=? OR CASE WHEN json_valid(value) THEN json_extract(value,'$.targetId') END=?) AND EXISTS (SELECT 1 FROM records WHERE owner=? AND id=? AND json_extract(data,'$.commitmentReceipt')=? AND json_extract(data,'$.receiptGeneration') IS ? AND json_extract(data,'$.receiptInvitation') IS ?)"+guard.sql)
+   .bind(cursor,legacy,id,g.scope,id,review,g.generation,g.invitation??null,...guard.bindings),
  ]);
  if(!changed[0].meta.changes&&!await accepted())throw stale();
  return {saved:true};

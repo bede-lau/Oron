@@ -1,6 +1,6 @@
 import {db,keyGet,runtime,seal,unseal,type Data} from './store';
 import {studentDeliveryBinding,studentDeliveryGuard,type StudentDeliveryBinding} from './student-telegram';
-import {studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {studentDayTurn} from './student-reminder-brief';
 import {studentNotificationPolicy} from './student-notification-preferences';
 import {openaiTranscriptionAdapter,transcriptLooksLikeApproval,VOICE_LIMITS} from './voice-input';
@@ -13,14 +13,14 @@ const guidance='Type “voice reminder” to send your next voice note to OpenAI
 const commitmentGuidance='Type “voice commitment” to send your next voice note to OpenAI for a private commitment review.';
 const unusable='I couldn’t use that voice note. Type a reminder, or type “voice reminder” and send a new Ogg/Opus or M4A/AAC note under one minute.';
 type Purpose='reminder'|'commitment';
-type Permission={phase:'armed'|'used'|'cancelled';purpose?:Purpose;link:string;generation:string|null;update:number;opened:number;expires:number;version:string;commitment?:string};
+type Permission={invitation?:string;phase:'armed'|'used'|'cancelled';purpose?:Purpose;link:string;generation:string|null;update:number;opened:number;expires:number;version:string;commitment?:string};
 type Download=(id:string,unique:string,declaredSize:number|null,limit:number,stillCurrent:()=>Promise<boolean>)=>Promise<Uint8Array>;
 const permissionPurpose=(p:Permission):Purpose=>p.purpose??'reminder';
 const commitmentAad=(g:StudentGrant,p:Permission)=>JSON.stringify([g.scope,'student-voice-commitment',p.link,p.version]);
 const unavailableCommitment=()=>new HttpError(409,'No voice commitment is ready. Type “voice commitment” in your linked Telegram chat to send a new note.');
 function markerGuard(key:string,raw:string,expires:number){
  // The DB clock also fences an authorization expiring while a statement is waiting.
- return {sql:' AND (SELECT value FROM keys WHERE key=?)=? AND unixepoch()*1000<CAST(? AS INTEGER)',bindings:[key,raw,String(expires)]};
+ return {sql:' AND (SELECT value FROM keys WHERE key=?)=? AND round(unixepoch(\'subsec\')*1000)<CAST(? AS INTEGER)',bindings:[key,raw,String(expires)]};
 }
 async function isCurrent(g:StudentGrant,b:StudentDeliveryBinding,key:string,raw:string,expires:number){
  if(Date.now()>=expires)return false;
@@ -31,7 +31,7 @@ async function openPermission(g:StudentGrant,b:StudentDeliveryBinding,id:number,
  const key=consent(g),raw=await keyGet(key),old:Permission|null=raw?JSON.parse(raw):null,guard=studentDeliveryGuard(g,b);
  if(!arm&&old&&permissionPurpose(old)!==purpose)return null;
  if(old?.link===b.version&&old.update>=id)return null;
- const now=Date.now(),value:Permission={phase:arm?'armed':'cancelled',purpose,link:b.version,generation:g.generation,update:id,opened:now,expires:now+10*minute,version:crypto.randomUUID()};
+ const now=Date.now(),value:Permission={invitation:g.invitation,phase:arm?'armed':'cancelled',purpose,link:b.version,generation:g.generation,update:id,opened:now,expires:now+10*minute,version:crypto.randomUUID()};
  const saved=JSON.stringify(value);
  const write=db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
   .bind(key,saved,now,key,raw,...guard.bindings);
@@ -82,15 +82,15 @@ export async function studentVoiceReminder(g:StudentGrant,b:StudentDeliveryBindi
  if(typeof m.text==='string'){
   if(/^voice reminder[.!]?$/i.test(m.text.trim()))return Date.now()-m.date*1000>10*minute?guidance:openPermission(g,b,id,true);
   if(/^cancel voice reminder[.!]?$/i.test(m.text.trim()))return openPermission(g,b,id,false,'reminder');
-  if(/^voice commitment[.!]?$/i.test(m.text.trim()))return !studentStudyEnabled(g.actor)?null:Date.now()-m.date*1000>10*minute?commitmentGuidance:openPermission(g,b,id,true,'commitment');
+  if(/^voice commitment[.!]?$/i.test(m.text.trim()))return !studentStudyGrantEnabled(g)?null:Date.now()-m.date*1000>10*minute?commitmentGuidance:openPermission(g,b,id,true,'commitment');
   if(/^cancel voice commitment[.!]?$/i.test(m.text.trim()))return openPermission(g,b,id,false,'commitment');
   if(/^cancel reminder[.!]?$/i.test(m.text.trim()))await openPermission(g,b,id,false);
   return null;
  }
  const now=Date.now(),key=consent(g),raw=await keyGet(key),p:Permission|null=raw?JSON.parse(raw):null;
- if(!p||p.phase!=='armed'||p.link!==b.version||p.generation!==g.generation||p.expires<=now||p.update>=id)return guidance;
+ if(!p||p.phase!=='armed'||p.link!==b.version||p.generation!==g.generation||p.invitation!==g.invitation||p.expires<=now||p.update>=id)return guidance;
  const commitment=permissionPurpose(p)==='commitment';
- if(commitment&&!studentStudyEnabled(g.actor))return null;
+ if(commitment&&!studentStudyGrantEnabled(g))return null;
  const cannotUse=commitment?'I couldn’t use that voice note. '+commitmentGuidance:unusable;
  if(m.date<Math.floor(p.opened/1000)||now-m.date*1000>10*minute||!Number.isSafeInteger(m.message_id)||m.message_id<=0)return guidance;
  const taken=JSON.stringify({...p,phase:'used',update:id,version:crypto.randomUUID()}),guard=studentDeliveryGuard(g,b);
@@ -99,7 +99,7 @@ export async function studentVoiceReminder(g:StudentGrant,b:StudentDeliveryBindi
  const input=voiceInfo(m);if(!input)return cannotUse;
  if(!runtime().OPENAI_API_KEY)return commitment?'Voice transcription is unavailable. Type the commitment in Your day.':'Voice transcription is unavailable. Type your reminder here.';
  if(!await usage(g,b,key,taken,input.unique,now))return commitment?'This note was already used, or your voice limit was reached. Type the commitment in Your day.':'This note was already used, or your voice limit was reached. Type the reminder instead.';
- const current=async()=> (!commitment||studentStudyEnabled(g.actor))&&await isCurrent(g,b,key,taken,p.expires);
+ const current=async()=> (!commitment||studentStudyGrantEnabled(g))&&await isCurrent(g,b,key,taken,p.expires);
  try{
   const audio=await download(input.id,input.unique,input.size,maxBytes,current);
   if(!await current())return null;
@@ -122,7 +122,7 @@ export async function studentVoiceReminder(g:StudentGrant,b:StudentDeliveryBindi
    const ready=JSON.stringify({...used,commitment:candidate}),source=markerGuard(key,taken,p.expires);
    const saved=await db().prepare('UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=?'+guard.sql+source.sql)
     .bind(ready,now,key,taken,...guard.bindings,...source.bindings).run();
-   return saved.meta.changes&&studentStudyEnabled(g.actor)&&await isCurrent(g,b,key,ready,p.expires)?'A voice commitment is ready for review in Your day.':null;
+   return saved.meta.changes&&studentStudyGrantEnabled(g)&&await isCurrent(g,b,key,ready,p.expires)?'A voice commitment is ready for review in Your day.':null;
   }
   if(transcriptLooksLikeApproval(text))return 'A voice note can only start a reminder. Type “confirm reminder” after reviewing its task, date and time.';
   if(!/^(?:please )?remind me to\b/i.test(text))return 'Start the note with “Remind me to”, or type your reminder here.';
@@ -133,9 +133,9 @@ export async function studentVoiceReminder(g:StudentGrant,b:StudentDeliveryBindi
  }catch{return await current()?cannotUse:null;}
 }
 export async function loadStudentVoiceCommitment(g:StudentGrant):Promise<{text:string}>{
- if(!studentStudyEnabled(g.actor))throw new HttpError(404,'Voice commitments are unavailable in this workspace.');
+ if(!studentStudyGrantEnabled(g))throw new HttpError(404,'Voice commitments are unavailable in this workspace.');
  const key=consent(g),raw=await keyGet(key),p:Permission|null=raw?JSON.parse(raw):null;
- if(!raw||!p||permissionPurpose(p)!=='commitment'||p.phase!=='used'||p.generation!==g.generation||typeof p.commitment!=='string'||p.expires<=Date.now())throw unavailableCommitment();
+ if(!raw||!p||permissionPurpose(p)!=='commitment'||p.phase!=='used'||p.generation!==g.generation||p.invitation!==g.invitation||typeof p.commitment!=='string'||p.expires<=Date.now())throw unavailableCommitment();
  const binding=await studentDeliveryBinding(g);
  if(!binding||binding.version!==p.link||!await isCurrent(g,binding,key,raw,p.expires))throw unavailableCommitment();
  let candidate:unknown;
@@ -143,7 +143,7 @@ export async function loadStudentVoiceCommitment(g:StudentGrant):Promise<{text:s
  if(!candidate||typeof candidate!=='object'||Array.isArray(candidate))throw unavailableCommitment();
  const value=candidate as Record<string,unknown>;
  if(Object.keys(value).some(k=>!['text','link','generation','expires'].includes(k))||typeof value.text!=='string'||value.text.length>600||!startsStudentCommitment(value.text)||value.link!==p.link||value.generation!==g.generation||value.expires!==p.expires)throw unavailableCommitment();
- if(!studentStudyEnabled(g.actor)||!await isCurrent(g,binding,key,raw,p.expires))throw unavailableCommitment();
+ if(!studentStudyGrantEnabled(g)||!await isCurrent(g,binding,key,raw,p.expires))throw unavailableCommitment();
  return {text:value.text};
 }
 export const purgeStudentVoiceState=(now:number)=>db().prepare("DELETE FROM keys WHERE (key GLOB 'student-voice-consent:*' AND json_extract(value,'$.expires')<=?) OR ((key GLOB 'student-voice-use:*' OR key GLOB 'student-voice-digest:*') AND updated_at<=?)").bind(now,now-day).run();

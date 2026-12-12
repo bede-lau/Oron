@@ -6,7 +6,7 @@ import {studentGrantCurrent,studentMutationGuard,studentStudyGrantEnabled,type S
 
 type Event={uid:string;sequence:number;title:string;start:number|null;end:number|null;date:string|null;endDate:string|null;cancelled:boolean};
 type Saved=Event&{file:string};
-type Draft={events:Event[];file:string;base:string|null;generation:string|null;expires:number;zone:string};
+type Draft={invitation?:string;events:Event[];file:string;base:string|null;generation:string|null;expires:number;zone:string};
 type View={index:number;title:string;start:number|null;end:number|null;date:string|null;endDate:string|null;cancelled:boolean;sequence:number};
 const cap=64_000, maxEvents=80;
 const stateKey=(g:StudentGrant)=>'student-calendar:'+g.scope;
@@ -115,7 +115,7 @@ export async function reviewCalendarFile(g:StudentGrant,file:string,raw:string,z
   return true;
  });
  const token=crypto.randomUUID(),expires=Date.now()+10*60_000,key=reviewKey(g);
- const draft:Draft={events,file:source,base:state.version,generation:g.generation,expires,zone};
+ const draft:Draft={events,file:source,base:state.version,generation:g.generation,invitation:g.invitation,expires,zone};
  const sealed=await seal(JSON.stringify(draft),key),guard=studentMutationGuard(g);
  const saved=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at').bind(key,JSON.stringify({token,expires,sealed}),Date.now(),stateKey(g),state.raw,...guard.bindings).run();
  if(!saved.meta.changes)throw conflict();
@@ -126,7 +126,7 @@ export async function resolveCalendarFile(g:StudentGrant,token:unknown,selected:
  if(!record||typeof token!=='string'||record.token!==token||record.expires<=Date.now())throw conflict();
  if(record.operation==='forget')throw conflict();
  const proposal=JSON.parse(await unseal(record.sealed,key)) as Draft;
- if(proposal.generation!==g.generation)throw conflict();
+ if(proposal.generation!==g.generation||proposal.invitation!==g.invitation||proposal.expires!==record.expires)throw conflict();
  const guard=studentMutationGuard(g),clear=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,raw,...guard.bindings);
  if(cancel){if(!(await clear.run()).meta.changes)throw conflict();return {status:'cancelled'};}
  if(!Array.isArray(selected)||!selected.length||selected.length>maxEvents||new Set(selected).size!==selected.length||selected.some(i=>!Number.isSafeInteger(i)||i<0||i>=proposal.events.length))throw new HttpError(400,'Choose at least one reviewed event.');
@@ -135,15 +135,15 @@ export async function resolveCalendarFile(g:StudentGrant,token:unknown,selected:
  for(const i of selected){const e=proposal.events[i];events.set(e.uid,{...e,file:proposal.file});}
  if(events.size>300)throw new HttpError(400,'This workspace supports up to 300 imported event identities.');
  const stateId=stateKey(g),value=JSON.stringify({version:crypto.randomUUID(),sealed:await seal(JSON.stringify([...events.values()]),stateId)});
- const write=db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (SELECT value FROM keys WHERE key=?)=?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
-  .bind(stateId,value,Date.now(),stateId,state.raw,key,raw,...guard.bindings);
+ const write=db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?) IS ? AND (SELECT value FROM keys WHERE key=?)=? AND ?>round(unixepoch(\'subsec\')*1000)'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
+  .bind(stateId,value,Date.now(),stateId,state.raw,key,raw,proposal.expires,...guard.bindings);
  const [saved]=await db().batch([write,clear]);if(!saved.meta.changes)throw conflict();
  return {status:'imported',count:selected.length};
 }
 export async function reviewForgetCalendar(g:StudentGrant,version:unknown){
  await current(g);const state=await load(g);if(!state.events.length||typeof version!=='string'||state.version!==version)throw conflict();
  const token=crypto.randomUUID(),expires=Date.now()+10*60_000,guard=studentMutationGuard(g);
- const raw=JSON.stringify({operation:'forget',token,expires,base:version,generation:g.generation});
+ const raw=JSON.stringify({operation:'forget',token,expires,base:version,generation:g.generation,invitation:g.invitation});
  // Replacing the single pending import also discards its unselected event text.
  const write=await db().prepare('INSERT INTO keys(key,value,updated_at) SELECT ?,?,? WHERE (SELECT value FROM keys WHERE key=?)=?'+guard.sql+' ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')
   .bind(reviewKey(g),raw,Date.now(),stateKey(g),state.raw,...guard.bindings).run();
@@ -152,14 +152,14 @@ export async function reviewForgetCalendar(g:StudentGrant,version:unknown){
 }
 export async function resolveForgetCalendar(g:StudentGrant,token:unknown,confirm:boolean){
  await current(g);const key=reviewKey(g),id=stateKey(g),raw=await keyGet(key),review=raw?JSON.parse(raw):null;
- if(!review||review.operation!=='forget'||typeof token!=='string'||review.token!==token||review.expires<=Date.now()||review.generation!==g.generation)throw conflict();
+ if(!review||review.operation!=='forget'||typeof token!=='string'||review.token!==token||review.expires<=Date.now()||review.generation!==g.generation||review.invitation!==g.invitation)throw conflict();
  const guard=studentMutationGuard(g),clear=db().prepare('DELETE FROM keys WHERE key=? AND value=?'+guard.sql).bind(key,raw,...guard.bindings);
  if(!confirm){if(!(await clear.run()).meta.changes)throw conflict();return {status:'cancelled'};}
  // A fresh content-free revision prevents any stale snapshot or file preview
  // from restoring removed data, including a proposal initiated during forgetting.
  const revision=JSON.stringify({version:crypto.randomUUID(),forgotten:true});
- const erase=db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND json_extract(value,'$.version')=? AND (SELECT value FROM keys WHERE key=?)=?"+guard.sql)
-  .bind(revision,Date.now(),id,review.base,key,raw,...guard.bindings);
+ const erase=db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND json_extract(value,'$.version')=? AND (SELECT value FROM keys WHERE key=?)=? AND ?>round(unixepoch('subsec')*1000)"+guard.sql)
+  .bind(revision,Date.now(),id,review.base,key,raw,review.expires,...guard.bindings);
  const [result]=await db().batch([erase,clear]);if(!result.meta.changes)throw conflict();
  return {status:'forgotten'};
 }

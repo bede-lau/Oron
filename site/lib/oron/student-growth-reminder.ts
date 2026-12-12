@@ -1,14 +1,14 @@
 import {HttpError} from './auth';
 import {db,seal,unseal,type Data} from './store';
-import {studentGrantCurrent,studentStudyEnabled,type StudentGrant} from './student-workspace';
+import {studentGrantCurrent,studentStudyGrantEnabled,type StudentGrant} from './student-workspace';
 import {journalGrowthSource} from './wellbeing-journal';
 import {reviewStudyGoal,confirmStudyGoal} from './student-study-goals';
 
 type Guard={sql:string;bindings:(string|null)[]};
 type Ticket={token:string;guard:Guard;generation:string|null;expires:number};
-const context=(g:StudentGrant)=>g.scope+':journal-growth-reminder';
+const context=(g:StudentGrant)=>g.scope+':journal-growth-reminder'+(g.invitation?':'+g.invitation:'');
 const stale=()=>new HttpError(409,'The journal entry, consent or review changed. Review the reminder again.');
-async function allowed(g:StudentGrant){if(!studentStudyEnabled(g.actor)||!await studentGrantCurrent(g))throw new HttpError(404,'Student reminders are unavailable.');}
+async function allowed(g:StudentGrant){if(!studentStudyGrantEnabled(g)||!await studentGrantCurrent(g))throw new HttpError(404,'Student reminders are unavailable.');}
 function exact(input:Data,fields:string[]){if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!fields.includes(k)))throw new HttpError(400,'Choose one private reminder action.');}
 export async function studentGrowthReminder(g:StudentGrant,input:Data){
  await allowed(g);
