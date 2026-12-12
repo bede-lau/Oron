@@ -106,11 +106,11 @@ body { background: #53636b; }
 .oron-shell .primary-button { background: var(--workspace-action); color: var(--workspace-action-ink); border-color: transparent; }
 .oron-shell .primary-button:hover:not(:disabled) { background: #94e0a0; color: #173e24; }
 .oron-shell :is(.icon-button, [data-slot="button"][aria-label]):not(:has(span)):not(.chat-conversation-select) { flex-shrink: 0; }
-.oron-shell :is(.settings-card, .inset-form, .draft-editor, .wiki-card, .memory-card, .brief-context)[data-slot="card"] { padding: 24px; gap: 18px; border-radius: 18px; background: var(--workspace-card); }
-.oron-shell :is(.settings-title p, .card-head p, .section-head p, .memory-guide p, .review-note, .field-hint, .draft-generator .field-hint, .draft-generator .settings-title p, .empty-panel p, .draft-preview-empty p) { font-size: 14px; line-height: 1.65; }
-.oron-shell :is(.settings-title h2, .card-head h2, .section-head h2, .draft-editor h2) { font-size: 18px; line-height: 1.4; }
-.oron-shell :is(.source-detail a, .source-detail small, .draft-row p, .palette-option small, .source-selection-copy small, .brief-context small, .brief-context > p, .brief-intro > small, .memory-guide > span, .settings-actions small) { font-size: 13px; line-height: 1.6; }
-.oron-shell :is(.palette-option strong, .source-selection-copy strong, .source-detail h2, .memory-card h2, .wiki-row strong) { font-size: 15px; }
+.oron-shell :is(.settings-card, .inset-form, .draft-editor, .memory-card, .brief-context)[data-slot="card"] { padding: 24px; gap: 18px; border-radius: 18px; background: var(--workspace-card); }
+.oron-shell :is(.settings-title p, .section-head p, .review-note, .field-hint, .draft-generator .field-hint, .draft-generator .settings-title p, .empty-panel p, .draft-preview-empty p) { font-size: 14px; line-height: 1.65; }
+.oron-shell :is(.settings-title h2, .section-head h2, .draft-editor h2) { font-size: 18px; line-height: 1.4; }
+.oron-shell :is(.source-detail a, .source-detail small, .draft-row p, .palette-option small, .brief-context small, .brief-context > p, .brief-intro > small, .settings-actions small) { font-size: 13px; line-height: 1.6; }
+.oron-shell :is(.palette-option strong, .source-detail h2, .memory-card h2, .wiki-row strong) { font-size: 15px; }
 .oron-shell :is(.memory-card p, .wiki-review-card p, .brief-agenda p) { font-size: 15px; line-height: 1.7; }
 .oron-shell :is(.provider-pills button, .settings-jump button, .source-row .secondary-button) { min-height: 44px; font-size: 14px; }
 .oron-shell :focus-visible { outline-color: var(--brand-focus); outline-offset: 3px; }
@@ -246,7 +246,6 @@ body { background: #53636b; }
 .composer-add-menu [data-slot="button"] { display: flex; justify-content: flex-start; gap: 12px; width: 100%; min-height: 44px; padding: 10px 12px; white-space: normal; font-size: 14px; border-radius: 10px; }
 .composer-add-menu [data-slot="button"] svg { flex: none; width: 19px; height: 19px; }
 .composer-file-help { padding: 6px 12px 10px; font-size: 12px; color: var(--workspace-secondary); line-height: 1.5; }
-.composer-add-menu .source-selection { grid-template-columns: minmax(0, 1fr); max-height: 200px; overflow-y: auto; }
 .composer-add-menu .composer-manage-sources { margin-top: 6px; border-top: 1px solid var(--workspace-border); border-radius: 0 0 10px 10px; }
 .chat-upload-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
 .chat-upload-card[data-slot="attachment"] { display: block; width: min(280px, 100%); min-width: 0; padding: 0; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-card); }
@@ -261,8 +260,6 @@ body { background: #53636b; }
 .empty-chat-heading h2 { color: var(--workspace-text); }
 .empty-chat-heading p { margin-top: 10px; font-size: 15px; line-height: 1.6; color: var(--workspace-secondary); }
 .empty-chat-heading .page-illustration { width: 60px; height: 60px; }
-.empty-chat .suggestions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 24px; }
-.empty-chat .suggestions [data-slot="button"] { grid-template-columns: 20px minmax(0, 1fr); min-height: 76px; padding: 16px; gap: 12px; border-radius: 14px; border-color: var(--workspace-border); background: var(--workspace-card); color: var(--workspace-text); }
 .empty-chat .chat-context { display: flex; flex-wrap: wrap; gap: 8px 12px; font-size: 13px; margin-top: 20px; }
 .empty-chat .chat-context > span { display: none; }
 .chat-workspace-menu[data-slot="popover-popup"] { min-width: 220px; padding: 8px; border-radius: 16px; background: var(--workspace-card); color: var(--workspace-text); border-color: var(--workspace-border); }
@@ -318,7 +315,6 @@ body { background: #53636b; }
   .chat-thread [data-slot="message-content"] { max-width: 94%; }
   .composer-caption > span:first-child { display: none; }
   .composer-caption > span:last-child { margin-left: auto; }
-  .empty-chat .suggestions [data-slot="button"] { min-height: 62px; padding: 12px; gap: 10px; }
   .empty-chat-heading .page-illustration { display: none; }
   .wiki-list { grid-template-columns: 1fr; }
   .page-header { grid-template-columns: minmax(0, 1fr) 44px; }
@@ -329,11 +325,10 @@ body { background: #53636b; }
   .main-panel { border-radius: 20px; }
   .page { padding: 22px 18px; }
   .page-header h1 { font-size: 28px; }
-  .oron-shell :is(.settings-card, .inset-form, .draft-editor, .wiki-card, .memory-card, .brief-context)[data-slot="card"] { padding: 18px; }
+  .oron-shell :is(.settings-card, .inset-form, .draft-editor, .memory-card, .brief-context)[data-slot="card"] { padding: 18px; }
   .chat-head { padding-inline: 10px; }
   .chat-head-actions > .chat-source-button { display: none; }
-  .empty-chat .suggestions, .palette-options { grid-template-columns: 1fr; }
-  .empty-chat .suggestions [data-slot="button"] { min-height: 56px; }
+  .palette-options { grid-template-columns: 1fr; }
   .source-row { flex-wrap: wrap; }
   .source-row .source-detail { flex: 1; }
   .source-row .row-actions { width: 100%; justify-content: flex-end; }

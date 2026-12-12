@@ -1309,3 +1309,7 @@ Check exact equality, scope filters, mixed currency scales and category privacy 
 ### 12 December · Shell style ownership
 
 Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.
+
+### 12 December · Component slot styles
+
+Mount the active message slots, source states, prompt controls and card fields under the built styles. Check keyboard activation, prompt selection and text input. Compare focus, geometry and computed styles across narrow and wide viewports, light and dark themes and reduced motion. Keep the specificity of shared selector lists.

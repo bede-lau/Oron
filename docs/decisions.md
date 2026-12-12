@@ -1362,3 +1362,7 @@ A read per hit repeated database trips within each ranked group. A join at initi
 ### 12 December · Shell style ownership
 
 Remove the earlier rail, banner and typing indicator styles after checking the current class producers and compiled client. Keeping generic classes such as `.account` and `.banner` would style unrelated future elements. Retain shared navigation rules and prune only the retired members of selector lists. The remaining `.chat-context button` preserves the specificity contributed by `.banner button` in the transition list.
+
+### 12 December · Component slot styles
+
+Remove remaining class selectors for the earlier message, field, card, source and prompt renderers. A data-slot value does not match a CSS class selector. Retain the selectors for active data slots, form controls, source selection fields and dynamically generated state classes. New variants extend their owning component.

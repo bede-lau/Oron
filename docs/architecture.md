@@ -998,3 +998,7 @@ The shared splitRead helper handles the database result size error for independe
 ### 12 December · Shell style ownership
 
 ExactSidebar owns the rail and account controls. ExactThinking renders agent activity. The app shell positions the notification stack and each Alert owns its actions. New variants can use those components and their scoped styles. Shared navigation, button and SVG rules also serve other surfaces.
+
+### 12 December · Component slot styles
+
+Message, Card and Field expose data slots. SourceStatus uses a source-state class and data-status. AgentPromptCards owns starter prompts. These contracts let components change their internal markup while shared field editors, badges and form controls retain their own styles.

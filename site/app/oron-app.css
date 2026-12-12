@@ -269,8 +269,7 @@ svg {
   stroke-width: 1.5px;
 }
 
-.primary-button svg,
-.message-avatar svg {
+.primary-button svg {
   stroke-width: 2px;
 }
 
@@ -493,8 +492,7 @@ img {
 
 .inset-form label,
 .settings-card label,
-.field-editor label,
-.field {
+.field-editor label {
   display: grid;
   gap: var(--s-3);
   color: var(--text-2);
@@ -504,8 +502,7 @@ img {
 }
 
 .inset-form label,
-.settings-card label,
-.field {
+.settings-card label {
   max-width: 34rem;
 }
 
@@ -518,9 +515,7 @@ img {
 .inset-form textarea,
 .settings-card input,
 .settings-card textarea,
-.field-editor input,
-.field input,
-.field textarea {
+.field-editor input {
   width: 100%;
   border: 1px solid var(--border-control);
   padding: var(--s-4);
@@ -536,7 +531,6 @@ img {
 }
 
 .inset-form textarea,
-.field textarea,
 .settings-card textarea {
   resize: vertical;
   line-height: var(--lh-normal);
@@ -544,9 +538,7 @@ img {
 
 .inset-form input::placeholder,
 .inset-form textarea::placeholder,
-.settings-card input::placeholder,
-.field input::placeholder,
-.field textarea::placeholder {
+.settings-card input::placeholder {
   color: var(--text-4);
 }
 
@@ -554,8 +546,7 @@ img {
   .inset-form input:hover,
   .inset-form textarea:hover,
   .settings-card input:hover,
-  .field-editor input:hover,
-  .field input:hover {
+  .field-editor input:hover {
     border-color: var(--text-4);
   }
 }
@@ -564,9 +555,7 @@ img {
 .inset-form textarea:focus,
 .settings-card input:focus,
 .settings-card textarea:focus,
-.field-editor input:focus,
-.field input:focus,
-.field textarea:focus {
+.field-editor input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -588,7 +577,6 @@ img {
 /* --- Badges --------------------------------------------------------------- */
 
 .badge,
-.source-status,
 .draft-status {
   display: inline-flex;
   align-items: center;
@@ -599,24 +587,15 @@ img {
   white-space: nowrap;
 }
 
-.source-status,
 .draft-status {
   text-transform: capitalize;
 }
 
-.source-status.ready,
-.source-status.connected,
 .draft-status.ready_to_use,
 .badge.is-positive {
   background: var(--success-soft);
   color: var(--success);
 }
-.source-status.error,
-.badge.is-negative {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.source-status.syncing,
 .badge.is-pending {
   background: var(--warn-soft);
   color: var(--warn);
@@ -840,38 +819,6 @@ nav {
   margin: auto;
 }
 
-.message {
-  display: flex;
-  margin: 0 0 var(--s-7);
-
-}
-
-/* Consecutive turns from one speaker drop the repeated identity row and tuck
-   closer, so a thread reads as a conversation rather than a list. */
-
-.message-avatar {
-  flex: none;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-12);
-  font-weight: var(--fw-bold);
-}
-
-.message-content {
-  min-width: 0;
-  flex: 1;
-}
-
-.message-content > p {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-2);
-}
-
 /* Outer 12px = inner 6px chips + 8px padding, so nested corners stay concentric. */
 .reply-card {
   --reply-body-size: 1rem;
@@ -1015,32 +962,6 @@ nav {
   line-height: var(--lh-normal);
   margin: 0;
   text-wrap: balance;
-}
-
-.suggestions {
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.suggestions button {
-  color: var(--text-2);
-  background: var(--surface);
-  font-weight: var(--fw-medium);
-
-  transition:
-    border-color var(--d-hover) ease,
-    background-color var(--d-hover) ease,
-    color var(--d-hover) ease,
-    transform var(--d-press) var(--ease-out);
-}
-.suggestions button:active {
-  transform: scale(0.96);
-}
-@media (hover: hover) and (pointer: fine) {
-  .suggestions button:hover {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
 }
 
 /* Appears only once the reader has scrolled away from the newest message. */
@@ -1724,7 +1645,6 @@ nav {
   .primary-button,
 .secondary-button,
 .quiet-button,
-.card,
 .settings-card,
 .memory-card,
 .source-row,
@@ -1774,22 +1694,17 @@ nav {
 .empty-chat { align-self: center; }
 .empty-chat h2 { margin: 0; text-wrap: balance; }
 .empty-chat > p { color: var(--text-3); }
-.suggestions button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 20px 16px; border: 1px solid var(--border); border-radius: 16px; animation: none; min-height: 148px; font-size: 14px; box-shadow: var(--sh-1); }
-.suggestions button > svg { margin-bottom: 20px; }
-.suggestions button strong { color: var(--text); font-weight: 600; font-size: 14px; margin-bottom: 5px; }
-.suggestions button > span { color: var(--text-3); font-size: 13px; font-weight: 400; line-height: 1.45; }
 .chat-context { display: flex; align-items: center; flex-wrap: wrap; }
 .chat-context button { display: inline-flex; align-items: center; background: transparent; border: 0; padding: 4px 0; }
 .chat-context button:hover { text-decoration: underline; text-underline-offset: 4px; }
 .conversation { padding-inline: 40px; }
-.message-content { overflow-wrap: anywhere; }
 .composer-actions { margin-top: 8px; }
 
 /* Empty states are real content, with one clear next step. */
 .empty-panel h2 { letter-spacing: -.025em; }
 .empty-panel .primary-button, .empty-panel .secondary-button { margin-top: 4px; }
-.inset-form label, .settings-card label, .field label, .field-editor label { font-size: 14px; }
-.inset-form input, .inset-form textarea, .settings-card input, .settings-card textarea, .field input, .field textarea, .field-editor input { font-size: 16px; min-height: 44px; background: var(--surface); }
+.inset-form label, .settings-card label, .field-editor label { font-size: 14px; }
+.inset-form input, .inset-form textarea, .settings-card input, .settings-card textarea, .field-editor input { font-size: 16px; min-height: 44px; background: var(--surface); }
 .provider-pills { display: flex; flex-wrap: wrap; align-items: center; }
 .provider-pills button { display: inline-flex; align-items: center; gap: 7px; }
 
@@ -1818,15 +1733,10 @@ nav {
 @media (max-width: 1100px) and (min-width: 761px) {
   :root { --sidebar-w: 216px; }
   .conversation, .composer-wrap { padding-inline: 28px; }
-  .suggestions button { padding: 16px 12px; }
 }
 
 @media (max-width: 760px) {
   .empty-chat > p { margin-top: 12px; }
-  .suggestions button { display: grid; grid-template-columns: 24px 1fr; column-gap: 12px; row-gap: 2px; min-height: 68px; padding: 12px 16px; border-radius: 12px; }
-  .suggestions button > svg { align-self: center; }
-  .suggestions button strong { font-size: 14px; margin: 0; }
-  .suggestions button > span { font-size: 12px; }
   .brief-context > p { width: 100%; }
   .settings-actions { flex-wrap: wrap; }
   .notification-stack { top: 8px; }
@@ -1837,7 +1747,7 @@ nav {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button:active:not(:disabled), .suggestions button:active, .wiki-row:active, .draft-row:active { transform: none !important; }
+  button:active:not(:disabled), .wiki-row:active, .draft-row:active { transform: none !important; }
   .scroll-bottom:active { transform: translateX(-50%) !important; }
   .spin { animation: none !important; }
 }
