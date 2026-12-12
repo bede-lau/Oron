@@ -999,6 +999,18 @@ The shared splitRead helper handles the database result size error for independe
 
 ExactSidebar owns the rail and account controls. ExactThinking renders agent activity. The app shell positions the notification stack and each Alert owns its actions. New variants can use those components and their scoped styles. Shared navigation, button and SVG rules also serve other surfaces.
 
+## History page ordering
+
+The conversation store orders conversations by updated time and ID, and messages by created time and ID. Older pages start strictly below the last emitted pair. The partial conversation index contains only conversation rows. Message paging keeps its owner, kind and thread index. Neither index grants access. The API still checks the owner and thread and computes the legacy attachment cutoff across the whole thread.
+
+### 12 December · Component slot styles
+
+Message, Card and Field expose data slots. SourceStatus uses a source-state class and data-status. AgentPromptCards owns starter prompts. These contracts let components change their internal markup while shared field editors, badges and form controls retain their own styles.
+
+### 12 December · Workspace cascade priority
+
+The Oron layer provides defaults. For ordinary declarations, unconditional unlayered workspace rules win over those defaults for the same selector and property. Keep breakpoint and theme overrides in their owning sheet. Component resets that use revert-layer remain inside the Oron layer.
+
 ## Owner commitment selection across turns
 
 The model chooses whether the owner is asking for a status refresh or to see the selected review. Only an immediately preceding visible owner status or review in this chat can supply the selection. A private lookup can find the original commitment in a different conversation. The reader reopens its exact confirmation under the current owner, checks the revision before presenting a draft and attaches the previous reply to the new evidence. Existing scope, source, expiry, payload and approval checks remain authoritative. A selection never executes an action.

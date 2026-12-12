@@ -1310,6 +1310,18 @@ Check exact equality, scope filters, mixed currency scales and category privacy 
 
 Check the shell while moving between wide and narrow layouts, changing themes and toggling reduced motion. Exercise navigation, conversation selection and keyboard dismissal with both success and error alerts present. Compare geometry, focus, accessible names and computed styles after transitions settle. Check that mixed selector lists preserve specificity and rule order.
 
+## Verify older history pages
+
+Migrate an existing conversation and generate interleaved owners, threads and tied timestamps with IDs out of insertion order. Traverse each API to exhaustion and compare every ID with an independent ordering. Check that SQLite seeks the cursor and avoids a temporary sort. Exercise the compiled API on new, shallow and deep pages and compare complete body digests with the prior release. Retain invalid cursor and missing owner checks.
+
+### 12 December · Component slot styles
+
+Mount the active message slots, source states, prompt controls and card fields under the built styles. Check keyboard activation, prompt selection and text input. Compare focus, geometry and computed styles across narrow and wide viewports, light and dark themes and reduced motion. Keep the specificity of shared selector lists.
+
+### 12 December · Workspace cascade priority
+
+For each removed layered default, verify an unconditional unlayered declaration covers every original selector and property in both authored and built CSS. Check browser acceptance of the selector, value and expanded shorthand. Compare computed properties on matching elements after animations settle. Preserve syntax fallbacks and important declarations.
+
 ## Verify short commitment follow-ups
 
 The signed web fixture in calendar-evidence-preflight.test.ts covers status by name, position and local commitment, a status refresh followed by a review, a conflicting title or number, negation, expired and interrupted context, another chat, removed confirmation and changed commitment. A valid review must return the original action ID. A refresh keeps the original expiry. A separate signed approval can complete the action and a later status refresh must show the result without offering a second approval. The selector sees availability flags, without the private selection record.

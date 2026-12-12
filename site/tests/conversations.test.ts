@@ -667,3 +667,46 @@ test('ranked recall batches exact neighbors after the parent recheck, preserving
   hooks.beforeAll=async sql=>{if(sql.includes('requested_neighbors'))throw Error('storage offline')};
   await assert.rejects(chats.search(owner,'Saffron marker',options),/storage offline/);
 });
+
+test('history cursors seek by time and preserve every ID in a tied page across owner and thread boundaries', async t => {
+  const { sqlite, chats, hooks } = fixture(t);
+  sqlite.exec('CREATE INDEX records_owner_kind ON records(owner,kind,updated_at)');
+  const put = sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');
+  put.run('thread','owner','conversation','{}',0,0);
+  sqlite.exec(readFileSync('drizzle/0016_conversation_page.sql', 'utf8'));
+  sqlite.exec(readFileSync('drizzle/0005_workspace_message_attachment_index.sql', 'utf8'));
+  const plans: string[] = [];
+  hooks.beforeAll = async (sql, values) => {
+    if (values.length > (sql.includes('attachment_cutoff') ? 5 : 1))
+      plans.push(...sqlite.prepare('EXPLAIN QUERY PLAN '+sql).all(...values).map(r => String(r.detail)));
+  };
+  const expected = [];
+  for (let i = 0; i < 397; i++) {
+    const time = 1 + i % 3, key = String(i * 191 % 397);
+    const owner = i % 7 ? 'owner' : 'other';
+    const conversationId = i % 11 ? 'thread' : 'elsewhere';
+    put.run('c'+key, owner, 'conversation', '{}', 4-time, time);
+    put.run('m'+key, owner, 'message', JSON.stringify({conversationId}), time, 4-time);
+    if (owner === 'owner') expected.push({time, key, conversationId});
+  }
+  expected.sort((a,b) => b.time-a.time || (a.key < b.key ? 1 : -1));
+  let next: string | null = null, before: string | null = null;
+  const threads: string[] = [], messages: string[] = [];
+  do {
+    const page = await chats.list('owner', next);
+    threads.push(...page.conversations.map(c => c.id));
+    next = page.nextCursor;
+    assert.ok(threads.length <= expected.length + 1);
+  } while (next);
+  do {
+    const page: NonNullable<Awaited<ReturnType<typeof chats.messages>>> = (await chats.messages('owner', 'thread', before, 17))!;
+    messages.push(...page.messages.map(m => m.id).reverse());
+    before = page.olderCursor;
+    assert.ok(messages.length <= expected.length);
+  } while (before);
+  assert.deepEqual(threads, [...expected.map(r => 'c'+r.key), 'thread']);
+  assert.deepEqual(messages, expected.filter(r => r.conversationId === 'thread').map(r => 'm'+r.key));
+  assert.match(plans.join('\n'), /records_conversation_page .*updated_at,id.*</);
+  assert.ok(!plans.some(line => line.includes('TEMP B-TREE')));
+  assert.match(plans.join('\n'), /records_owner_message_conversation_created .*created_at.*</);
+});

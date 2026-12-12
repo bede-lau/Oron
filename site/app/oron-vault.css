@@ -16,7 +16,6 @@
 
 .vault-import-intro > div,
 .vault-import-controls,
-.vault-import-card .field,
 .vault-conflict-summary,
 .vault-conflict-summary > div {
   min-width: 0;
@@ -53,11 +52,6 @@
 .vault-import-controls {
   display: grid;
   gap: 12px;
-}
-
-.vault-import-card .field {
-  display: grid;
-  gap: 7px;
 }
 
 .vault-import-card .field-hint {

@@ -229,7 +229,6 @@
 
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
   line-height: var(--lh-normal);
 }
@@ -269,8 +268,7 @@ svg {
   stroke-width: 1.5px;
 }
 
-.primary-button svg,
-.message-avatar svg {
+.primary-button svg {
   stroke-width: 2px;
 }
 
@@ -493,8 +491,7 @@ img {
 
 .inset-form label,
 .settings-card label,
-.field-editor label,
-.field {
+.field-editor label {
   display: grid;
   gap: var(--s-3);
   color: var(--text-2);
@@ -504,8 +501,7 @@ img {
 }
 
 .inset-form label,
-.settings-card label,
-.field {
+.settings-card label {
   max-width: 34rem;
 }
 
@@ -518,9 +514,7 @@ img {
 .inset-form textarea,
 .settings-card input,
 .settings-card textarea,
-.field-editor input,
-.field input,
-.field textarea {
+.field-editor input {
   width: 100%;
   border: 1px solid var(--border-control);
   padding: var(--s-4);
@@ -536,7 +530,6 @@ img {
 }
 
 .inset-form textarea,
-.field textarea,
 .settings-card textarea {
   resize: vertical;
   line-height: var(--lh-normal);
@@ -544,9 +537,7 @@ img {
 
 .inset-form input::placeholder,
 .inset-form textarea::placeholder,
-.settings-card input::placeholder,
-.field input::placeholder,
-.field textarea::placeholder {
+.settings-card input::placeholder {
   color: var(--text-4);
 }
 
@@ -554,8 +545,7 @@ img {
   .inset-form input:hover,
   .inset-form textarea:hover,
   .settings-card input:hover,
-  .field-editor input:hover,
-  .field input:hover {
+  .field-editor input:hover {
     border-color: var(--text-4);
   }
 }
@@ -564,9 +554,7 @@ img {
 .inset-form textarea:focus,
 .settings-card input:focus,
 .settings-card textarea:focus,
-.field-editor input:focus,
-.field input:focus,
-.field textarea:focus {
+.field-editor input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -577,10 +565,8 @@ img {
 }
 
 .field-hint {
-  font-size: var(--fs-12);
   font-weight: var(--fw-regular);
   color: var(--text-3);
-  line-height: var(--lh-snug);
 }
 
 /* --- Cards ---------------------------------------------------------------- */
@@ -588,7 +574,6 @@ img {
 /* --- Badges --------------------------------------------------------------- */
 
 .badge,
-.source-status,
 .draft-status {
   display: inline-flex;
   align-items: center;
@@ -599,24 +584,15 @@ img {
   white-space: nowrap;
 }
 
-.source-status,
 .draft-status {
   text-transform: capitalize;
 }
 
-.source-status.ready,
-.source-status.connected,
 .draft-status.ready_to_use,
 .badge.is-positive {
   background: var(--success-soft);
   color: var(--success);
 }
-.source-status.error,
-.badge.is-negative {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-.source-status.syncing,
 .badge.is-pending {
   background: var(--warn-soft);
   color: var(--warn);
@@ -655,9 +631,7 @@ img {
 
 .oron-shell {
   min-height: 100dvh;
-  display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  background: var(--bg);
 }
 
 nav {
@@ -668,13 +642,7 @@ nav {
 
 /* --- Page frame ----------------------------------------------------------- */
 
-.main-panel {
-  min-width: 0;
-  position: relative;
-}
-
 .page {
-  max-width: var(--page-max);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -691,7 +659,6 @@ nav {
 
 .page-header p:not(.eyebrow) {
   margin: var(--s-3) 0 0;
-  color: var(--text-3);
 }
 
 .eyebrow {
@@ -760,22 +727,11 @@ nav {
 
 .chat-page {
   max-width: none;
-  height: 100dvh;
-  min-height: 0;
-  padding: 0;
-  gap: 0;
-  display: flex;
-  flex-direction: column;
 }
 
 /* Compact, sticky, and the same height in every state, so the transcript
    never shifts when a conversation starts. */
 .chat-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
-  border-bottom: 1px solid var(--border);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   position: relative;
@@ -793,16 +749,9 @@ nav {
 
 .chat-head-actions {
   margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
 }
 
 .chat-scroller {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
   flex-direction: column;
 }
 
@@ -818,58 +767,16 @@ nav {
 }
 
 .conversation {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scroll-behavior: auto;
-  display: flex;
-  flex-direction: column;
 }
 
 .conversation-inner {
-  max-width: var(--chat-max);
   margin: 0 auto;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
 }
 
 .conversation-inner.is-empty {
   margin: auto;
-}
-
-.message {
-  display: flex;
-  margin: 0 0 var(--s-7);
-
-}
-
-/* Consecutive turns from one speaker drop the repeated identity row and tuck
-   closer, so a thread reads as a conversation rather than a list. */
-
-.message-avatar {
-  flex: none;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--fs-12);
-  font-weight: var(--fw-bold);
-}
-
-.message-content {
-  min-width: 0;
-  flex: 1;
-}
-
-.message-content > p {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--text-2);
 }
 
 /* Outer 12px = inner 6px chips + 8px padding, so nested corners stay concentric. */
@@ -1017,32 +924,6 @@ nav {
   text-wrap: balance;
 }
 
-.suggestions {
-  flex-wrap: wrap;
-  justify-content: center;
-}
-.suggestions button {
-  color: var(--text-2);
-  background: var(--surface);
-  font-weight: var(--fw-medium);
-
-  transition:
-    border-color var(--d-hover) ease,
-    background-color var(--d-hover) ease,
-    color var(--d-hover) ease,
-    transform var(--d-press) var(--ease-out);
-}
-.suggestions button:active {
-  transform: scale(0.96);
-}
-@media (hover: hover) and (pointer: fine) {
-  .suggestions button:hover {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-}
-
 /* Appears only once the reader has scrolled away from the newest message. */
 .scroll-bottom {
   position: absolute;
@@ -1078,7 +959,6 @@ nav {
 /* --- Composer ------------------------------------------------------------- */
 
 .composer-wrap {
-  flex: none;
   background: linear-gradient(to top, var(--scrim-from) 62%, var(--scrim-to));
   position: relative;
   z-index: 3;
@@ -1294,13 +1174,11 @@ nav {
   margin: 0;
 }
 .source-detail a {
-  display: flex;
   min-width: 0;
   min-height: 24px;
   align-items: center;
   gap: var(--s-2);
   margin-top: var(--s-2);
-  max-width: 100%;
   color: var(--text-3);
   text-decoration: none;
   transition: color var(--d-hover) ease;
@@ -1507,7 +1385,6 @@ nav {
 .settings-actions {
   display: flex;
   align-items: center;
-  gap: var(--s-4);
 }
 .settings-actions small {
   color: var(--text-3);
@@ -1655,7 +1532,6 @@ nav {
 
 @media (max-width: 760px) {
   .oron-shell {
-    display: block;
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
   }
 
@@ -1667,10 +1543,6 @@ nav {
   }
 
   /* One line, clipped rather than wrapped out of the bar. */
-
-  .chat-page {
-    height: calc(100dvh - var(--tabbar-h) - env(safe-area-inset-bottom, 0px));
-  }
   .chat-head-actions .quiet-button {
     padding: 0 var(--s-3);
   }
@@ -1724,7 +1596,6 @@ nav {
   .primary-button,
 .secondary-button,
 .quiet-button,
-.card,
 .settings-card,
 .memory-card,
 .source-row,
@@ -1767,34 +1638,28 @@ nav {
 .page-header h1:focus { outline: none; }
 
 /* Toasts share one stack, so simultaneous feedback cannot cover itself. */
-.notification-stack { position: fixed; z-index: 50; top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
+.notification-stack { top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
 
 /* The first conversation has useful starting points, with context one tap away. */
 .chat-head { padding-inline: 32px; background: var(--surface); }
 .empty-chat { align-self: center; }
 .empty-chat h2 { margin: 0; text-wrap: balance; }
 .empty-chat > p { color: var(--text-3); }
-.suggestions button { display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 20px 16px; border: 1px solid var(--border); border-radius: 16px; animation: none; min-height: 148px; font-size: 14px; box-shadow: var(--sh-1); }
-.suggestions button > svg { margin-bottom: 20px; }
-.suggestions button strong { color: var(--text); font-weight: 600; font-size: 14px; margin-bottom: 5px; }
-.suggestions button > span { color: var(--text-3); font-size: 13px; font-weight: 400; line-height: 1.45; }
 .chat-context { display: flex; align-items: center; flex-wrap: wrap; }
 .chat-context button { display: inline-flex; align-items: center; background: transparent; border: 0; padding: 4px 0; }
 .chat-context button:hover { text-decoration: underline; text-underline-offset: 4px; }
 .conversation { padding-inline: 40px; }
-.message-content { overflow-wrap: anywhere; }
 .composer-actions { margin-top: 8px; }
 
 /* Empty states are real content, with one clear next step. */
 .empty-panel h2 { letter-spacing: -.025em; }
 .empty-panel .primary-button, .empty-panel .secondary-button { margin-top: 4px; }
-.inset-form label, .settings-card label, .field label, .field-editor label { font-size: 14px; }
-.inset-form input, .inset-form textarea, .settings-card input, .settings-card textarea, .field input, .field textarea, .field-editor input { font-size: 16px; min-height: 44px; background: var(--surface); }
+.inset-form label, .settings-card label, .field-editor label { font-size: 14px; }
+.inset-form input, .inset-form textarea, .settings-card input, .settings-card textarea, .field-editor input { font-size: 16px; min-height: 44px; background: var(--surface); }
 .provider-pills { display: flex; flex-wrap: wrap; align-items: center; }
 .provider-pills button { display: inline-flex; align-items: center; gap: 7px; }
 
 /* The brief has an editorial reading surface and a practical context column. */
-.brief-overview { overflow: hidden; }
 .brief-intro { display: flex; align-items: flex-start; flex-direction: column; }
 .brief-intro > p { line-height: 1.7; }
 .brief-intro small { font-size: 12px; color: var(--text-3); margin-top: 16px; max-width: 38ch; }
@@ -1809,7 +1674,6 @@ nav {
 /* Related knowledge has two explicit, persistent work areas. */
 .memory-profile { flex-direction: column; }
 .settings-group { scroll-margin-top: 24px; }
-.settings-actions { background: var(--surface); }
 .google-credential-disclosure { width: 100%; }
 .google-credential-disclosure summary { min-height: 40px; }
 .draft-field-group { margin-block: 20px; display: grid; gap: 8px; }
@@ -1818,15 +1682,10 @@ nav {
 @media (max-width: 1100px) and (min-width: 761px) {
   :root { --sidebar-w: 216px; }
   .conversation, .composer-wrap { padding-inline: 28px; }
-  .suggestions button { padding: 16px 12px; }
 }
 
 @media (max-width: 760px) {
   .empty-chat > p { margin-top: 12px; }
-  .suggestions button { display: grid; grid-template-columns: 24px 1fr; column-gap: 12px; row-gap: 2px; min-height: 68px; padding: 12px 16px; border-radius: 12px; }
-  .suggestions button > svg { align-self: center; }
-  .suggestions button strong { font-size: 14px; margin: 0; }
-  .suggestions button > span { font-size: 12px; }
   .brief-context > p { width: 100%; }
   .settings-actions { flex-wrap: wrap; }
   .notification-stack { top: 8px; }
@@ -1837,7 +1696,7 @@ nav {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button:active:not(:disabled), .suggestions button:active, .wiki-row:active, .draft-row:active { transform: none !important; }
+  button:active:not(:disabled), .wiki-row:active, .draft-row:active { transform: none !important; }
   .scroll-bottom:active { transform: translateX(-50%) !important; }
   .spin { animation: none !important; }
 }
@@ -1866,14 +1725,6 @@ nav {
 .chat-search-result small,.chat-search-status { color: var(--muted-foreground); font-size: 12px; }
 .chat-search-status { margin: 8px 12px; }
 .chat-search-error { color: var(--destructive); }
-.brief-schedule-card { display: grid; gap: 16px; }
-.brief-schedule-form { display: grid; gap: 14px; }
-.brief-schedule-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
-.brief-schedule-fields input { min-height: 44px; }
-.brief-delivery-facts { display: grid; gap: 7px; color: var(--muted-foreground); font-size: 12px; }
-.brief-delivery-facts p { display: flex; align-items: flex-start; gap: 7px; margin: 0; line-height: 1.45; }
-.brief-delivery-error { color: var(--destructive); }
-.brief-enabled-control { align-items: flex-start; padding: 8px 0; }
 .draft-generator-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .form-capability-note,.draft-expiry-note { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--muted); }
 .form-capability-note.is-supported { color: var(--foreground); border-inline-start: 3px solid var(--primary); }
@@ -1881,23 +1732,17 @@ nav {
 .form-receipt { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--muted); }
 .form-receipt > div { display: grid; gap: 3px; }
 .vault-import-card,.vault-conflicts { display: grid; gap: 14px; }
-.vault-import-card h3,.vault-conflicts h3 { margin: 0 0 5px; font-size: 16px; }
 .vault-import-card p,.vault-conflicts > div p { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
-.vault-conflicts { margin-top: 24px; }
-.vault-conflict-card { display: grid; gap: 12px; }
 .vault-conflict-card h4,.vault-conflict-card p { margin: 0; }
 .vault-conflict-card h4 { font-size: 15px; }
 .vault-conflict-card p { margin-top: 4px; color: var(--muted-foreground); font-size: 13px; }
 .vault-conflict-card details { max-height: 280px; overflow: auto; }
-.vault-conflict-card summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
-.vault-conflict-card pre { max-height: 220px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 12px; }
 
 @media (max-width: 640px) {
-  .brief-schedule-fields { grid-template-columns: minmax(0,1fr); }
   .draft-generator-actions > button { flex: 1 1 150px; min-height: 44px; }
   .source-selection-fields button,.source-access-note button { min-height: 44px; }
   .source-option-group { display: grid; }
-  .vault-import-card input[type="file"] { min-height: 44px; max-width: 100%; }
+  .vault-import-card input[type="file"] { max-width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
