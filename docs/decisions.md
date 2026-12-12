@@ -1366,3 +1366,11 @@ Remove the earlier rail, banner and typing indicator styles after checking the c
 ## Seek directly to the older history boundary
 
 Binding the same timestamp twice in separate OR branches prevented the deployed query planner from seeking past newer rows. Compare the ordered pair directly. The message index already includes the ID. The general owner and kind index leaves a temporary sort for tied conversation times. Add a partial index for conversation pages to avoid sorting arbitrarily large ties. This costs one extra index entry per conversation and maintenance when a chat moves, while leaving message inserts and unrelated kinds outside the index. Cursor encoding, API contracts, provider adapters, policy and dispatch remain unchanged.
+
+### 12 December · Component slot styles
+
+Remove remaining class selectors for the earlier message, field, card, source and prompt renderers. A data-slot value does not match a CSS class selector. Retain the selectors for active data slots, form controls, source selection fields and dynamically generated state classes. New variants extend their owning component.
+
+### 12 December · Workspace cascade priority
+
+Remove lower-priority defaults only where the unlayered workspace always supplies the same property for the same selector. This keeps one declaration responsible for the result without increasing specificity. Keep defaults when the replacement depends on conditional rules or features such as color mixing and dynamic viewport units. Unlayered CSS and layer order stay unchanged.

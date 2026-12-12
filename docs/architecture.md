@@ -1002,3 +1002,11 @@ ExactSidebar owns the rail and account controls. ExactThinking renders agent act
 ## History page ordering
 
 The conversation store orders conversations by updated time and ID, and messages by created time and ID. Older pages start strictly below the last emitted pair. The partial conversation index contains only conversation rows. Message paging keeps its owner, kind and thread index. Neither index grants access. The API still checks the owner and thread and computes the legacy attachment cutoff across the whole thread.
+
+### 12 December · Component slot styles
+
+Message, Card and Field expose data slots. SourceStatus uses a source-state class and data-status. AgentPromptCards owns starter prompts. These contracts let components change their internal markup while shared field editors, badges and form controls retain their own styles.
+
+### 12 December · Workspace cascade priority
+
+The Oron layer provides defaults. For ordinary declarations, unconditional unlayered workspace rules win over those defaults for the same selector and property. Keep breakpoint and theme overrides in their owning sheet. Component resets that use revert-layer remain inside the Oron layer.
