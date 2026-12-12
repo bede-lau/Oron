@@ -218,7 +218,7 @@ test('Editing a pasted Calendar review discards the matching server token', { ti
       assert.equal(body.get('consent'), 'extract');
       const file = body.get('file');
       assert.equal(file.name, 'pasted-notice.txt');
-      extracts.push(await file.text());
+      assert.equal(extracts.length, discards.length + 1);
       return {
         fields: { title: 'Synthetic seminar', start: '2031-06-03T12:00:00Z', end: '2031-06-03T13:00:00Z', timeZone: 'Europe/London', location: 'Fixture room', allDay: false },
         source: { name: file.name, fingerprint: 'fixture-source' }, expires: Date.now() + 3600_000,
@@ -228,6 +228,19 @@ test('Editing a pasted Calendar review discards the matching server token', { ti
     const body = request.postDataJSON();
     if (body.operation === 'discard') { discards.push(body.token); return { ok: true }; }
   });
+  // WebKit's intercepted multipart buffer contains the filename but omits file bytes.
+  // Read the actual File passed to fetch and still check the outgoing form above.
+  await page.exposeFunction('recordNoticeText', text => { extracts.push(text); });
+  await page.addInitScript(endpoint => {
+    const send = window.fetch.bind(window);
+    window.fetch = async (url, init) => {
+      if (url === endpoint && init?.body instanceof FormData) {
+        const file = init.body.get('file');
+        await window.recordNoticeText(await file.text());
+      }
+      return send(url, init);
+    };
+  }, path);
   await page.goto(origin);
   await page.getByRole('radio', { name: 'Paste notice' }).check();
   const textarea = page.getByLabel('Class notice or chat excerpt');
