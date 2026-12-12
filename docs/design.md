@@ -1399,3 +1399,7 @@ Run the isolated web readback and plan approval fixtures. Link after a verified 
 ### Scheduler rotation and eligibility changes
 
 Reserve the successor of the first available task before work. After processing a nonempty prefix, save its next eligible slot. An overload after reservation leaves the rotation advanced. The deferral count includes eligible work only. A pre-existing numeric cursor may resume at a different position on the first wake. The signed scheduler regression changes watch membership over 22 exhausted-budget wakes. Verify maintenance is reached twice, only one eligible task consumes each remaining turn, and existing overload, delivery order and scheduled check-in tests still pass. The progress claim assumes serialized successful wakes and durable cursor updates. It does not promise provider completion.
+
+## Delayed study goal confirmations
+
+Review → confirm → check the version and the current database time at insert or update → read back the matching approval. The signed study-goal deadline property advances the clock just before each write. Check one millisecond before, at and after the bound for creates and revisions, unchanged rows on refusal and exact replay after expiry. A daily creation can be due immediately. An edit cannot move an already due one-time reminder.

@@ -1454,3 +1454,7 @@ A student can ask for one saved name in Contacts or explicitly ask for that pers
 ### Keep scheduler positions stable as optional work changes
 
 A saved position in a compact list can silently change meaning when watch eligibility changes. In a signed fixture with one available task per wake, the last maintenance task never ran in 22 wakes. Reserve fixed numeric slots for optional work after the existing permanent prefix. Skip a missing slot forward on read. This preserves numeric storage and the no-option order, unlike storing handler names, and avoids running dummy jobs that would consume the only available turn. Existing values from a different list shape may change the first starting position once. No cursor grants authority to execute a task. Keep the existing registration and credential checks, reserve before work, and record the next position after the completed prefix.
+
+## Check student goal review times in the write
+
+Request-time validation gives a helpful error but cannot cover a delayed save. Require the database clock to precede the signed review expiry and every applicable due time in the same conditional statement as the goal mutation. Keep receipt recovery ahead of expiry checks. A new recurring goal still permits an already due first occurrence. A revision requires a future replacement, and a one-time reminder being replaced must still be upcoming. No provider or channel gains authority.

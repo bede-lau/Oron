@@ -1076,3 +1076,7 @@ Use local signals for immediate invalidation in the current browser. An open tas
 ### Scheduler rotation
 
 The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.
+
+## Student goal admission
+
+The private goal writer combines its scope, version, capacity, channel and origin predicates with one exclusive timestamp bound. Take the earliest applicable review expiry, origin expiry, proposed due time and original one-time reminder due time. The original version guard binds the last of these to the reviewed row. A previously applied review can return its stored result without a new mutation.
