@@ -1355,3 +1355,7 @@ The student WebKit checks use the runtime's pinned Playwright. Verify bytes by e
 ## Verify a commitment across three chats
 
 Use the isolated web cases in workflow-chat.test.ts. Capture the promise in one chat, start a plan in another, then look it up from a conversation with a different pending plan. Link “that plan” and open its approval. An expired, changed or missing selection must leave the commitment untouched. Simulate lost Calendar and Gmail confirmations, reconcile each once and check that both verified results are required for completion. Removing the selecting status before settlement leaves the promise open.
+
+## Compound commitment conditions
+
+Vary a named plan's verification clause through the signed owner web turn with two reviewed plans and a third conversation holding the commitment. Ordinary punctuation and a polite ending must preserve the exact named run. A second subject, a second verification, an alternative, a dependent event, a separate line or a receipt requirement must trigger clarification with no saved binding, action or provider call.

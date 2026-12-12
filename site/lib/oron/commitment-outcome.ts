@@ -48,6 +48,16 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
     .exec(stripQuotedData(message))?.[1] ?? null;
 }
 
+// Match the complete subject so an additional condition cannot disappear behind a valid title.
+function singleNamedPlan(condition: string, title: string) {
+  const match = /^(?:when|once|after)\s+(?:(?:the|my|this|that)\s+)?plan\s+(?:(?:called|named|titled)\s+)?(.+?)\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?(?:verified|verification)$/i.exec(condition);
+  if (!match) return false;
+  const subject = match[1].trim();
+  const quoted = /^“([^”]+)”$|^"([^"]+)"$|^‘([^’]+)’$|^'([^']+)'$/.exec(subject);
+  const name = quoted?.slice(1).find(Boolean) ?? subject;
+  return name.trim().normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase();
+}
+
 function directFinishCondition(directive: string, target: DirectActionTarget) {
   const { role, finish, ownerVerb, pastVerb, observationVerb } = directActionContract(target);
   const named = String.raw`(?:(?:the|my|that)\s+)?${role}\b\s*(?:(?:called|named|titled)\s+)?\s+`;
@@ -233,8 +243,13 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const planTitle = planCondition ? namedTitle(planCondition,'plan',args.planTitle) : null;
   const quotedPlan = !!planTitle && !!planCondition && literalTitles(planCondition,'plan').length === 1;
   const refersToCurrentPlan = args.planTitle === null && !!planCondition
-    && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition)
-    && /^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(message.slice(message.lastIndexOf(planCondition) + planCondition.length));
+    && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition);
+  if (planCondition && (planTitle || refersToCurrentPlan)) {
+    const ending = message.slice(message.lastIndexOf(planCondition) + planCondition.length);
+    if (!/^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(ending) || (planTitle && !singleNamedPlan(planCondition, planTitle))) {
+      return { reply: reply('I can only track one plan here. Should verification of that plan alone mark it done?') };
+    }
+  }
   const eligibleCrossChat=allowCrossChat&&durable&&(
     args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
     ||!!planCondition&&(quotedPlan||refersToCurrentPlan)&&literalTitles(message,'commitment').length===1

@@ -1414,3 +1414,7 @@ WebKit's intercepted multipart requests could produce empty files. The calendar 
 ## Respect the selected plan when linking a promise
 
 Local discovery could silently attach an unrelated plan after the owner viewed one from another chat. Resolve an immediate reference against the selected run and ask for a name if that evidence has expired or changed. Keep an explicit new title authoritative. Linking grants no execution rights, renews no review window and cannot discard an additional finish condition.
+
+## A named plan must account for the whole finish condition
+
+A name identifies a plan. It cannot make unrelated requirements part of that plan's receipts. The existing single-plan policy now checks the full verification clause before saving a binding. A suffix-only check would still accept two subjects sharing the verb. Ask for clarification when a request exceeds the supported condition. Keep routing, provider adapters, confirmation and settlement unchanged.

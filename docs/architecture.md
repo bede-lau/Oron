@@ -1040,3 +1040,7 @@ Browser upload fixtures give each synthetic student an isolated loopback origin 
 ## Tie a commitment to the plan in view
 
 The model selects a link with a literal commitment name and no plan title for “that plan”. The owner turn passes the preceding private selection to the same run resolver used by plan status. It checks the stored run, original request and receipt, plan hash, revision, and owner scope. A successful link records the status message in its own conversation alongside the plan and commitment evidence. The review reference keeps its original expiry. Settlement checks the saved evidence independently of that short window.
+
+## Single-plan completion
+
+The commitment policy checks the owner's full finish clause independently of the model's proposed plan name. Only verification of one reviewed plan can be represented by a plan binding. Additional requirements must leave the commitment unchanged, including when the owner explicitly names a plan in another chat. Provider dispatch and receipt checks use the existing interfaces.
