@@ -48,6 +48,16 @@ function namedTitle(message: string, role: 'plan' | 'commitment', value: unknown
     .exec(stripQuotedData(message))?.[1] ?? null;
 }
 
+// Match the complete subject so an additional condition cannot disappear behind a valid title.
+function singleNamedPlan(condition: string, title: string) {
+  const match = /^(?:when|once|after)\s+(?:(?:the|my|this|that)\s+)?plan\s+(?:(?:called|named|titled)\s+)?(.+?)\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?(?:verified|verification)$/i.exec(condition);
+  if (!match) return false;
+  const subject = match[1].trim();
+  const quoted = /^“([^”]+)”$|^"([^"]+)"$|^‘([^’]+)’$|^'([^']+)'$/.exec(subject);
+  const name = quoted?.slice(1).find(Boolean) ?? subject;
+  return name.trim().normalize('NFC').toLowerCase() === title.normalize('NFC').toLowerCase();
+}
+
 function directFinishCondition(directive: string, target: DirectActionTarget) {
   const { role, finish, ownerVerb, pastVerb, observationVerb } = directActionContract(target);
   const named = String.raw`(?:(?:the|my|that)\s+)?${role}\b\s*(?:(?:called|named|titled)\s+)?\s+`;
@@ -70,12 +80,7 @@ function explicitFinishCondition(message: string, target: 'plan' | DirectActionT
   if (!command || !condition || !/\bcommitment\b/i.test(directive.slice(0, condition.index))
     || (command[1].toLowerCase() === 'mark' && !/\b(?:done|complete|finished|closed)(?:\s+for me)?\s*$/i.test(directive.slice(0, condition.index)))
     || /\b(?:don't|do not|not|never|unless|if|maybe|example|rather than|instead of)\b/i.test(directive)) return null;
-  const end = condition.index + condition[0].length;
-  // The model names one plan. Never silently drop an additional condition
-  // before or after it. Quoted plan names are already masked in the directive.
-  if (target === 'plan' && (/\b(?:and|or|plus|also|until|before|provided|assuming)\b/i.test(condition[0])
-    || !/^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(message.slice(end)))) return null;
-  return message.slice(condition.index, end);
+  return message.slice(condition.index, condition.index + condition[0].length);
 }
 
 function stopObservationCondition(message: string) {
@@ -258,6 +263,12 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   const quotedPlan = !!planTitle && !!planCondition && literalTitles(planCondition,'plan').length === 1;
   const refersToCurrentPlan = args.planTitle === null && !!planCondition
     && /^(?:when|once|after)\s+(?:this|that|the current|my current) plan\s+(?:(?:is|gets|was|has been)\s+)?(?:fully\s+)?verified$/i.test(planCondition);
+  if (planCondition && (planTitle || refersToCurrentPlan)) {
+    const ending = message.slice(message.lastIndexOf(planCondition) + planCondition.length);
+    if (!/^(?:\s*,?\s+please)?\s*[.!?]?\s*$/i.test(ending) || (planTitle && !singleNamedPlan(planCondition, planTitle))) {
+      return { reply: reply('I can only track one plan here. Should verification of that plan alone mark it done?') };
+    }
+  }
   const eligibleCrossChat=allowCrossChat&&durable&&(
     args.operation==='link'&&targets.length===1&&args.planTitle==null&&!!explicitFinishCondition(message,targets[0])
     ||!!planCondition&&(quotedPlan||refersToCurrentPlan)&&literalTitles(message,'commitment').length===1

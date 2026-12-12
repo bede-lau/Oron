@@ -2262,7 +2262,13 @@ function selectPromise(body:Data) {
   planTitle:message.includes('the plan “Second Expo”')?'Second Expo':null});
 }
 
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named extra','link named prefix'] as const)
+const namedPlanConditions=[
+ [' is verified.',true],[' is verified, please.',true],[' is verified?',true],
+ ...[' and Maya replies.', ' and the venue confirms.', ' or I approve it manually.', ' only with a signed receipt.',
+  ' after the ticket arrives.', ' and the deposit is verified.', '\nWait for the email.'].map(suffix=>[' is verified'+suffix,false] as const),
+ [' and the deposit are verified.',false],
+] as const;
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named prefix',...namedPlanConditions.map(([text])=>'link condition '+JSON.stringify(text))] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
@@ -2322,15 +2328,20 @@ test('owner web plan selection: '+mode,async t=>{
   if(mode==='link expired')t.mock.timers.tick(16*60000);
   if(mode==='link missing')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);
   if(mode==='link changed')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
-  const message=mode==='link named'?linkPromise.replace('that plan','the plan “Second Expo”'):
-   mode==='link named extra'?linkPromise.replace('that plan is verified.','the plan “Second Expo” is verified and Maya replies.'):
+  const condition=namedPlanConditions.find(([text])=>mode==='link condition '+JSON.stringify(text));
+  const message=condition?linkPromise.replace('that plan is verified.','the plan “Second Expo”'+condition[0]):
+   mode==='link named'?linkPromise.replace('that plan','the plan “Second Expo”'):
    mode==='link named prefix'?linkPromise.replace('that plan','Maya replies and the plan “Second Expo”'):
    mode==='link conflicting'?linkPromise.replace('that plan','that plan “Second Expo”'):
    mode==='link extra condition'?linkPromise.slice(0,-1)+' and Maya replies.':
    mode==='link negated'?'Do not '+linkPromise:linkPromise;
   const result=await say(message,'');
   const saved=f.rows('followup')[0].commitment.completionPlan;
-  assert.equal(saved?.runId,mode==='link selected'?run:mode==='link named'?other.workflow?.runId:undefined,result.reply.summary);
+  assert.equal(saved?.runId,mode==='link selected'?run:mode==='link named'||condition?.[1]?other.workflow?.runId:undefined,result.reply.summary);
+  if(condition&&!condition[1]){
+   assert.equal(saved,undefined);
+   assert.match(result.reply.summary,/verification of that plan alone/i);
+  }
   assert.deepEqual(result.actionIds,[]);
   assert.deepEqual(counters,before);
   return;
@@ -2482,6 +2493,7 @@ for(const fault of ['none','calendar','email','both','delayed local status','lin
   const link=await chat(linkPromise,'','');
   assert.deepEqual(link.actionIds,[]);
   const plan=f.rows('followup')[0].commitment.completionPlan;
+  assert.ok(plan,'the shown plan must be linked before checking its run ID');
   assert.equal(plan.runId,f.rows('action')[0].workflowRunId);
   assert.deepEqual(plan.selectionMessage,{id:progress.id,conversationId:'review'});
   assert.equal(plan.state,'tracking');
