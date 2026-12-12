@@ -1,6 +1,6 @@
 # Student roadmap status
 
-Updated 2 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
+Updated 12 December 2026. Oron’s student roadmap has nine feature areas. Each row distinguishes the operating private release from reviewed code and the observations still needed for a student pilot. The original use cases, audience and acceptance criteria are in the [multi-feature PRD](student-plan/PRD.md). The source of product decisions is [decisions.md](decisions.md).
 
 **F05 · Preview recipe ingredients in the grocery panel.** This slice starts with a Hodmedod’s recipe URL. The student sees the original ingredients and which ones match the existing catalogue. The existing review then asks the student to choose the exact items and packs. The targeted browser and publisher checks passed, including a direct read of the public Carlin pea stew article. Full release QA checks the signed route and the unchanged quote flow on the combined source.
 
@@ -491,3 +491,17 @@ Accepted students can open Your day, choose Today or Tomorrow, import selected t
 The first tests reproduced missing voice setup, late timetable imports and clears, and saves after review expiry or a newly selected due time. An intermediate fix also broke recovery from a damaged draft. Rechecking the database clock and handling only the exact affected draft repaired these cases. An unrelated pending commitment survived completion of another item.
 
 The candidate includes v405 (native c350b8ce, Desktop ea01c3f9) and the web action readback from 4ccabcd5. Local checks passed 648 student and owner cases with ten optional skips, 17 compiled Worker cases with one live-page skip, two unattended scheduler simulations, TypeScript and the build. Changed-file lint had zero errors and two existing unused imports. The rail page and access-list checks also passed. No real Telegram transport, student accounts, booking or provider permission changes were used. Hosted CI and release verification follow separately.
+
+### 12 December · Independent provider checks on 0eed719e
+
+Nineteen public-source checks passed from the local build or signed application routes with isolated state. They covered Discover Uni deadlines, GOV.UK apprenticeship and student-loan news, Google News, TechCrunch, WordPress, Lemmy, live venues, Premier League, TfL, grocery items, a recipe, a basketball shoe variant and dining discovery. The retail checks read products without opening a basket.
+
+Six additional checks passed with the configured OpenAI API. Two searched for specific GOV.UK evidence, two extracted synthetic calendar details and two transcribed synthetic Ogg and M4A voice notes through a simulated Telegram transport. The ambiguous event required clarification and a peer could not confirm the private draft. A separate file-routing regression passed. No production student data or real Telegram, provider booking or payment was used. The appointment container was unavailable in this session. The post-merge v404 [main run](https://github.com/bede-lau/Oron/actions/runs/49018331108) finished successfully.
+
+### 12 December · F07 guidance for a saved budget
+
+In a selected ledger month, open “How to read this budget” under a saved private target. One explanation distinguishes recorded spending, estimated costs, the set-aside, a fully allocated plan, no matching entries or room under the target. It uses the saved limit even while editing, and has no bank, investment or notification side effects.
+
+The first run exposed a fully allocated set-aside with zero expenses being called empty. After correction all 33 focused checks passed, including scope, currency precision, signed ledger, subscriptions and bills. TypeScript and lint passed. A hosted WebKit check covers switching category, editing without saving and switching to a currency with no target. Hosted build and release evidence are tracked separately.
+
+The F00–F04 pilot still needs independent student accounts and device observations, delivery receipts and separately granted provider access. F05 needs provider-specific confirmations for actual bookings. F06 needs participant privacy and usability feedback, with Watch work deferred. F07 bank sandbox and licensed data are unverified. F08 remains opt-in with real group acceptance pending.
