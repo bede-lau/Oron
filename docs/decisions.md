@@ -1366,3 +1366,7 @@ Remove the earlier rail, banner and typing indicator styles after checking the c
 ### 12 December · Component slot styles
 
 Remove remaining class selectors for the earlier message, field, card, source and prompt renderers. A data-slot value does not match a CSS class selector. Retain the selectors for active data slots, form controls, source selection fields and dynamically generated state classes. New variants extend their owning component.
+
+### 12 December · Workspace cascade priority
+
+Remove lower-priority defaults only where the unlayered workspace always supplies the same property for the same selector. This keeps one declaration responsible for the result without increasing specificity. Keep defaults when the replacement depends on conditional rules or features such as color mixing and dynamic viewport units. Unlayered CSS and layer order stay unchanged.

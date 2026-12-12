@@ -1313,3 +1313,7 @@ Check the shell while moving between wide and narrow layouts, changing themes an
 ### 12 December · Component slot styles
 
 Mount the active message slots, source states, prompt controls and card fields under the built styles. Check keyboard activation, prompt selection and text input. Compare focus, geometry and computed styles across narrow and wide viewports, light and dark themes and reduced motion. Keep the specificity of shared selector lists.
+
+### 12 December · Workspace cascade priority
+
+For each removed layered default, verify an unconditional unlayered declaration covers every original selector and property in both authored and built CSS. Check browser acceptance of the selector, value and expanded shorthand. Compare computed properties on matching elements after animations settle. Preserve syntax fallbacks and important declarations.

@@ -229,7 +229,6 @@
 
 body {
   margin: 0;
-  background: var(--bg);
   color: var(--text);
   line-height: var(--lh-normal);
 }
@@ -566,10 +565,8 @@ img {
 }
 
 .field-hint {
-  font-size: var(--fs-12);
   font-weight: var(--fw-regular);
   color: var(--text-3);
-  line-height: var(--lh-snug);
 }
 
 /* --- Cards ---------------------------------------------------------------- */
@@ -634,9 +631,7 @@ img {
 
 .oron-shell {
   min-height: 100dvh;
-  display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-  background: var(--bg);
 }
 
 nav {
@@ -647,13 +642,7 @@ nav {
 
 /* --- Page frame ----------------------------------------------------------- */
 
-.main-panel {
-  min-width: 0;
-  position: relative;
-}
-
 .page {
-  max-width: var(--page-max);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -670,7 +659,6 @@ nav {
 
 .page-header p:not(.eyebrow) {
   margin: var(--s-3) 0 0;
-  color: var(--text-3);
 }
 
 .eyebrow {
@@ -739,22 +727,11 @@ nav {
 
 .chat-page {
   max-width: none;
-  height: 100dvh;
-  min-height: 0;
-  padding: 0;
-  gap: 0;
-  display: flex;
-  flex-direction: column;
 }
 
 /* Compact, sticky, and the same height in every state, so the transcript
    never shifts when a conversation starts. */
 .chat-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--s-4);
-  border-bottom: 1px solid var(--border);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   position: relative;
@@ -772,16 +749,9 @@ nav {
 
 .chat-head-actions {
   margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
 }
 
 .chat-scroller {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
   flex-direction: column;
 }
 
@@ -797,22 +767,12 @@ nav {
 }
 
 .conversation {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-gutter: stable;
   scroll-behavior: auto;
-  display: flex;
-  flex-direction: column;
 }
 
 .conversation-inner {
-  max-width: var(--chat-max);
   margin: 0 auto;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
 }
 
 .conversation-inner.is-empty {
@@ -999,7 +959,6 @@ nav {
 /* --- Composer ------------------------------------------------------------- */
 
 .composer-wrap {
-  flex: none;
   background: linear-gradient(to top, var(--scrim-from) 62%, var(--scrim-to));
   position: relative;
   z-index: 3;
@@ -1215,13 +1174,11 @@ nav {
   margin: 0;
 }
 .source-detail a {
-  display: flex;
   min-width: 0;
   min-height: 24px;
   align-items: center;
   gap: var(--s-2);
   margin-top: var(--s-2);
-  max-width: 100%;
   color: var(--text-3);
   text-decoration: none;
   transition: color var(--d-hover) ease;
@@ -1428,7 +1385,6 @@ nav {
 .settings-actions {
   display: flex;
   align-items: center;
-  gap: var(--s-4);
 }
 .settings-actions small {
   color: var(--text-3);
@@ -1576,7 +1532,6 @@ nav {
 
 @media (max-width: 760px) {
   .oron-shell {
-    display: block;
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
   }
 
@@ -1588,10 +1543,6 @@ nav {
   }
 
   /* One line, clipped rather than wrapped out of the bar. */
-
-  .chat-page {
-    height: calc(100dvh - var(--tabbar-h) - env(safe-area-inset-bottom, 0px));
-  }
   .chat-head-actions .quiet-button {
     padding: 0 var(--s-3);
   }
@@ -1687,7 +1638,7 @@ nav {
 .page-header h1:focus { outline: none; }
 
 /* Toasts share one stack, so simultaneous feedback cannot cover itself. */
-.notification-stack { position: fixed; z-index: 50; top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
+.notification-stack { top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
 
 /* The first conversation has useful starting points, with context one tap away. */
 .chat-head { padding-inline: 32px; background: var(--surface); }
@@ -1709,7 +1660,6 @@ nav {
 .provider-pills button { display: inline-flex; align-items: center; gap: 7px; }
 
 /* The brief has an editorial reading surface and a practical context column. */
-.brief-overview { overflow: hidden; }
 .brief-intro { display: flex; align-items: flex-start; flex-direction: column; }
 .brief-intro > p { line-height: 1.7; }
 .brief-intro small { font-size: 12px; color: var(--text-3); margin-top: 16px; max-width: 38ch; }
@@ -1724,7 +1674,6 @@ nav {
 /* Related knowledge has two explicit, persistent work areas. */
 .memory-profile { flex-direction: column; }
 .settings-group { scroll-margin-top: 24px; }
-.settings-actions { background: var(--surface); }
 .google-credential-disclosure { width: 100%; }
 .google-credential-disclosure summary { min-height: 40px; }
 .draft-field-group { margin-block: 20px; display: grid; gap: 8px; }
@@ -1776,14 +1725,6 @@ nav {
 .chat-search-result small,.chat-search-status { color: var(--muted-foreground); font-size: 12px; }
 .chat-search-status { margin: 8px 12px; }
 .chat-search-error { color: var(--destructive); }
-.brief-schedule-card { display: grid; gap: 16px; }
-.brief-schedule-form { display: grid; gap: 14px; }
-.brief-schedule-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
-.brief-schedule-fields input { min-height: 44px; }
-.brief-delivery-facts { display: grid; gap: 7px; color: var(--muted-foreground); font-size: 12px; }
-.brief-delivery-facts p { display: flex; align-items: flex-start; gap: 7px; margin: 0; line-height: 1.45; }
-.brief-delivery-error { color: var(--destructive); }
-.brief-enabled-control { align-items: flex-start; padding: 8px 0; }
 .draft-generator-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .form-capability-note,.draft-expiry-note { margin: 0; padding: 10px 12px; border-radius: 10px; background: var(--muted); }
 .form-capability-note.is-supported { color: var(--foreground); border-inline-start: 3px solid var(--primary); }
@@ -1791,23 +1732,17 @@ nav {
 .form-receipt { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--muted); }
 .form-receipt > div { display: grid; gap: 3px; }
 .vault-import-card,.vault-conflicts { display: grid; gap: 14px; }
-.vault-import-card h3,.vault-conflicts h3 { margin: 0 0 5px; font-size: 16px; }
 .vault-import-card p,.vault-conflicts > div p { margin: 0; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
-.vault-conflicts { margin-top: 24px; }
-.vault-conflict-card { display: grid; gap: 12px; }
 .vault-conflict-card h4,.vault-conflict-card p { margin: 0; }
 .vault-conflict-card h4 { font-size: 15px; }
 .vault-conflict-card p { margin-top: 4px; color: var(--muted-foreground); font-size: 13px; }
 .vault-conflict-card details { max-height: 280px; overflow: auto; }
-.vault-conflict-card summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
-.vault-conflict-card pre { max-height: 220px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 12px; }
 
 @media (max-width: 640px) {
-  .brief-schedule-fields { grid-template-columns: minmax(0,1fr); }
   .draft-generator-actions > button { flex: 1 1 150px; min-height: 44px; }
   .source-selection-fields button,.source-access-note button { min-height: 44px; }
   .source-option-group { display: grid; }
-  .vault-import-card input[type="file"] { min-height: 44px; max-width: 100%; }
+  .vault-import-card input[type="file"] { max-width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

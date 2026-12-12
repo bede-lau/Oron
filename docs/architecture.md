@@ -1002,3 +1002,7 @@ ExactSidebar owns the rail and account controls. ExactThinking renders agent act
 ### 12 December · Component slot styles
 
 Message, Card and Field expose data slots. SourceStatus uses a source-state class and data-status. AgentPromptCards owns starter prompts. These contracts let components change their internal markup while shared field editors, badges and form controls retain their own styles.
+
+### 12 December · Workspace cascade priority
+
+The Oron layer provides defaults. For ordinary declarations, unconditional unlayered workspace rules win over those defaults for the same selector and property. Keep breakpoint and theme overrides in their owning sheet. Component resets that use revert-layer remain inside the Oron layer.
