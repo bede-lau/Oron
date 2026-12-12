@@ -103,10 +103,12 @@ const SECOND_STEP=String.raw`(?:\b(?:and|or|then|also|plus)\b|[&,;.:–—+])\s*
 const COORDINATED_ACTION=new RegExp(SECOND_STEP+String.raw`(?:put|add|schedule|save|mark|note|copy|place|block|pop|stick|enter|log|create|make|draft|prepare|set|record|write|keep|include|drop|slot|have|get)\b`,'i');
 const PROVIDER_STEP=new RegExp(SECOND_STEP+String.raw`(?:book(?!\s+club\b)|reserve|register|enrol+|rsvp|sign(?!\s+language\b)|buy|join|pay|get\s+(?:me\s+)?(?:an?\s+|the\s+)?tickets?)\b`,'i');
 const PROVIDER_LIST_DESTINATION=/\b(?:to|on|onto|in)\s+(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:wait(?:ing)?|guest|booking|registration|rsvp|sign[ -]?up|enrol{1,2}ment)[ -]?list\b/iu;
+// A person assigned to a list is a distinct request. A roster in an event title alone is not.
+const PERSON_DESTINATION=/\b(?:me|us|myself|ourselves|(?:my|our)\s+names?)\s+(?:to|on|onto|in)\s+(?:[\p{L}\p{N}'’-]+\s+){0,4}(?:list|roster|register|queue|roll)\b/iu;
 function hasProviderStep(command:string){
  // Query parameters belong to the link, never to the owner instruction.
  const text=command.replace(/https?:\/\/\S+/gi,'URL');
- return PROVIDER_STEP.test(text)||PROVIDER_LIST_DESTINATION.test(text);
+ return PROVIDER_STEP.test(text)||PROVIDER_LIST_DESTINATION.test(text)||PERSON_DESTINATION.test(text);
 }
 const NON_EVENT_SELECTION=/^(?:(?:just|only)\s+)*(?:me|us|myself|ourselves|no|none|nothing|neither)\b|\bnor\b/i;
 

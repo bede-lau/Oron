@@ -702,6 +702,8 @@ test('an unbooked provider slot stays unresolved until the explicit calendar-cop
 
 const mixedDestinations = [
  'Add this & reserve it on my calendar',
+ ...['standby list','class roster','guest register','reserve list','priority queue','enrolment roll'].map(place =>
+  'Add my name to the '+place+' and the event to my calendar'),
  ...['RSVP','signup','sign-up','sign up','enrolment','enrollment'].map(kind =>
   'Add my name to the '+kind+' list and the event to my calendar'),
 ];
@@ -1222,4 +1224,16 @@ test('joint event names, quoted verbs and URL parameters stay distinct from a se
   assert.equal(calendar.retainUnresolvedAttachmentReview(prior,[text]),null,text);
  }
  assert.equal(calendar.requestsAttachmentEvent('Add the seminar to my calendar https://example.org/event?id=1&register=1'),true);
+});
+
+test('person plus provider destination remains separate from calendar event titles',()=>{
+ for(const who of ['my name','me','us','our names']){
+  for(const place of ['standby list','class roster','guest register','reserve list','priority queue','enrolment roll']){
+   const phrase='Add '+who+' to the '+place+' and the workshop to my calendar';
+   assert.equal(calendar.attachmentBookingIntent(phrase),'external_booking',phrase);
+  }
+ }
+ for(const title of ['Class Roster Review','Guest Register Workshop','Reserve List Discussion','Priority Queue Seminar']){
+  assert.equal(calendar.attachmentBookingIntent('Add '+title+' to my calendar'),'calendar_copy',title);
+ }
 });
