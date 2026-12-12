@@ -1,3 +1,4 @@
+import { splitRead } from "./split-read";
 import {sourceExpiryIsCurrent,sourceExpiryIsCurrentSql} from './source-expiry';
 import { fetchOpenAI } from './openai-runtime-fetch';
 import {redactCredentials,redactWithContext} from './credential-guard';
@@ -64,19 +65,13 @@ export async function memoryLearningStatus(owner:string){
  return {enabled:prefs.memoryLearning?.enabled===true,updatedAt:prefs.memoryLearning?.updatedAt??null,model:runtime().OPENAI_MODEL_FAST||'gpt-6-luna',queue,backfill:{complete:remaining===0,remaining},lastRunAt:jobs[0]?.last??null,counts:{active:Number(counts?.count||0),conflicts:visible.length},conflicts:visible};
 }
 async function readMemorySnapshots(owner:string,ids:string[]):Promise<{id:string;data:string}[]>{
- if(!ids.length)return [];
- try{
-  return (await db().prepare(`WITH requested_memory_snapshots AS (SELECT value AS id FROM json_each(?))
-   SELECT m.id,m.data FROM requested_memory_snapshots r CROSS JOIN records m ON m.id=r.id AND m.owner=? AND m.kind='memory'`)
-   .bind(JSON.stringify(ids),owner).all<{id:string;data:string}>()).results||[];
- }catch(error){
-  if(ids.length<2||!memoryReadTooLarge(error))throw error;
-  const middle=Math.floor(ids.length/2);
-  return [...await readMemorySnapshots(owner,ids.slice(0,middle)),...await readMemorySnapshots(owner,ids.slice(middle))];
- }
+ return splitRead(ids, async ids => {
+   return (await db().prepare(`WITH requested_memory_snapshots AS (SELECT value AS id FROM json_each(?))
+    SELECT m.id,m.data FROM requested_memory_snapshots r CROSS JOIN records m ON m.id=r.id AND m.owner=? AND m.kind='memory'`)
+    .bind(JSON.stringify(ids),owner).all<{id:string;data:string}>()).results||[];
+ });
 }
 const batchMemoryId=(value:unknown):value is string=>typeof value==='string'&&value.isWellFormed();
-const memoryReadTooLarge=(error:unknown)=>error instanceof Error&&error.message.includes('D1 query result exceeded the maximum response size limit');
 async function visibleMemoryConflicts(owner:string,rows:Row[]){
  const conflicts=rows.map(row=>({row,c:JSON.parse(row.data) as Data}));
  const requests=new Map<string,MemoryAnchorRequest>(),memoryIds=new Set<string>();
@@ -250,29 +245,24 @@ const memoryParentPath="CASE a.kind WHEN 'message' THEN '$.conversationId' ELSE 
 const memoryAnchorKey=(kind:string,id:string)=>JSON.stringify([kind,id]);
 
 async function readMemoryAnchorRows(owner:string,requests:MemoryAnchorRequest[]):Promise<MemoryAnchorRow[]>{
- try{
-  // The eligibility check uses learningBody, not the duplicated document content or source aggregate.
-  return (await db().prepare(`WITH requested_memory_evidence AS (
-    SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.kind') AS kind FROM json_each(?)
-  )
-  SELECT a.id,a.kind,a.created_at,a.updated_at,p.id AS parentId,
-    CASE WHEN json_type(a.data,${memoryParentPath})='text' THEN json_extract(a.data,${memoryParentPath}) END AS parentKey,
-    CASE WHEN a.kind='source-document' AND json_valid(a.data) THEN json_remove(a.data,'$.content') ELSE a.data END AS data,
-    CASE WHEN a.kind='source-document' THEN
-      CASE WHEN json_valid(p.data) THEN json_remove(p.data,'$.content','$.captureKey') ELSE p.data END
-    END AS parentData
-  FROM requested_memory_evidence r CROSS JOIN records a ON a.id=r.id AND a.kind=r.kind AND a.owner=?
-  LEFT JOIN records p ON p.owner=a.owner
-    AND p.kind=CASE a.kind WHEN 'message' THEN 'conversation' ELSE 'source' END
-    AND p.id=json_extract(a.data,${memoryParentPath})
-    AND json_type(a.data,${memoryParentPath})='text'`)
-   .bind(JSON.stringify(requests),owner).all<MemoryAnchorRow>()).results||[];
- }catch(error){
-  // An oversized read is safe to split. All other database errors still propagate.
-  if(requests.length<2||!memoryReadTooLarge(error))throw error;
-  const middle=Math.floor(requests.length/2);
-  return [...await readMemoryAnchorRows(owner,requests.slice(0,middle)),...await readMemoryAnchorRows(owner,requests.slice(middle))];
- }
+ return splitRead(requests, async requests => {
+   // The eligibility check uses learningBody, not the duplicated document content or source aggregate.
+   return (await db().prepare(`WITH requested_memory_evidence AS (
+     SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.kind') AS kind FROM json_each(?)
+   )
+   SELECT a.id,a.kind,a.created_at,a.updated_at,p.id AS parentId,
+     CASE WHEN json_type(a.data,${memoryParentPath})='text' THEN json_extract(a.data,${memoryParentPath}) END AS parentKey,
+     CASE WHEN a.kind='source-document' AND json_valid(a.data) THEN json_remove(a.data,'$.content') ELSE a.data END AS data,
+     CASE WHEN a.kind='source-document' THEN
+       CASE WHEN json_valid(p.data) THEN json_remove(p.data,'$.content','$.captureKey') ELSE p.data END
+     END AS parentData
+   FROM requested_memory_evidence r CROSS JOIN records a ON a.id=r.id AND a.kind=r.kind AND a.owner=?
+   LEFT JOIN records p ON p.owner=a.owner
+     AND p.kind=CASE a.kind WHEN 'message' THEN 'conversation' ELSE 'source' END
+     AND p.id=json_extract(a.data,${memoryParentPath})
+     AND json_type(a.data,${memoryParentPath})='text'`)
+    .bind(JSON.stringify(requests),owner).all<MemoryAnchorRow>()).results||[];
+ });
 }
 
 async function loadMemoryAnchors(owner:string,requests:Map<string,MemoryAnchorRequest>){

@@ -1,3 +1,4 @@
+import { splitRead } from "./split-read";
 import { PRIVACY_REVISION_KIND, privacyRevisionId } from './turn-guard';
 import {storedMessageAttachment} from "../../db/message-attachment-sql.ts";
 import {isWorkflowResponse,messageConversation,workflowRequestMarker} from "../../db/workflow-history-sql";
@@ -612,49 +613,51 @@ export function conversationStore(database: D1Database) {
       const normalized = content.toLowerCase();
       return { message, content, score: terms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0) + (normalized.includes(query.toLowerCase()) ? 3 : 0) };
     }).filter(item => item.score > 0).sort((a, b) => b.score - a.score || b.message.createdAt - a.message.createdAt).slice(0, Math.max(1, Math.min(options.limit || 12, 50)));
-    /** The immediately adjacent counterpart of an anchor (its prompt or its answer) in the
-     * same conversation, under the same strict-scope predicate as the anchor itself. */
-    const adjacentTurn = async (anchor: Message) => {
-      const before = anchor.role === "assistant";
-      if (!before && anchor.role !== "user") return null;
-      const projection = `SELECT m.id,m.created_at,m.updated_at,CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND ${earlierAttachmentExists} THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data`;
-      const nearest = `FROM records m WHERE m.owner=? AND m.kind='message' AND m.data ->> '$.conversationId'=?
-        AND ${before ? "(m.created_at,m.id)<(?,?)" : "(m.created_at,m.id)>(?,?)"}
-        ORDER BY m.created_at ${before ? "DESC" : "ASC"},m.id ${before ? "DESC" : "ASC"} LIMIT 1`;
-      const role = before ? "user" : "assistant";
-      // The LIMIT belongs to the unfiltered neighbor lookup. Scope cannot skip
-      // over the actual neighbor. Check role and private flag first, as before.
-      const privateCalculation = options.excludePrivateCalculations ? `OR NOT (${publicCalculation})` : '';
-      const statement = strict
-        ? `WITH nearest AS (SELECT m.id,m.owner,m.created_at,m.updated_at,m.data ${nearest})
-          ${projection} FROM nearest m WHERE CASE
-            WHEN json_extract(m.data,'$.role') IS NOT ? ${privateCalculation} THEN 0
-            ELSE (1=1 ${strictSearchClause}) END`
-        : `${projection} ${nearest}`;
-      const row = await database.prepare(statement)
-        .bind(owner, anchor.conversationId, anchor.createdAt, anchor.id, ...(strict ? [role,JSON.stringify(options.selectedSourceIds)] : []))
-        .first<Row>();
-      if (!row) return null;
-      const message = decode<Message>(row);
-      if (message.role !== role || options.excludePrivateCalculations && message.privateCalculation) return null;
-      return { message, content: searchContent(message).slice(0, 1200) };
-    };
+    // Seek the immediate tuple first. Scope must never skip an ineligible
+    // neighbor in favor of a farther one. Keep the original rank across splits.
+    const nearest = (before: boolean) => `SELECT n.id FROM records n
+      WHERE n.owner=? AND n.kind='message' AND n.data ->> '$.conversationId'=r.chat
+        AND (n.created_at,n.id)${before ? '<' : '>'}(r.stamp,r.anchor)
+      ORDER BY n.created_at ${before ? 'DESC' : 'ASC'},n.id ${before ? 'DESC' : 'ASC'} LIMIT 1`;
     const matches = [];
     for (let start = 0; start < ranked.length; start += 8) {
       const group = ranked.slice(start, start + 8);
       const parentIds = group.map(item => item.message.conversationId);
-      // One owner-scoped snapshot preserves rank positions and drops parents
-      // that disappeared after selection. Legacy nonstrings keep D1's original binding.
+      // Keep the parent freshness check separate from candidate selection.
       const parents = parentIds.every(id => typeof id === 'string')
         ? (await getManyRecordRows(database, owner, 'conversation', parentIds)).map(row => row && decode<Conversation>(row))
         : await Promise.all(parentIds.map(id => get(owner, id)));
-      const batch = await Promise.all(group.map(async (item,index) => {
+      const requests = options.adjacent ? group.flatMap(({message},slot) => {
+        const role = message.role === 'assistant' ? 'user' : message.role === 'user' ? 'assistant' : null;
+        return parents[slot] && role ? [{slot,role,message}] : [];
+      }) : [];
+      const neighbors = await splitRead(requests, async batch => {
+        const values = batch.map(({slot}) => `(${slot},?,?,?,?)`).join(',');
+        const bindings = batch.flatMap(({role,message:m}) => [m.conversationId,m.createdAt,m.id,role]);
+        const privateFlag = options.excludePrivateCalculations ? `OR NOT (${publicCalculation})` : '';
+        const scope = strict ? `AND CASE WHEN json_extract(m.data,'$.role') IS NOT r.role ${privateFlag}
+          THEN 0 ELSE (1=1 ${strictSearchClause}) END` : '';
+        return (await database.prepare(`WITH requested_neighbors(slot,chat,stamp,anchor,role) AS (VALUES ${values})
+          SELECT r.slot,r.role AS counterpart,m.id,m.created_at,m.updated_at,
+            CASE WHEN json_type(m.data,'$.unscopedContext') IS NULL AND ${earlierAttachmentExists}
+              THEN json_set(m.data,'$.unscopedContext',json('true')) ELSE m.data END AS data
+          FROM requested_neighbors r CROSS JOIN records m
+          WHERE m.id=CASE r.role WHEN 'user' THEN (${nearest(true)}) ELSE (${nearest(false)}) END
+            AND m.owner=? AND m.kind='message' ${scope}`)
+          .bind(...bindings,owner,owner,owner,...(strict ? [JSON.stringify(options.selectedSourceIds)] : []))
+          .all<Row & {slot:number;counterpart:string}>()).results || [];
+      });
+      const batch = group.map((item,index) => {
         const conversation = parents[index];
         if (!conversation) return null;
         const lower=item.content.toLowerCase();const phrase=lower.indexOf(query.toLowerCase());const hit=phrase>=0?phrase:Math.min(...terms.map(term=>lower.indexOf(term)).filter(index=>index>=0));const offset=Math.max(0,Number.isFinite(hit)?hit-120:0);
-        const adjacent = options.adjacent ? await adjacentTurn(item.message) : null;
+        const neighbor = neighbors.find(row => row.slot === index);
+        const message = neighbor && decode<Message>(neighbor);
+        const adjacent = neighbor && message && message.role === neighbor.counterpart
+          && !(options.excludePrivateCalculations && message.privateCalculation)
+          ? {message,content:searchContent(message).slice(0,1200)} : null;
         return { message: item.message, conversation, snippet: (offset?'…':'')+item.content.slice(offset,offset+1200), ...(adjacent ? { adjacent } : {}) };
-      }));
+      });
       matches.push(...batch.filter(item => item !== null));
     }
     return { matches };
