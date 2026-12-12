@@ -1441,6 +1441,10 @@ Use a short-lived, read-only chat response with a dated timeline, past-due commi
 
 An owner can link a commitment after approving and completing the action. Waiting for another scheduler pass leaves the next reply out of date. Add an optional verified binding to the internal transaction proof. Save the acknowledgement and completed commitment together only if the exact receipt and all existing authority checks still hold. A verified send or task creation is insufficient when the owner wants a reply or task completion. Those conditions stay with the existing observers. No tool schema, provider, model or execution policy changes.
 
+### 12 December · Keep the day brief separate from a saved conversation
+
+The published v420 contract returns the agenda in a temporary field. Rejoining a workspace must leave that question out of history and still permit a new private reminder conversation. Confirm this with two distinct reminder requests on either side of renewed consent, then read history again. Keep combined scheduler changes during concurrent releases and verify the resulting app tree before publication.
+
 ## 12 December · Check a saved contact privately from student chat
 
 A student can ask for one saved name in Contacts or explicitly ask for that person’s email. A plain “Find Maya Chen” remains a general request. A name-only lookup never requests address fields. Keep this read out of history and model calls. Do not select from duplicates, guess from a prefix or infer uniqueness when the provider returns a full page.

@@ -600,8 +600,18 @@ In student chat, ask “What haven’t I finished?” or “What do I owe Maya?�
 
 Initial language tests found that casual day questions and comma-separated source requests fell through. A new negative test also caught “What is Google Calendar?” being treated as permission to read an account. After correction, all six focused server checks and the phone-width signed test passed. The phone test preserved an unsent message and suppressed a result arriving after a source change. The compiled Worker passed the first combined-source check, a Calendar preference check and Inbox isolation. Google and Gmail responses in these tests are simulated. Live student Google acceptance is pending.
 
+### 12 December · Student day brief released in v420
+
+[PR #304](https://github.com/bede-lau/Oron/pull/304) merged at `2bf7f2a25b8e8d84860e5ff353df5f505a4254ac`. [Hosted CI](https://github.com/bede-lau/Oron/actions/runs/49037647331) passed. The v419 scheduler remained intact. The live Sites source `c43591c3b548d6e975a2d548a1fbd619bef7b565` and both clean Desktop checkouts matched app tree `d0c637dccc576192bc838548057084333a898001`. Signed-out student chat, day and Contacts requests returned 401. Google, Notion, GitHub and Telegram reported connected. The webhook was confirmed and the first observed subsequent scheduler tick was 23:25:08 UTC.
+
+Local verification of the integrated release passed 4,431 backend tests, 39 evaluations, 33 WebKit checks, five focused compiled scenarios and two unattended signed simulations. Twenty optional tests were skipped. Two earlier assertions used persisted agenda answers, so they now verify the temporary result and separate message history. A simulated Tasks recovery timed out during concurrent checks, then passed in isolation, on the combined build and in hosted CI. No live Telegram client, student Google account or live delivery was exercised.
+
 ### 12 December · F04 Google Contacts in private student chat
 
 The candidate accepts “Find Maya Chen in my contacts” and “What’s Maya Chen’s email?” through the existing signed chat route. Oron verifies one current record. It reports uncertain results without exposing possible addresses, sending mail or creating an address book copy. The address field requires an explicit request.
 
 The first language pass exposed a Unicode word-boundary issue with “Aïsha”. After switching to whole name tokens, all 35 focused tests passed. The signed 375 px WebKit scenario also passed, including preserved edits, a late reply after the page closed and a task change in another tab. Google data in these checks is simulated. The compiled release, hosted tests and a real consenting student’s Google account require separate evidence. Apple Watch work stays deferred.
+
+### 12 December · Private Contacts verification on the v420 base
+
+The combined [#305](https://github.com/bede-lau/Oron/pull/305) candidate used the same app tree before and after joining v420. Its 4,436 backend checks, 39 evaluations, 34 WebKit cases and four focused compiled checks passed. Twenty optional checks were skipped. Four additional local browser scenarios passed with the launcher switched to headless WebKit in memory. The extra scenarios cover a private day view, contact confirmation, independent accounts with cross-tab disconnect and retrying task approval after a lost response. The compiled contact test checked names-only and explicit email fields on separate provider reads. This is fixture evidence. A real student’s independent connection and receipt are still outstanding.
