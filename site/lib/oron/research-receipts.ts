@@ -1,3 +1,4 @@
+import { sourceExpiryIsCurrent } from './source-expiry';
 import type { TrustedLinkSeed } from './link-exploration';
 import { legacyResearchResourceUrls, selectPriorResearchLinks } from './research-input';
 
@@ -79,21 +80,14 @@ function sameSet(actual: readonly string[], expected: readonly string[]): boolea
   return actual.length === actualSet.size && expected.length === expectedSet.size && actualSet.size === expectedSet.size && [...actualSet].every(id => expectedSet.has(id));
 }
 
-function timestamp(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') { const parsed = Date.parse(value); return Number.isFinite(parsed) ? parsed : null; }
-  return null;
-}
-
 function sourceRevision(source: ResearchReceiptSource): string | number | undefined {
   return source.revision ?? source.syncedAt ?? source.updatedAt;
 }
 
 function sourceIsCurrent(source: ResearchReceiptSource, now: number): boolean {
-  const expiresAt = timestamp(source.expiresAt);
   return source.provider === 'gmail' && (source.status === 'ready' || source.status === 'stale') &&
     !['revoked', 'denied', 'disconnected', 'forgotten'].includes(source.accessStatus ?? '') &&
-    (expiresAt === null || expiresAt > now) && sourceRevision(source) !== undefined;
+    sourceExpiryIsCurrent(source.expiresAt, now) && sourceRevision(source) !== undefined;
 }
 
 function requestedConfiguration(value: unknown): boolean {
@@ -118,8 +112,8 @@ function gmailOnlyProvenance(record: Data, source: ResearchReceiptSource, now: n
   const current = sourceRevision(source);
   return revisions.every(ref => {
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return false;
-    const data = ref as Data, expiresAt = timestamp(data.expiresAt);
-    return data.id === source.id && data.revision === current && (expiresAt === null || expiresAt > now);
+    const data = ref as Data;
+    return data.id === source.id && data.revision === current && sourceExpiryIsCurrent(data.expiresAt, now);
   });
 }
 

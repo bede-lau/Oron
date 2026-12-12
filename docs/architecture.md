@@ -912,3 +912,7 @@ The cross-conversation receipt reader distinguishes an absent legacy URL list fr
 ### Email watcher and compound attachment destinations
 
 A Gmail poll operates under the owner lease and current mailbox generation. The indexed receipt bucket narrows reads. The exact owner and connection key range remains the authority for every selection and deletion. Each private send depends on the chat, user, bot credential and link generation. Telegram acceptance during a link change leaves the destination uncertain and cannot authorize another send. A provider list or roster request involving a person stays distinct from a Calendar event title.
+
+### Time-bound receipt evidence and event selection
+
+Gmail receipt reuse requires a current source and current revision references on the message, capture and outcome. All four deadlines use the shared source expiry predicate. A timetable alone supports choosing between scheduled sessions. An explicit offer still requires a separate Calendar-only decision.

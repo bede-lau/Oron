@@ -188,3 +188,23 @@ test('a malformed legacy completion member cannot abort another lookup', async t
   });
   assert.deepEqual((await lookup(database)).map(link => link.url), [config, architecture]);
 });
+
+test('each current Gmail deadline and saved source revision must be absent or strictly future',async t=>{
+ const {database,insert,sqlite}=fixture(t);
+ const cases:[number|string|null|undefined,boolean][]=[
+  [null,true],[undefined,true],['',false],['n/a',false],['2026-02-30',false],
+  ...[-1,0,1].flatMap(delta=>[now+delta,String(now+delta),new Date(now+delta).toISOString()].map(v=>[v,delta>0] as [number|string,boolean])),
+ ];
+ const mismatches:string[]=[];
+ for(const part of ['current','message','outcome','capture'] as const){
+  for(const [expiresAt,allowed] of cases){
+   sqlite.exec('DELETE FROM records');
+   const source={...gmail,expiresAt};
+   const patch={sourceRevisions:[{id:'gmail',revision:7,expiresAt}]};
+   save(insert,receipt(part==='current'?{}:{[part]:patch}));
+   const links=await lookup(database,['mail-1'],[part==='current'?source:gmail]);
+   if(links.length!==(allowed?2:0))mismatches.push(JSON.stringify([part,expiresAt,links.length]));
+  }
+ }
+ assert.deepEqual(mismatches,[]);
+});

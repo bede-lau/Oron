@@ -1237,3 +1237,18 @@ test('person plus provider destination remains separate from calendar event titl
   assert.equal(calendar.attachmentBookingIntent('Add '+title+' to my calendar'),'calendar_copy',title);
  }
 });
+
+for(const offersBooking of [false,true])test('two dated sessions preserve the distinction between a timetable and an offered slot '+offersBooking,async t=>{
+ const f=fixture(t as unknown as Context);await f.link();
+ const selected={...EVENT,offersBooking,start:'2026-12-15T14:00:00+00:00',end:'2026-12-15T15:00:00+00:00'};
+ const clarification='Which session, 10 December at 09:00 or 15 December at 14:00?';
+ f.model.events.push({...selected,start:null,end:null,clarification},selected);
+ await f.deliver(f.photo('timetable',{caption:SCHEDULE}));
+ if(offersBooking)assert.match(f.lastSent(),/Nothing is booked/);
+ else assert.ok(f.lastSent().includes(clarification));
+ await f.deliver(f.text('Calendar detail: The afternoon session on Tuesday 15 December at 2 pm London time'));
+ if(offersBooking)assert.match(f.lastSent(),/Nothing is booked/);
+ else assert.match(f.lastSent(),/15 Dec.*2pm to 3pm/);
+ assert.equal(f.model.extractions.length,offersBooking?1:2);
+ assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+});
