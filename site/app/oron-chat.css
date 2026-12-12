@@ -78,21 +78,6 @@
 .chat-window .reply-item-text { display: block; white-space: pre-line; overflow-wrap: anywhere; }
 .chat-window .follow-up { padding-top: 2px; color: var(--workspace-secondary); font-size: var(--reply-body-size); line-height: var(--reply-body-leading); }
 
-/* Real citations collect into one quiet source shelf instead of competing with an answer. */
-.agent-source-shelf { display: grid; gap: 6px; max-width: var(--chat-reading-measure); margin: 0; padding-top: 10px; border-top: 1px solid var(--chat-line); }
-.agent-source-shelf__header { display: flex; align-items: center; gap: 6px; color: var(--workspace-secondary); font-size: 11px; font-weight: 620; letter-spacing: .01em; }
-.agent-source-shelf__count { display: grid; min-width: 18px; min-height: 18px; place-items: center; padding-inline: 5px; border-radius: 999px; background: var(--chat-inset); color: var(--workspace-text); font-size: 10px; font-variant-numeric: tabular-nums; }
-.agent-source-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
-.agent-source-card__link { display: grid; min-width: 0; min-height: 44px; align-content: center; gap: 2px; padding: 7px 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--workspace-text); text-decoration: none; transition-property: border-color, background-color, color, transform; transition-duration: 140ms; transition-timing-function: cubic-bezier(.2,0,0,1); }
-.agent-source-card__link:hover { border-color: var(--chat-line); background: var(--chat-inset); }
-.agent-source-card__link:active { transform: scale(.96); }
-.agent-source-card__bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; align-items: center; gap: 6px; }
-.agent-source-card__icon { width: 13px; height: 13px; color: var(--workspace-secondary); stroke-width: 1.8; }
-.agent-source-card__external { width: 12px; height: 12px; color: var(--workspace-secondary); opacity: .7; stroke-width: 1.8; }
-.agent-source-card__title { overflow: hidden; font-size: 12px; font-weight: 610; text-overflow: ellipsis; white-space: nowrap; }
-.agent-source-card__footer { display: flex; min-width: 0; padding-left: 19px; }
-.agent-source-card__source-chip { max-width: 100%; overflow: hidden; color: var(--workspace-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-
 /* SelectionActions-derived answer controls. The label communicates the target
    when a browser selection is present; actions only seed the real composer. */
 .agent-answer-controls { display: inline-flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 4px; margin-top: 0; }
@@ -102,13 +87,7 @@
 .agent-answer-actions__button svg { width: 15px; height: 15px; stroke-width: 1.8; }
 .agent-answer-actions__bar > .agent-answer-actions__button:hover:not(:disabled) { background: var(--chat-inset); color: var(--workspace-text); }
 .agent-answer-actions__button:active { transform: scale(.96); }
-.agent-answer-actions__button:focus-visible,.agent-source-card__link:focus-visible { outline: 2px solid var(--brand-focus, var(--workspace-control)); outline-offset: 2px; }
-
-/* One factual live status, never a simulated trace. */
-.agent-thinking { display: inline-flex; align-items: center; gap: 9px; min-height: 34px; color: var(--workspace-secondary); font-size: 13px; line-height: 1.4; }
-.agent-thinking__pulse { display: inline-flex; align-items: center; gap: 3px; width: 22px; min-width: 22px; height: 22px; justify-content: center; border-radius: 8px; background: color-mix(in srgb, var(--workspace-selected) 64%, transparent); }
-.agent-thinking__dot { width: 3px; height: 3px; border-radius: 999px; background: currentColor; opacity: .28; animation: agent-pulse 720ms cubic-bezier(.2,0,0,1) var(--agent-thinking-delay, 0ms) infinite; }
-@keyframes agent-pulse { 42% { opacity: .92; transform: translateY(-1px); } 100% { opacity: .28; transform: translateY(0); } }
+.agent-answer-actions__button:focus-visible { outline: 2px solid var(--brand-focus, var(--workspace-control)); outline-offset: 2px; }
 
 /* CopilotKit's semantic suggestion pill with Oron's fuller task-led copy. */
 .agent-prompt-cards { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 24px 0 0; padding: 0; list-style: none; }
@@ -184,8 +163,6 @@
   .composer-caption { justify-content: flex-start; }
   .chat-window .composer-caption .composer-scope-status { display: inline; }
   .composer-keyboard-help { display: none; }
-  .agent-source-cards { grid-template-columns: 1fr; }
-  .agent-source-card__link { max-width: 100%; }
   .agent-answer-actions__bar > .agent-answer-actions__button { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
   .chat-inbox-header__actions > [data-slot="button"] { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
 }
@@ -198,10 +175,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-thinking__dot { animation: none; opacity: .55; }
   .composer-send-spinner { animation: none; opacity: .72; }
-  .agent-source-card__link,.agent-answer-actions__button,.agent-prompt-card__button { transition: none; }
-  .agent-source-card__link:active,.agent-answer-actions__button:active,.agent-prompt-card__button:active { transform: none; }
+  .agent-answer-actions__button,.agent-prompt-card__button { transition: none; }
+  .agent-answer-actions__button:active,.agent-prompt-card__button:active { transform: none; }
 }
 
 .dark .chat-window { --chat-quiet: color-mix(in srgb, var(--workspace-secondary) 82%, var(--workspace-card)); --chat-surface: color-mix(in srgb, var(--workspace-card) 94%, var(--workspace-muted)); --chat-inset: color-mix(in srgb, var(--workspace-muted) 76%, var(--workspace-card)); }

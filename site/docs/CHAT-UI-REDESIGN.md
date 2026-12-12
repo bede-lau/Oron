@@ -4,9 +4,9 @@ The Chat view uses Oron's neutral, theme-aware workspace surfaces, a readable 72
 
 ## Component provenance
 
-The transcript and form use vendored Coss/Base UI primitives. Six visual patterns are adapted in `components/oron/beautiful-chat/`: `AgentThinking`, `AgentSourceCards`, `AgentAnswerActions`, `AgentContextCards`, `AgentPromptCards`, and `AgentComposerFrame`. Their upstream source is [Beautiful UI](https://github.com/slev12397/beautiful-ui), commit `44a274e598395ab61e7c96c26fda2758780253b7`, under MIT; the vendored license is in that directory. Oron's implementation and tokens are documented in the component [README](../components/oron/beautiful-chat/README.md), with visual treatment in [oron-chat.css](../app/oron-chat.css).
+The transcript and form use vendored Coss/Base UI primitives. `AgentAnswerActions`, `AgentContextCards`, `AgentPromptCards` and `AgentComposerFrame` adapt [Beautiful UI](https://github.com/slev12397/beautiful-ui) at commit `44a274e598395ab61e7c96c26fda2758780253b7`. The [component notes](../components/oron/beautiful-chat/README.md) describe each adaptation. The [MIT license](../components/oron/beautiful-chat/LICENSE) accompanies the code. [Chat styles](../app/oron-chat.css) cover these controls.
 
-The adaptations retain selected layout patterns and helper structures. The app supplies current data and owns behavior: prompt cards fill the composer, source cards link to returned citations, answer actions copy text or seed a refinement request, and context cards toggle available sources. The composer frame wraps the existing textarea, file pickers, upload handling, keyboard behavior, and submit action.
+Chat renders [ExactSources](../components/oron/exact-agent-cards/sources.tsx) for citations and [ExactThinking](../components/oron/exact-agent-cards/thinking.tsx) for pending activity. The app supplies current data and owns all actions. Prompt cards fill the composer, answer actions copy text or seed a refinement request, and context cards toggle available sources. The composer frame wraps the textarea, file pickers, upload handling, keyboard behavior and submit action.
 
 ## Capability boundaries
 

@@ -1140,3 +1140,11 @@ Run `node --test tests/ui-slot-contract.browser.mjs` from `site` with Playwright
 ## Combined booking and Calendar language
 
 Verify mixed requests before and after an offer through Telegram. A mixed caption exposes the provider limitation. A mixed correction preserves the unresolved question and performs no additional extraction. In either case there are zero writes. Include positive controls for joint names, titles containing action words, ordinary time abbreviations and event URLs.
+
+## Chat disclosure and keyboard checks
+
+| Surface | Expected behavior |
+| --- | --- |
+| Sources | An empty list renders nothing. The disclosure opens by keyboard, shows the returned link destinations and hides closed links from the accessibility tree. |
+| Activity | The busy label remains a status. Enter collapses and reopens the trace. |
+| Adjacent controls | Refine retains keyboard focus styling. Refine, Shorten, Copy and the fallback prompt invoke their own handlers across light, dark and reduced-motion layouts. |

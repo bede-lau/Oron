@@ -120,8 +120,7 @@
 .exact-ui .chat-window .reply-section li { padding-inline-start: .2em; }
 .exact-ui .chat-window .reply-section li::marker { color: var(--exact-muted); }
 .exact-ui .chat-window .reply-item-text { display: block; white-space: pre-line; overflow-wrap: anywhere; }
-.exact-ui .agent-source-shelf,.exact-ui .chat-window .reply-section { border-top-color: var(--exact-line); }
-.exact-ui .agent-source-card__link:hover { border-color: var(--exact-line); background: var(--exact-field); }
+.exact-ui .chat-window .reply-section { border-top-color: var(--exact-line); }
 .exact-ui .agent-prompt-cards { max-width: 600px; gap: 6px; }
 .exact-ui .agent-prompt-card__button { min-height: 64px; border-color: var(--exact-line); border-radius: 12px; background: #fff; }
 .exact-ui .agent-prompt-card__button:hover { border-color: #afbeb7; background: var(--exact-field); box-shadow: none; }

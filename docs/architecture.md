@@ -896,3 +896,7 @@ The standalone sender validates signed wake responses independently of provider 
 ## Uploaded offers and compound requests
 
 Initial attachment routing and open offers share provider-intent checks. Calendar-only intent does not establish permission to register, join a list or reserve a place. The pending offer can be resolved by a later explicit Calendar selection. Quoted event names and URL parameters carry no authority.
+
+## Chat citations and activity
+
+Chat and the Agents workspace use `ExactSources` and `ExactThinking` for citations and activity. The private `beautiful-chat` module supplies answer actions, prompt cards, context selection and the composer frame. These four controls keep their existing callback contracts.

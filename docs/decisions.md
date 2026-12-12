@@ -1122,3 +1122,7 @@ The two lanes share one bounded response reader and transport error classifier. 
 ## Keep compound provider instructions outside Calendar-only review
 
 The owner may join two actions with an ampersand or name another destination such as an RSVP or sign-up list. Apply the same provider test to an initial event directive and a correction to an open offer. A mixed caption keeps the booking limitation. A mixed correction leaves the offer unresolved without another extraction. Quoted titles and conjunctions joining names retain their Calendar meaning. No provider write or new permission is introduced.
+
+## Retire the replaced chat shelf and pulse indicator
+
+Commit `33ddb4dfd` switched both chat render sites to the shared activity and citation cards. The previous implementations remained only behind unused imports and internal exports. Remove those definitions and their exclusive style branches. Preserve shared focus, reduced-motion and reply-section selectors in their original cascade positions. The Site is a private package with no published component entry point.

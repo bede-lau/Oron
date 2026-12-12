@@ -29,8 +29,6 @@ import {
   AgentComposerFrame,
   AgentContextCards,
   AgentPromptCards,
-  AgentSourceCards,
-  AgentThinking,
 } from "@/components/oron/beautiful-chat";
 import type { Conversation } from "@/lib/oron/conversations";
 import { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_MIME_TYPES, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENT_TOTAL_BYTES, chatAttachmentMimeType, isChatImage, validateChatAttachments, type ChatAttachment } from "@/lib/oron/attachment-types";
