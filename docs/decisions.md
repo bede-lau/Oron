@@ -1102,3 +1102,7 @@ The server and browser can format the same message on opposite sides of London m
 ## Share student TfL choice collection and search layout
 
 The three TfL features use the same search, list and disclosure structure. Reuse these through a typed panel and small server helpers. Keep lane-specific request dispatch, selection projections and ticket formats in the existing adapters. A single all-purpose controller would obscure where the three service contracts differ.
+
+## 2026-12-12 · Keep sourced Calendar questions paired with their answers
+
+A time alone can answer either the start or the end question. Keep the ordered question alongside each correction in the existing private review, bounded by the same eight corrections and original expiry. Legacy corrections have unknown questions. An isolated model selection may pass the current text to the existing review when a question is open. Its alternatives are clarification and ordinary chat. A time parser could confuse the fields and a general conversation replay would disclose unrelated history. The router needs only the pending state. Original evidence and question text stay inside extraction. The actual question is the reply, with the old prefixed control still accepted. Preparation, provider booking and approval remain separate.

@@ -343,7 +343,7 @@ test('an opaque or ambiguous image asks one clear question, and the correction r
  const f=fixture(t as unknown as Context);await f.link();
  f.model.events.push(OPAQUE);
  assert.equal(await f.deliver(f.photo('opaque',{caption:SCHEDULE})),200);
- assert.match(f.lastSent(),/I need one detail from you/);assert.match(f.lastSent(),/exact event title, start, end and time zone/);
+ assert.doesNotMatch(f.lastSent(),/I need one detail from you/);assert.match(f.lastSent(),/exact event title, start, end and time zone/);
  assert.equal(f.count('action'),0);
  f.model.events.push({...OPAQUE,sourceIndexes:[0],clarification:'Which of the two workshops should I add?'});
  assert.equal(await f.deliver(f.photo('ambiguous',{caption:SCHEDULE})),200);

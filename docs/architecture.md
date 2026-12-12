@@ -880,3 +880,9 @@ The shared owner display formatter uses numeric London wall-clock values and an 
 ## Student TfL search and selection
 
 Tube arrivals, bus departures and cycle hire compose a shared search panel and abortable selection state. The owning view still validates its selected result, manages keyboard focus and renders the distinct service and attribution details. The server shares approved named TfL search and scoped arrival selection. Each lane keeps its own ticket purpose, permitted operations, eligibility and provider field checks.
+
+## Sourced Calendar answers in owner chat
+
+The chat handler offers a scoped model choice for a short answer to the immediately preceding review. Only the pending state and redacted reply go to this selector. The file, question and conversation history stay outside it. Other workspace requests take priority. The model can return to ordinary chat or ask for clarity. Selecting review carries no permission to create a draft, write an event or make a booking.
+
+The existing private review stores a parallel array of questions beside the owner's corrections. Extraction uses corresponding entries to distinguish a start time from an end time. Questions are untrusted context. Original evidence is rechecked and the original 15-minute deadline stays fixed. A changed saved document requires a new review. No migration, new provider, new storage or change to pricing is required.
