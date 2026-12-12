@@ -1,8 +1,10 @@
+import { mailBucket, mailEventRow, mailStatus } from '../../db/mail-event-sql';
+import { isOverloadError } from './d1-errors';
 import {createOpenAIDecisionsApi,type DecisionQuestion} from './openai-decisions-api';
 import {ProviderApiError,GoogleClient,type SourceDocument} from './providers';
 import {googleToken} from './google';
-import {db,keyGet,keySet,runtime,settings,type Data} from './store';
-import {TelegramDeliveryError,telegramApi} from './telegram';
+import {db,keyGet,runtime,settings,type Data} from './store';
+import {TelegramDeliveryError,sendPlainText} from './telegram';
 
 const MAX_HISTORY_PAGES=2;
 const MAX_MESSAGES_PER_TICK=8;
@@ -100,9 +102,14 @@ async function acquireLock(owner:string,now:number){
  return result.meta.changes?lease:null;
 }
 async function releaseLock(owner:string,lease:string){try{await db().prepare('DELETE FROM keys WHERE key=? AND value=?').bind(LOCK_PREFIX(owner),lease).run();}catch{/* best effort */}}
-async function assertLease(owner:string,lease:string,now:number){
- const result=await db().prepare("UPDATE keys SET updated_at=updated_at WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?").bind(LOCK_PREFIX(owner),lease,now).run();
- if(!result.meta.changes)throw new LeaseLost();
+// Validate both the active lease and mailbox in one snapshot after each external wait.
+async function activeMailbox(owner:string,lease:string,connectionId:string,clock:()=>number){
+ const row=await db().prepare(`SELECT s.value FROM keys s JOIN keys l ON l.key=?
+  WHERE s.key=? AND l.value=? AND CAST(json_extract(l.value,'$.until') AS INTEGER)>?`)
+  .bind(LOCK_PREFIX(owner),'settings:'+owner,lease,clock()).first<{value:string}>();
+ const prefs:Data=row?JSON.parse(row.value):{};
+ if(clock()>=JSON.parse(lease).until||!prefs.googleAccessToken||String(prefs.googleConnectionId||'legacy')!==connectionId)throw new LeaseLost();
+ return prefs;
 }
 async function fencedSet(owner:string,lease:string,key:string,value:string,now:number){
  const result=await db().prepare("INSERT INTO keys (key,value,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at WHERE EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?)").bind(key,value,now,LOCK_PREFIX(owner),lease,now,LOCK_PREFIX(owner),lease,now).run();
@@ -114,7 +121,7 @@ async function retainPriorHistoryGap(owner:string,lease:string,gapSince:number,n
  const record:PriorHistoryGaps={count:Math.min(1000,(prior?.count||0)+1),earliestGapSince:Math.min(prior?.earliestGapSince||gapSince,gapSince),updatedAt:now};
  await fencedSet(owner,lease,PRIOR_GAP_KEY(owner),JSON.stringify(record),now);
 }
-async function fencedEventSet(owner:string,lease:string,key:string,event:MailEvent,now:number,expected?:string){
+async function saveEvent(owner:string,lease:string,key:string,event:MailEvent,now:number,expected?:string){
  const value=JSON.stringify(event);
  if(expected!==undefined){
   const result=await db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?)").bind(value,now,key,expected,LOCK_PREFIX(owner),lease,now).run();
@@ -125,23 +132,33 @@ async function fencedEventSet(owner:string,lease:string,key:string,event:MailEve
  if(!result.meta.changes)throw new LeaseLost();
  return true;
 }
-async function getEvents(owner:string,connectionId:string,limit:number){
+const receiptScope=`${mailEventRow} AND ${mailBucket}=substr(?,1,instr(?,':event:')+6) AND key>=? AND key<?`;
+function receiptBounds(owner:string,connectionId:string){
  const prefix=EVENT_PREFIX(owner,connectionId);
- const rows=(await db().prepare("SELECT key,value FROM keys WHERE key>=? AND key<? AND (json_extract(value,'$.status')='ready' OR (json_extract(value,'$.status')='failed' AND json_extract(value,'$.attempts')<3) OR json_extract(value,'$.status')='sending') ORDER BY updated_at LIMIT ?").bind(prefix,prefix+'\uffff',limit).all<{key:string;value:string}>()).results||[];
- return rows.flatMap(row=>{try{return [{key:row.key,raw:row.value,event:JSON.parse(row.value) as MailEvent}];}catch{return [];}});
+ return [prefix,prefix,prefix,prefix+'\uffff'];
 }
-async function pruneTerminalEvents(owner:string,connectionId:string,now:number,lease?:string){
- const prefix=EVENT_PREFIX(owner,connectionId),upper=prefix+'\uffff';
- if(lease)await assertLease(owner,lease,now);
- await db().prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key>=? AND key<? AND updated_at<? AND json_extract(value,'$.status') IN ('sent','ignored') ORDER BY updated_at LIMIT ?)").bind(prefix,upper,now-TERMINAL_RETENTION_MS,CLEANUP_BATCH).run();
- if(lease)await assertLease(owner,lease,now);
- await db().prepare("DELETE FROM keys WHERE key IN (SELECT key FROM keys WHERE key>=? AND key<? AND updated_at<? AND json_extract(value,'$.status')='failed' AND json_extract(value,'$.attempts')>=3 ORDER BY updated_at LIMIT ?)").bind(prefix,upper,now-EXHAUSTED_RETENTION_MS,CLEANUP_BATCH).run();
+async function getEvents(owner:string,connectionId:string,limit:number){
+ const rows=(await db().prepare(`SELECT key,value FROM keys WHERE ${receiptScope}
+  AND ${mailStatus} IN ('ready','sending','failed')
+  AND (${mailStatus}!='failed' OR json_extract(value,'$.attempts')<3)
+  ORDER BY updated_at,key LIMIT ?`).bind(...receiptBounds(owner,connectionId),limit).all<{key:string;value:string}>()).results||[];
+ return rows.map(row=>({key:row.key,raw:row.value,event:JSON.parse(row.value) as MailEvent}));
+}
+async function pruneTerminalEvents(owner:string,connectionId:string,now:number,lease:string){
+ const bounds=receiptBounds(owner,connectionId);
+ // Each retention class has its own cap. A stale worker cannot delete after a lease takeover.
+ await db().prepare(`DELETE FROM keys WHERE key IN (
+  SELECT key FROM (SELECT key FROM keys WHERE ${receiptScope} AND ${mailStatus} IN ('sent','ignored')
+   AND updated_at<? ORDER BY updated_at,key LIMIT ?)
+  UNION ALL SELECT key FROM (SELECT key FROM keys WHERE ${receiptScope} AND ${mailStatus}='failed'
+   AND updated_at<? AND json_extract(value,'$.attempts')>=3 ORDER BY updated_at,key LIMIT ?))
+  AND EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?)`)
+  .bind(...bounds,now-TERMINAL_RETENTION_MS,CLEANUP_BATCH,...bounds,now-EXHAUSTED_RETENTION_MS,CLEANUP_BATCH,LOCK_PREFIX(owner),lease,now).run();
 }
 async function hasExhaustedFailures(owner:string,connectionId:string){
- const prefix=EVENT_PREFIX(owner,connectionId);
- return !!await db().prepare("SELECT 1 AS present FROM keys WHERE key>=? AND key<? AND json_extract(value,'$.status')='failed' AND json_extract(value,'$.attempts')>=3 LIMIT 1").bind(prefix,prefix+'\uffff').first<{present:number}>();
+ return !!await db().prepare(`SELECT 1 FROM keys WHERE ${receiptScope} AND ${mailStatus}='failed'
+  AND json_extract(value,'$.attempts')>=3 LIMIT 1`).bind(...receiptBounds(owner,connectionId)).first();
 }
-async function saveEvent(owner:string,lease:string,key:string,event:MailEvent,now:number,expected?:string){return fencedEventSet(owner,lease,key,event,now,expected);}
 function eventId(owner:string,connectionId:string,id:string){return EVENT_PREFIX(owner,connectionId)+id;}
 function safeError(error:unknown){
  if(error instanceof ProviderApiError)return error.status===401?'Gmail access expired; reconnect Google in Settings.':error.status===403?'Gmail access was denied; check Google permissions.':'Gmail could not be checked; the next scheduler tick will retry.';
@@ -164,10 +181,15 @@ async function markIgnored(owner:string,lease:string,connectionId:string,id:stri
  await saveEvent(owner,lease,eventId(owner,connectionId,id),{status:'ignored',messageId:id,attempts:0,updatedAt:now,error:reason},now);
 }
 
-async function sendQueued(owner:string,lease:string,chatId:string,userId:string,state:MailState,now:number,send:EmailDependencies['send']){
+function samePrivateLink(initial:Data,current:Data){
+ return ['telegramChatId','telegramUserId','telegramLinkRevision','telegramToken'].every(field=>current[field]===initial[field]);
+}
+async function sendQueued(owner:string,lease:string,prefs:Data,state:MailState,{send,now:clock}:EmailDependencies){
+ const chatId=String(prefs.telegramChatId||''),userId=String(prefs.telegramUserId||'');
  if(!chatId||!userId||chatId!==userId){if(state.status!=='manual_review'&&state.status!=='attention'&&state.status!=='uncertain')state.status='delivery_not_ready';return;}
  const connectionId=state.connectionId||'legacy',rows=await getEvents(owner,connectionId,40);let sent=0,uncertain=0;
  for(const {key,raw,event} of rows){
+  const now=clock();
   if(event.status==='sending'){
    await saveEvent(owner,lease,key,{...event,status:'uncertain',updatedAt:now,error:'The worker stopped during Telegram delivery; check the private chat before acting.'},now,raw);
    uncertain++;state.uncertain++;continue;
@@ -176,75 +198,109 @@ async function sendQueued(owner:string,lease:string,chatId:string,userId:string,
   if(!['ready','failed'].includes(event.status)||event.attempts>=3)continue;
   const sending={...event,status:'sending' as const,attempts:event.attempts+1,updatedAt:now};
   await saveEvent(owner,lease,key,sending,now,raw);
+  // No send has started. Return the exact prior receipt if authority changed while claiming it.
+  let current:Data;
+  try{current=await activeMailbox(owner,lease,connectionId,clock);}
+  catch(error){
+   if(error instanceof LeaseLost)await saveEvent(owner,lease,key,event,clock(),JSON.stringify(sending));
+   throw error;
+  }
+  if(!samePrivateLink(prefs,current)){
+   await saveEvent(owner,lease,key,event,clock(),JSON.stringify(sending));
+   if(!['manual_review','attention','uncertain'].includes(state.status))state.status='delivery_not_ready';
+   break;
+  }
   try{
    await send(owner,chatId,alertText(sending));
   }catch(error){
-   if(error instanceof TelegramDeliveryError&&error.uncertain){await saveEvent(owner,lease,key,{...sending,status:'uncertain',updatedAt:now,error:'Telegram delivery outcome is uncertain.'},now,JSON.stringify(sending));uncertain++;state.uncertain++;}
-   else await saveEvent(owner,lease,key,{...sending,status:'failed',updatedAt:now,error:'Telegram rejected the notification.'},now,JSON.stringify(sending));
+   if(isOverloadError(error))throw error;
+   if(error instanceof TelegramDeliveryError&&error.uncertain){await saveEvent(owner,lease,key,{...sending,status:'uncertain',updatedAt:now,error:'Telegram delivery outcome is uncertain.'},clock(),JSON.stringify(sending));uncertain++;state.uncertain++;}
+   else await saveEvent(owner,lease,key,{...sending,status:'failed',updatedAt:now,error:'Telegram rejected the notification.'},clock(),JSON.stringify(sending));
    continue;
   }
-  try{await saveEvent(owner,lease,key,{...sending,status:'sent',updatedAt:now,error:undefined},now,JSON.stringify(sending));sent++;state.alertsSent++;}
-  catch{
+  try{
+   if(!samePrivateLink(prefs,await settings(owner))){
+    const error='Telegram accepted the alert while the private link changed. Check the previous chat before acting.';
+    await saveEvent(owner,lease,key,{...sending,status:'uncertain',updatedAt:clock(),error},clock(),JSON.stringify(sending));
+    uncertain++;state.uncertain++;break;
+   }
+   await saveEvent(owner,lease,key,{...sending,status:'sent',updatedAt:clock(),error:undefined},clock(),JSON.stringify(sending));
+   sent++;state.alertsSent++;
+  }
+  catch(error){
+   if(error instanceof LeaseLost||isOverloadError(error))throw error;
    const receipt={...sending,status:'uncertain' as const,updatedAt:now,error:'Telegram accepted the alert but its receipt could not be saved; check the private chat before acting.'};
-   await db().prepare("UPDATE keys SET value=?,updated_at=? WHERE key=? AND value=? AND EXISTS (SELECT 1 FROM keys WHERE key=? AND value=? AND CAST(json_extract(value,'$.until') AS INTEGER)>?)").bind(JSON.stringify(receipt),now,key,JSON.stringify(sending),LOCK_PREFIX(owner),lease,now).run().catch(()=>undefined);
+   await saveEvent(owner,lease,key,receipt,clock(),JSON.stringify(sending)).catch(error=>{if(error instanceof LeaseLost||isOverloadError(error))throw error;});
    uncertain++;state.uncertain++;if(state.status!=='manual_review'&&state.status!=='attention')state.status='uncertain';
   }
  }
  if(uncertain&&state.status!=='manual_review'&&state.status!=='attention')state.status='uncertain';
 }
 
-async function processPending(owner:string,lease:string,state:MailState,client:Pick<GoogleClient,'readGmailMessages'>,now:number,classify:EmailDependencies['classify']){
+async function processPending(owner:string,lease:string,state:MailState,client:Pick<GoogleClient,'readGmailMessages'>,{now:clock,classify}:EmailDependencies){
+ const connectionId=state.connectionId||'legacy';
  const batch=state.pendingIds.slice(0,MAX_MESSAGES_PER_TICK);
  if(!batch.length)return 0;
  const documents:SourceDocument[]=[];const idsForDocument:string[]=[];
+ const keys=batch.map(id=>eventId(owner,connectionId,id));
+ const seen=new Set((await db().prepare('SELECT key FROM keys WHERE key IN ('+keys.map(()=>'?').join(',')+')').bind(...keys).all<{key:string}>()).results.map(row=>row.key));
  for(const id of batch){
-  const key=eventId(owner,state.connectionId||'legacy',id),existing=await keyGet(key);
-  if(existing){state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
+  const key=eventId(owner,connectionId,id);
+  if(seen.has(key)){state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
   try{
+   await activeMailbox(owner,lease,connectionId,clock);
    const result=await client.readGmailMessages([id]);const document=result.find(item=>item.id===`gmail:${id}`);
-   if(!document){await markIgnored(owner,lease,state.connectionId||'legacy',id,now,'message_unavailable');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
-   if(isExcluded(document)){await markIgnored(owner,lease,state.connectionId||'legacy',id,now,'system_label');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
+   if(!document){await markIgnored(owner,lease,state.connectionId||'legacy',id,clock(),'message_unavailable');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
+   if(isExcluded(document)){await markIgnored(owner,lease,state.connectionId||'legacy',id,clock(),'system_label');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
    documents.push(document);idsForDocument.push(id);
   }catch(error){
-   if(isMissingMessage(error)){await markIgnored(owner,lease,state.connectionId||'legacy',id,now,'message_unavailable');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
+   if(isMissingMessage(error)){await markIgnored(owner,lease,state.connectionId||'legacy',id,clock(),'message_unavailable');state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;continue;}
    throw error;
   }
  }
  if(documents.length){
   const mailboxEmail=state.mailboxEmail;
   if(!mailboxEmail)throw new Error('mailbox_identity_unavailable');
+  await activeMailbox(owner,lease,connectionId,clock);
   const decisions=await classify(documents,mailboxEmail);
+  await activeMailbox(owner,lease,connectionId,clock);
   if(decisions.length!==documents.length)throw new Error('classifier_invalid');
   for(let i=0;i<documents.length;i++){
    const decision=decisions[i],id=idsForDocument[i],document=documents[i],evidence=mailEvidence(document,mailboxEmail);
    const confidenceFloor=decision.kind==='action_needed'&&isAuthenticatedSelfReminder(document,mailboxEmail)?SELF_REMINDER_CONFIDENCE:HIGH_CONFIDENCE;
-   if(decision.kind==='ignore'||decision.confidence<confidenceFloor){await markIgnored(owner,lease,state.connectionId||'legacy',id,now,decision.kind==='ignore'?'not_actionable':'low_confidence');}
-   else await saveEvent(owner,lease,eventId(owner,state.connectionId||'legacy',id),{status:'ready',messageId:id,kind:decision.kind,confidence:decision.confidence,subject:evidence.subject,from:evidence.from,date:evidence.date,url:linkFor(id),attempts:0,updatedAt:now},now);
+   if(decision.kind==='ignore'||decision.confidence<confidenceFloor){await markIgnored(owner,lease,state.connectionId||'legacy',id,clock(),decision.kind==='ignore'?'not_actionable':'low_confidence');}
+   else await saveEvent(owner,lease,eventId(owner,state.connectionId||'legacy',id),{status:'ready',messageId:id,kind:decision.kind,confidence:decision.confidence,subject:evidence.subject,from:evidence.from,date:evidence.date,url:linkFor(id),attempts:0,updatedAt:clock()},clock());
    state.pendingIds=state.pendingIds.filter(item=>item!==id);state.processed++;
   }
  }
- await fencedSet(owner,lease,HISTORY_KEY(owner),JSON.stringify(state),now);
+ await fencedSet(owner,lease,HISTORY_KEY(owner),JSON.stringify(state),clock());
  return batch.length;
 }
 
-export async function checkProactiveEmail(owner:string,overrides:Partial<EmailDependencies>={},now=Date.now()){
- const deps:EmailDependencies={getToken:googleToken,createClient:(token)=>new GoogleClient(token),classify:decide,send:async(_owner,chatId,text)=>telegramApi(_owner,'sendMessage',{chat_id:chatId,text,link_preview_options:{is_disabled:true}}),now:()=>now,...overrides};
+export async function checkProactiveEmail(owner:string,overrides:Partial<EmailDependencies>={},now?:number){
+ const deps:EmailDependencies={getToken:googleToken,createClient:(token)=>new GoogleClient(token),classify:decide,send:(_owner,chatId,text)=>sendPlainText(_owner,text,{chatId,userId:chatId}),now:()=>now??Date.now(),...overrides};
  const lock=await acquireLock(owner,deps.now());
  if(!lock)return {...summary(emptyState()),status:'busy' as const};
  try{
-  const prefs=await settings(owner),state=readState(await keyGet(HISTORY_KEY(owner)));
+  const {prefs,history}=await db().prepare('SELECT (SELECT value FROM keys WHERE key=?) AS prefs,(SELECT value FROM keys WHERE key=?) AS history')
+   .bind('settings:'+owner,HISTORY_KEY(owner)).first<{prefs:string|null;history:string|null}>()??{prefs:null,history:null};
+  const config:Data=prefs?JSON.parse(prefs):{},state=readState(history);
   state.lastPollAt=deps.now();if(state.status!=='manual_review')state.lastError=undefined;
-  if(!prefs.googleAccessToken){if(state.connectionId)await pruneTerminalEvents(owner,state.connectionId,deps.now(),lock);if(state.status!=='manual_review')state.status='not_connected';await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());return summary(state);}
-  const connectionId=String(prefs.googleConnectionId||'legacy');
+  if(!config.googleAccessToken){if(state.connectionId)await pruneTerminalEvents(owner,state.connectionId,deps.now(),lock);if(state.status!=='manual_review')state.status='not_connected';await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());return summary(state);}
+  const connectionId=String(config.googleConnectionId||'legacy');
   if(state.connectionId&&state.connectionId!==connectionId){await pruneTerminalEvents(owner,state.connectionId,deps.now(),lock);if(state.historyGapSince)await retainPriorHistoryGap(owner,lock,state.historyGapSince,deps.now());state.cursor=null;state.pageToken=null;state.pendingIds=[];state.targetHistoryId=null;state.mailboxEmail=null;state.baselineAt=null;state.historyGapSince=null;state.verifiedAt=null;state.lastSuccessAt=null;state.processed=0;state.alertsSent=0;state.uncertain=0;state.status='baseline';}
   state.connectionId=connectionId;
-  const token=await deps.getToken(owner),client=deps.createClient(token);
+  const token=await deps.getToken(owner);
+  await activeMailbox(owner,lock,connectionId,deps.now);
+  const client=deps.createClient(token);
   if(!state.cursor){
    const profile=await client.getGmailProfile();state.mailboxEmail=normalizeMailboxEmail(profile.emailAddress);if(!state.mailboxEmail)throw new Error('mailbox_identity_unavailable');state.cursor=profile.historyId;state.baselineAt=deps.now();state.verifiedAt=deps.now();state.lastSuccessAt=deps.now();if(state.status!=='manual_review')state.status='baseline';
    await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());
+   await activeMailbox(owner,lock,connectionId,deps.now);
   }else if(!state.mailboxEmail){
    const profile=await client.getGmailProfile();state.mailboxEmail=normalizeMailboxEmail(profile.emailAddress);if(!state.mailboxEmail)throw new Error('mailbox_identity_unavailable');state.verifiedAt=deps.now();
    await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());
+   await activeMailbox(owner,lock,connectionId,deps.now);
   }
   let pages=0;
   while(state.pendingIds.length<1&&pages<MAX_HISTORY_PAGES){
@@ -253,6 +309,7 @@ export async function checkProactiveEmail(owner:string,overrides:Partial<EmailDe
     state.verifiedAt=deps.now();
     const pending=[...new Set([...state.pendingIds,...page.messageIds])];
     if(pending.length>MAX_RETAINED_HISTORY_IDS){
+     await activeMailbox(owner,lock,connectionId,deps.now);
      const profile=await client.getGmailProfile();state.mailboxEmail=normalizeMailboxEmail(profile.emailAddress);if(!state.mailboxEmail)throw new Error('mailbox_identity_unavailable');
      state.cursor=profile.historyId;state.pendingIds=[];state.pageToken=null;state.targetHistoryId=null;state.historyGapSince=state.historyGapSince||state.lastSuccessAt||state.baselineAt||deps.now();state.verifiedAt=deps.now();state.status='manual_review';state.lastError='Gmail returned more new messages than Oron can safely retain from one history page. Review Gmail from the last successful check through this poll; monitoring has resumed from the current mailbox position.';state.lastErrorAt=deps.now();
      await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());return summary(state);
@@ -263,22 +320,24 @@ export async function checkProactiveEmail(owner:string,overrides:Partial<EmailDe
     await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());
     if(state.pendingIds.length)break;
     if(!state.pageToken)break;
+    if(pages<MAX_HISTORY_PAGES)await activeMailbox(owner,lock,connectionId,deps.now);
    }catch(error){
     if(error instanceof ProviderApiError&&error.status===404){
+     await activeMailbox(owner,lock,connectionId,deps.now);
      const profile=await client.getGmailProfile();state.mailboxEmail=normalizeMailboxEmail(profile.emailAddress);if(!state.mailboxEmail)throw new Error('mailbox_identity_unavailable');state.cursor=profile.historyId;state.pendingIds=[];state.pageToken=null;state.targetHistoryId=null;state.verifiedAt=deps.now();state.historyGapSince=state.lastSuccessAt||state.baselineAt||deps.now();state.status='manual_review';state.lastError='Gmail history expired. Review Gmail from the last successful check; future messages will continue to be monitored.';state.lastErrorAt=deps.now();await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());return summary(state);
     }
     throw error;
    }
   }
-  if(state.pendingIds.length)await processPending(owner,lock,state,client,deps.now(),deps.classify);
+  if(state.pendingIds.length)await processPending(owner,lock,state,client,deps);
   if(!state.pendingIds.length&&!state.pageToken&&state.targetHistoryId){state.cursor=state.targetHistoryId;state.targetHistoryId=null;state.lastSuccessAt=deps.now();if(!['manual_review','attention','uncertain'].includes(state.status))state.status='ready';await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());}
-  const current=await settings(owner);
-  await sendQueued(owner,lock,String(current.telegramChatId||''),String(current.telegramUserId||''),state,deps.now(),deps.send);
+  await sendQueued(owner,lock,config,state,deps);
   await pruneTerminalEvents(owner,connectionId,deps.now(),lock);
   if(!['manual_review','uncertain','delivery_not_ready'].includes(state.status))state.status=await hasExhaustedFailures(owner,connectionId)?'attention':'ready';
   await fencedSet(owner,lock,HISTORY_KEY(owner),JSON.stringify(state),deps.now());
   return summary(state);
  }catch(error){
+  if(isOverloadError(error))throw error;
   const state=readState(await keyGet(HISTORY_KEY(owner)));
   if(error instanceof LeaseLost)return {...summary(state),status:'busy' as const};
   state.lastPollAt=deps.now();if(error instanceof ProviderApiError&&(error.status===401||error.status===403))state.verifiedAt=null;if(state.status!=='manual_review')state.status='error';state.lastError=safeError(error);state.lastErrorAt=deps.now();

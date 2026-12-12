@@ -78,7 +78,8 @@ test('action recovery indexes handle legacy storage and preserve eligibility, or
       first: async () => sqlite.prepare(sql).get(...bindings) ?? null,
       all: async () => {
         const results = sqlite.prepare(sql).all(...bindings);
-        if (sql.startsWith('SELECT a.id FROM records a JOIN records run') ||
+        if (sql.startsWith('SELECT f.id FROM records f JOIN records a') ||
+          sql.startsWith('SELECT a.id FROM records a JOIN records run') ||
           sql.startsWith("SELECT f.id,json_extract(f.data,'$.commitment.completionPlan.instructionMessageId')")) {
           const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + sql).all(...bindings).map(row => String(row.detail));
           reads.push({ids: results.map(row => String(row.id)), plan});
@@ -102,4 +103,13 @@ test('action recovery indexes handle legacy storage and preserve eligibility, or
   assert.ok(reads[0].plan.some(line => /records_workflow_action_recovery .*owner=\? AND <expr>>\?/.test(line)), reads[0].plan.join('\n'));
   assert.ok(reads[1].plan.some(line => /records_commitment_action_recovery .*owner=\?/.test(line)), reads[1].plan.join('\n'));
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='calendar-outcome-watch'").get()?.n, 0);
+
+  const {settleDirectCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
+  await settleDirectCommitmentOutcomes('owner',now,'d-verified');
+  await settleDirectCommitmentOutcomes('owner',now);
+  assert.equal(reads.length,4);
+  for(const read of reads.slice(2)){
+    assert.deepEqual(read.ids,[]);
+    assert.ok(read.plan.some(line=>line.includes('records_commitment_action_recovery')),read.plan.join('\n'));
+  }
 });

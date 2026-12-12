@@ -2947,3 +2947,96 @@ On Wed, someone wrote:
  assert.equal(bodyReads,direction==='received'?5:3);
  assert.equal(f.actionCount(),0);
 });
+
+for(const mode of ['confirm','execute','reconcile','repair'] as const)
+test('web commitment readback updates the next chat reply without replaying the action: '+mode,async t=>{
+ const f=fixture(t),globals=globalThis as unknown as Data;
+ const prior=environment.MODEL_FIRST_ROUTER;
+ environment.MODEL_FIRST_ROUTER='true';
+ const deferred:Promise<unknown>[]=[];
+ globals.__oronEvidenceOwner={userId:'owner',fullName:'Fixture Owner',email:'owner@example.test'};
+ globals.__oronEvidenceDeferred=deferred;
+ t.after(()=>{environment.MODEL_FIRST_ROUTER=prior;delete globals.__oronEvidenceOwner;delete globals.__oronEvidenceDeferred;});
+ await keySet('owner','owner');
+ await f.connect();
+ await saveSettings('owner',{...await settings('owner'),timeZone:'Europe/London'});
+ const {POST}=await import('../app/api/[...path]/route.ts');
+ const {conversationStore}=await import('../lib/oron/conversations.ts');
+ const {db}=await import('../lib/oron/store.ts');
+ const conversationId='fixture-web-commitment';
+ await conversationStore(db()).create('owner',conversationId);
+ const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
+ const task='Send the rehearsal slides',title='Rehearsal handoff';
+ const wire=globalThis.fetch;
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  assert.notEqual(url.hostname,'api.telegram.org');
+  if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/'+mailId)){
+   assert.equal(url.searchParams.get('format'),'metadata');
+   return Response.json({id:mailId,threadId:'18aa1234567890ff',internalDate:String(NOW-1000),labelIds:['INBOX'],
+    payload:{headers:[{name:'Subject',value:'Rehearsal slide request'}]}});
+  }
+  if(url.href==='https://www.googleapis.com/calendar/v3/freeBusy')return Response.json({calendars:{primary:{busy:[]}}});
+  return wire(input,init);
+ };
+ const post=async(path:string,body:Data)=>{
+  t.mock.timers.tick(1);
+  const response=await POST(new Request('https://oron.example/api/'+path,{method:'POST',
+   headers:{origin:'https://oron.example','content-type':'application/json'},body:JSON.stringify(body)}));
+  const result=await response.json() as Data;
+  assert.equal(response.status,200,JSON.stringify(result));
+  return result;
+ };
+ const chat=async(message:string,tool:string,args:Data={})=>{
+  f.router.push({tool,args});
+  return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
+ };
+ await chat('Capture a commitment: '+task+' by tomorrow. From Gmail: '+source,'review_gmail_commitment');
+ await chat('confirm commitment','review_personal_commitment');
+ const request='Add a Calendar event called “'+title+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
+ await chat(request,'prepare_calendar_booking',{request,contextMode:'new_event',title,date:'2026-10-31',
+  startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
+ await chat('Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.',
+  'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:title});
+ const status=()=>chat('How’s “'+task+'” going?','read_owner_commitments',{operation:'named_status',position:null,title:task});
+ const saved=()=>JSON.parse(String(f.sqlite.prepare("SELECT data FROM records WHERE kind='followup'").get()?.data));
+ assert.equal(saved().commitment.completionPlan.state,'tracking');
+ const [action]=await ownerActions().list('owner');
+ const path='actions/'+action.id+'/';
+ const inspected=await post(path+'inspect',{revision:action.revision});
+ assert.equal(f.inserted.length,0);
+ let attempts=0;
+ if(mode==='repair'){
+  f.sqlite.function('attempted_completion',()=>++attempts);
+  f.sqlite.exec(`CREATE TEMP TRIGGER interrupt_completion BEFORE UPDATE ON records
+  WHEN OLD.kind='followup' AND json_extract(NEW.data,'$.status')='completed'
+  BEGIN SELECT attempted_completion(); SELECT RAISE(ABORT,'temporary failure'); END`);
+ }
+ f.loseWriteResponse=mode==='reconcile';
+ let done:Data;
+ if(mode==='execute'){
+  const approved=await post(path+'approve',{revision:inspected.revision});
+  assert.equal(saved().status,'active');assert.equal(f.inserted.length,0);
+  done=await post(path+'execute',{revision:approved.revision});
+ }else done=await post(path+'confirm',{revision:inspected.revision});
+ if(mode==='reconcile'){
+  assert.equal(done.status,'unknown');assert.equal(saved().status,'active');
+  assert.match((await status()).reply.summary,/couldn’t confirm/i);
+  done=await post(path+'reconcile',{});
+ }
+ assert.equal(done.receipt?.verified,true);
+ if(mode==='repair'){
+  assert.equal(saved().status,'active');
+  assert.equal(attempts,1);
+  f.sqlite.exec('DROP TRIGGER interrupt_completion');
+  await tickScheduled('owner',Date.now());
+ }
+ assert.equal(saved().status,'completed');
+ assert.equal(saved().commitment.completionPlan.state,'verified');
+ const answer=await status();
+ assert.match(answer.reply.summary,/verified/i);
+ assert.deepEqual(new Set(answer.reply.sources.map((s:Data)=>s.url)),new Set([source,'https://calendar.google.com/event?eid='+f.inserted[0].id]));
+ await post(path+'confirm',{revision:inspected.revision});
+ while(deferred.length)await Promise.allSettled(deferred.splice(0));
+ assert.equal(f.inserted.length,1);assert.equal(f.telegram.length,0);
+});

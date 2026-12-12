@@ -1,4 +1,5 @@
 import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
+import { mailBucket, mailEventRow, mailStatus } from './mail-event-sql';
 import { sql } from 'drizzle-orm';
 import { storedMessageAttachment } from './message-attachment-sql';
 import { hasWorkflowReceipt, isWorkflowResponse, messageConversation, workflowRequestMarker, workflowRunMarker } from './workflow-history-sql';
@@ -64,7 +65,9 @@ export const records = sqliteTable('records', {
 ]);
 export const keys = sqliteTable('keys', {
   key: text('key').primaryKey(), value: text('value').notNull(), updatedAt: integer('updated_at').notNull(),
-});
+}, table => [
+  index('keys_mail_event_queue').on(sql.raw(mailBucket), sql.raw(mailStatus), table.updatedAt, table.key).where(sql.raw(mailEventRow)),
+]);
 export const telegramUpdates = sqliteTable('telegram_updates', {
   id: integer('id').primaryKey(), status: text('status').notNull(), payload: text('payload'), reply: text('reply'), attempts: integer('attempts').notNull().default(0), updatedAt: integer('updated_at').notNull(),
 });

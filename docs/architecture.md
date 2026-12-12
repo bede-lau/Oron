@@ -948,3 +948,23 @@ The existing private review stores a parallel array of questions beside the owne
 The student workspace computes ledger availability from the signed grant. The existing panel stays closed until the student opens it. The shared ledger route delegates to the manual ledger, monthly target, subscription and bill modules. Each verifies the same current grant. Stable data uses the student's encrypted scope. Pending approvals additionally bind to the accepted invitation and grant generation. The SQL write checks the database clock, version and student authority together.
 
 Subscription renewals create workspace-only reminders. Generic Telegram bill alerts require an explicit destination, current pairing, a reviewed expense and a live source revision. The scheduler checks admission before claiming and before sending. No new bank connector, money movement, external subscription cancellation, investment model or provider setting is involved.
+
+## Gmail research receipt metadata
+
+The research receipt reader uses one closed list of metadata fields for each of the assistant message, task outcome and task capture. It derives the D1 aliases and corresponding row keys from those lists. The scope decoder handles all three participants. No email text, message body or user-supplied SQL identifier enters the projection.
+
+## Reject malformed research receipt metadata
+
+The cross-conversation receipt reader distinguishes an absent legacy URL list from an explicit empty list, JSON null or a string. Only absence permits recovery from a verified trace. Optional dependency arrays must be absent or empty, and SQLite must decode the scope flag as absent, null or zero. The result remains a pointer that requires a fresh read.
+
+### Email watcher and compound attachment destinations
+
+A Gmail poll operates under the owner lease and current mailbox generation. The indexed receipt bucket narrows reads. The exact owner and connection key range remains the authority for every selection and deletion. Each private send depends on the chat, user, bot credential and link generation. Telegram acceptance during a link change leaves the destination uncertain and cannot authorize another send. A provider list or roster request involving a person stays distinct from a Calendar event title.
+
+### Time-bound receipt evidence and event selection
+
+Gmail receipt reuse requires a current source and current revision references on the message, capture and outcome. All four deadlines use the shared source expiry predicate. A timetable alone supports choosing between scheduled sessions. An explicit offer still requires a separate Calendar-only decision.
+
+## Immediate web commitment settlement
+
+The owner web adapter passes a successful, verified direct action ID to the existing commitment settlement service before returning the receipt. The service uses the indexed recovery set and rechecks the owner, original instructions, action payload, reviewed target, privacy revision and receipt in storage. Registry membership decides which effects qualify. An email send cannot establish a reply and creating a task cannot establish completion. Workflow advancement remains separate. The web adapter cannot grant approval or initiate another provider write during settlement.

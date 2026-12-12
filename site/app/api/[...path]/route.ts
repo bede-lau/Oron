@@ -19,6 +19,8 @@ import {localDateTime,validTimeZone} from '@/lib/oron/schedule-time';
 import {listFollowups,createFollowup,snoozeFollowup,dismissFollowup,stopFollowup,updateFollowup,deleteFollowup,getPendingDecisions,resumeWatch,scheduleNextWatchCheck,completeCommitment} from '@/lib/oron/followups';
 import {ActionProviderError} from '@/lib/oron/action-providers';
 import {ownerActions,actionCapabilities,ActionError} from '@/lib/oron/actions';
+import type {ActionRecord} from '@/lib/oron/action-types';
+import {directCompletionKinds} from '@/lib/oron/commitment-action-contract';
 import {formsStore,FormError} from '@/lib/oron/forms';
 import {browserApi} from '@/lib/oron/browser-api';
 import {BrowserFormError} from '@/lib/oron/browser-forms';
@@ -1404,9 +1406,18 @@ async function handle(request:Request){
    if(path[1]&&method==='POST'){
     const b=await jsonBody(request);
     if(path[2]==='inspect')return json(await actions.inspect(owner,path[1],b.revision));
-    // After an owner-approved action changes state, only its linked workflow's read/draft
-    // advancement resumes (best-effort); this never approves or executes another action.
-    const resumeLinked=async<T>(result:T)=>{const work=import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,path[1])).catch(()=>undefined);try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}return result;};
+    const resumeLinked=async(result:ActionRecord)=>{
+     // Publish the verified effect to the next owner turn. The scheduled pass
+     // can repair a failed local update without repeating the provider write.
+     if(!result.workflowRunId&&result.status==='succeeded'&&result.receipt?.verified&&directCompletionKinds.has(result.payload.kind)){
+      await import('@/lib/oron/commitment-action-outcome')
+       .then(m=>m.settleDirectCommitmentOutcomes(owner,Date.now(),result.id))
+       .catch(()=>console.warn('oron.commitment.settlement_deferred'));
+     }
+     const work=import('@/lib/oron/workflow-chat').then(m=>m.resumeRunsForAction(owner,result.id)).catch(()=>undefined);
+     try{const workers=await import('cloudflare:workers');workers.waitUntil(work);}catch{void work;}
+     return result;
+    };
     if(path[2]==='confirm')return json(await resumeLinked(await actions.confirmAndExecute(owner,path[1],b.revision,undefined,'web')));
     if(path[2]==='approve')return json(await actions.approve(owner,path[1],b.revision));
     if(path[2]==='execute')return json(await resumeLinked(await actions.execute(owner,path[1],b.revision,undefined,'web')));

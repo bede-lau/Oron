@@ -1305,6 +1305,28 @@ Keep the published v403 source (Desktop 72232153, Sites 4b8779ee) including its 
 
 Continue to encrypt saved data under the stable owner and student scope. Seal pending approvals to the current workspace admission and generation. Existing static roster accounts retain their review format. Explicitly selected Telegram bill reminders require the current private pairing, source revision, opt-in and current grant at delivery. A generic notice carries no financial fields. Use the database clock at conditional insert to prevent approvals crossing expiry.
 
+## Gmail research receipt metadata
+
+Keep the three provenance checks independent. Sharing the typed field lists and decoder prevents a dependency from being projected for one participant and omitted for another. Build the D1 query once from fixed metadata. Preserve alias order, bindings, freshness checks and the eight-message limit.
+
+## Reject malformed research receipt metadata
+
+Read array lengths directly from the record path. Re-parsing a scalar extracted from a JSON string can abort unrelated lookups. Keep the JSON representation of structured fields up to the decoder so a string containing an array cannot impersonate that array. Guard legacy completion member extraction by its JSON type. Apply the existing single-source requirement before limiting candidates.
+
+### 2026-12-12. Bound mail receipt reads and check dispatch authority
+
+A mailbox with many retained terminal receipts paid for repeated JSON scans on every poll. Use a partial expression index on the existing rows. This adds work on receipt writes and avoids maintaining a second queue or changing the persisted receipt format. Keep the key range in addition to the computed bucket so a delimiter inside an identity cannot expand the read. Combine the two retention classes in one lease-checked deletion with independent limits. Drizzle split expression commas when generating SQL, so migration 0014 uses the expression strings in its schema snapshot directly.
+
+An injected fixed timestamp remains useful for deterministic tests. Production polls sample the clock again across awaits. A completed Telegram request proves acceptance, while the current destination also depends on the linkage remaining stable. Handle link changes explicitly and preserve the existing uncertainty policy. For a mixed request, a person followed by a provider destination indicates participation. A title containing the word roster by itself does not establish that intent.
+
+### 2026-12-12. Reuse the source deadline contract and distinguish session choice
+
+The receipt parser treated unreadable dates as missing. Numeric-text epoch deadlines consequently allowed expired references. Use the same expiry rule as other source reads. A live synthetic timetable also produced both a valid clarification and an incorrect booking flag. Clarify what qualifies as an offer in the extraction request. Retain the deterministic requirement for explicit Calendar intent when the evidence is classified as a provider offer.
+
+## Settle a verified direct action before the web response
+
+The web action routes resumed linked workflows in the background, but a direct commitment stayed open until the scheduler ran. A background callback could still race the next chat turn. Await the bounded, action-specific settlement on the web path once the provider receipt is durable. Reuse the existing direct outcome contract and the sparse commitment recovery predicate. Keep the independent observation and workflow paths intact. A failed local settlement must preserve the successful receipt for scheduled repair.
+
 ### 12 December · Publish the student and budget release together
 
 Publish the exact combination that passed both PR checks, preserving the v403 conversation, provider and scheduler changes. Keep the existing Site, audience, data and provider access. The production build uses the checked-in lockfile. Restored eleven missing local dependencies from a matching tested install without replacing existing packages. Local response tests use signed Node requests, SQLite and workerd. Hosted UI regression tests use headless WebKit and isolated, loopback-only uploads. Student health devices, live bank access and separately signed pilot accounts remain outside this verification.
