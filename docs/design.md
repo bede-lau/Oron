@@ -1331,3 +1331,7 @@ The signed web fixture in calendar-evidence-preflight.test.ts covers status by n
 Paste one supported post and optionally a question. Show a focused review below the composer. Confirm once to read the post, or cancel to release the review. Closing a result, refreshing chat or unmounting must not restore a usable approval. Keep pending task text independent. Describe only available evidence and make missing video, speech or text clear.
 
 Verify with signed web and Telegram fixtures for independent channel grants, two invited identities, access withdrawal, duplicate updates, deadline and private history. Compiled Worker cases cover all four platforms with simulated sources. In WebKit check focus, cancel, confirm, close and draft preservation. Check M4A, Ogg and MP3 filenames, MIME types and unchanged bytes. Verify real model output separately from media availability.
+
+### Hosted appointment test
+
+Two different synthetic adult accounts review and approve free bookings. Drop one successful create response and one reschedule response. Reconcile through a read, check the provider's independent receipt and assert two creates, one update and no extra writes. Fail on image mismatch, test failure or skip. Stop the isolated containers on exit and leave the test network and stopped containers on the ephemeral runner until its lifetime ends.
