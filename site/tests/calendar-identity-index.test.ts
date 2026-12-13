@@ -99,6 +99,11 @@ test('the first Calendar sibling uses both identity seeks and stops before later
     db.exec("DELETE FROM records WHERE id='second'");
     await assert.rejects(store.findActiveCalendarSibling('owner','event'),/malformed JSON/i);
   }
+  db.exec('DELETE FROM records');
+  const incomplete = JSON.stringify({eventIdentity:{key:'event'},status:'succeeded',payload:{kind:'calendar',calendarId:'primary'}});
+  add.run('unverified','owner',incomplete,1);
+  add.run('invalid','owner','{broken',2);
+  await expectFirst('unverified',incomplete);
   assert.equal(seeks.length, 2, plans.join('\n'));
   assert.ok(!plans.some(detail => detail.includes('TEMP B-TREE')));
 });

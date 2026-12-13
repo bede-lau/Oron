@@ -10,9 +10,9 @@ const verifiedEvent=(row:BookingAlias|'removal')=>`
   AND json_extract(${row}.data,'$.receipt.provider')='calendar'
   AND json_type(${row}.data,'$.receipt.verified')='true'
   AND json_type(${row}.data,'$.approval.accountId')='text'
-  AND trim(json_extract(${row}.data,'$.approval.accountId'))<>''
+  AND COALESCE(trim(json_extract(${row}.data,'$.approval.accountId')),'')<>''
   AND json_type(${row}.data,'$.receipt.externalId')='text'
-  AND trim(json_extract(${row}.data,'$.receipt.externalId'))<>''`;
+  AND COALESCE(trim(json_extract(${row}.data,'$.receipt.externalId')),'')<>''`;
 const startTime=(row:BookingAlias|'removal')=>`(CASE
   ${row==='removal'?'':`WHEN json_type(${row}.data,'$.executionStartedAt') IS NULL THEN ${row}.updated_at`}
   WHEN json_type(${row}.data,'$.executionStartedAt')='integer' THEN json_extract(${row}.data,'$.executionStartedAt') END)`;
