@@ -1114,3 +1114,9 @@ The Calendar reservation module owns both the active-copy predicate and the firs
 The WhatsApp service acknowledges durable admission. Its Worker registers background processing with `waitUntil`. A queued response proves neither review delivery nor permission to send a reply. The bridge test adapter collects that work without changing the production bridge, provider or approval boundary.
 
 A stored cancellation can release a Calendar identity only when both receipts are verified booleans, their provider event and account identifiers are nonempty strings, and the cancellation names the exact event. The time comparison accepts nonnegative safe integer milliseconds. Only an absent original booking start uses the row update time. Calendar reservations enforce this rule for both reads and writes. Provider adapters and model dispatch have no override.
+
+## Student eligibility and roster reads
+
+The configured roster takes precedence over a previous invitation. Only an invitation used for admission enables the invitation defaults. An invitation alone never enables rail planning. The owner settings response reads up to 64 configured and 64 accepted actors, omits the owner and joins the exact hashed generation keys by key. An absent key means the initial generation. The access list is a snapshot for display. Each protected operation still resolves live eligibility and validates its own grant.
+
+The exact student JSON POST dispatcher accepts a lookup descriptor for operations that recheck access on both success and failure. Specific grant, actor and method requirements stay with each route. Mixed methods, multipart uploads and provider-specific recovery keep their own handling.

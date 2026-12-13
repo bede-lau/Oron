@@ -1512,3 +1512,17 @@ The bridge can finish an upsert between draft persistence and the simulated revi
 ## Require typed proof before releasing a Calendar booking
 
 SQLite can compare a JSON string or container as later than a numeric start, and JSON number 1 can pass a test intended for boolean true. On synthetic persisted rows, all nine malformed proofs hid an existing booking. Eight allowed another explicitly reviewed create to reach a simulated provider. Require a boolean verification flag and nonempty text for event and account identifiers on both receipts. Compare safe integer millisecond times. Only a booking with no stored start may use the legacy row update time. Keep the shared rule in Calendar reservations so retrieval, draft admission and reservation transfer agree.
+
+## Match student access labels to the active admission
+
+A student can accept an invitation before joining the configured roster. The workspace uses configured eligibility in that case, but the owner panel also counted the previous invitation for study goals and Telegram. In a signed test those labels disagreed with the student routes for 24 of 96 settings. Use the existing workspace precedence when listing access. Preserve the explicit participant requirement for rail, the separate Telegram prerequisite and the active, revoked and withdrawn generation values.
+
+Read the exact bounded list of generation keys together. Parse each configured list at most once for this response, then discard the parsed lists. An application-wide cache could retain membership across requests. Keep single-actor entry checks live, and leave writes and their generation checks unchanged.
+
+## Share the student request lifecycle and keep review authority local
+
+Tube and rail already supersede in-flight requests when the inputs change. Both can use the existing generation-aware hook while retaining their cache policy, validation and receipt handling. Appointment mutations need an exclusive lock through reconciliation, so they share a local submission function. Action-specific guards still decide whether to submit. This leaves provider adapters, endpoint contracts and the shared hook unchanged.
+
+## Keep student route checks in their observed order
+
+Reuse the exact JSON POST dispatcher for Tube fares and the existing admission helper for ledger operations, team selection and chat. Keep the Calendar file route separate because it accepts multipart bodies. Keep the check order and failure handling of each operation. Switching the order of the checks in a local ledger test changed 12 responses when a simulated permission changed while a grant check was in flight. Reuse the unchanged URL pathname when comparing exact paths, including trailing slashes.

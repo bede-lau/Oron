@@ -1461,3 +1461,14 @@ The action store calls the reservation module for reads. One shared predicate go
 | Wrong event or account, or matching identifiers with invalid types | Preserve the hold even if the two stored representations compare equal in SQLite. |
 
 The store suite mutates one proof condition at a time after a simulated successful booking. Local D1 crosses five booking starts with ten removal starts. Both use the same action store as the user-facing workflow.
+
+## Roster and admission verification
+
+| Fixture | Required observation |
+| --- | --- |
+| Accept an invitation, enter and leave the configured roster, vary five feature flags | For all 96 states the displayed defaults follow admission precedence. Study and Telegram labels agree with the signed routes. |
+| Mix 64 configured students and 64 invited students | The signed owner request prepares at most three database statements. Each generation, withdrawal restriction and rail setting belongs to the correct actor. |
+| Repeat entries, include the owner or supply a malformed or oversized configured roster | Omit the owner and duplicates. Reject invalid lists as a unit while keeping eligible invitations. |
+| Revoke during a lookup or return a provider failure | Preserve route-specific eligibility checks, response status and wording. Tube fare lookups recheck on errors. |
+
+The automated roster cases live in site/tests/student-access-list.property.test.ts. The route comparisons use simulated services. Signed fixture tests exercise real admission and database reads.
