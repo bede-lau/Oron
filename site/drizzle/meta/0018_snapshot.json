@@ -1,0 +1,527 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "29aea892-97cc-4199-9f95-84d39627ef3e",
+  "prevId": "ef4ac77f-ff29-4f1d-9b5b-1b28e233e714",
+  "tables": {
+    "keys": {
+      "name": "keys",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value": {
+          "name": "value",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "keys_mail_event_queue": {
+          "name": "keys_mail_event_queue",
+          "columns": [
+            "substr(key,1,instr(key,':event:')+6)",
+            "CASE WHEN json_valid(value) THEN json_extract(value,'$.status') END",
+            "updated_at",
+            "key"
+          ],
+          "isUnique": false,
+          "where": "key GLOB 'proactive-email:*:event:*'"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "records": {
+      "name": "records",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "owner": {
+          "name": "owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "data": {
+          "name": "data",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "records_owner_kind": {
+          "name": "records_owner_kind",
+          "columns": [
+            "owner",
+            "kind",
+            "updated_at"
+          ],
+          "isUnique": false
+        },
+        "records_calendar_identity": {
+          "name": "records_calendar_identity",
+          "columns": [
+            "owner",
+            "kind",
+            "(CASE WHEN json_valid(data) THEN json_extract(data,'$.eventIdentity.key') ELSE '' END)",
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "kind='action' AND (CASE WHEN json_valid(data) THEN json_extract(data,'$.eventIdentity.key') ELSE '' END) IS NOT NULL"
+        },
+        "records_outcome_retry": {
+          "name": "records_outcome_retry",
+          "columns": [
+            "owner",
+            "kind",
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "kind='outcome-outbox' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='retryable' ELSE 1 END"
+        },
+        "records_conversation_page": {
+          "name": "records_conversation_page",
+          "columns": [
+            "owner",
+            "updated_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "kind='conversation'"
+        },
+        "records_student_expiry_memory": {
+          "name": "records_student_expiry_memory",
+          "columns": [
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "kind='student-text-memory-review'"
+        },
+        "records_student_expiry_watch": {
+          "name": "records_student_expiry_watch",
+          "columns": [
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "kind='student-public-page-watch-delete-tombstone'"
+        },
+        "records_retired_vault_source": {
+          "name": "records_retired_vault_source",
+          "columns": [
+            "owner",
+            "kind",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "kind='source' AND CASE WHEN json_valid(data) THEN data->>'$.vaultSyncRetired' END=1"
+        },
+        "records_owner_message_conversation_created": {
+          "name": "records_owner_message_conversation_created",
+          "columns": [
+            "owner",
+            "kind",
+            "\"data\" ->> '$.conversationId'",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'message'"
+        },
+        "records_owner_message_created": {
+          "name": "records_owner_message_created",
+          "columns": [
+            "owner",
+            "`created_at` DESC",
+            "`id` DESC"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'message'"
+        },
+        "records_workflow_response_request": {
+          "name": "records_workflow_response_request",
+          "columns": [
+            "owner",
+            "json_extract(data,'$.workflowRequestId')",
+            "(data ->> '$.conversationId')",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "kind='message' AND json_extract(data,'$.role')='assistant' AND json_extract(data,'$.workflowRequestId') IS NOT NULL"
+        },
+        "records_workflow_receipt_run": {
+          "name": "records_workflow_receipt_run",
+          "columns": [
+            "owner",
+            "CAST(json_extract(data,'$.workflowRunId') AS TEXT)"
+          ],
+          "isUnique": false,
+          "where": "kind='message' AND json_extract(data,'$.workflowRunId') IS NOT NULL"
+        },
+        "records_inbox_delivery": {
+          "name": "records_inbox_delivery",
+          "columns": [
+            "owner",
+            "json_extract(\"data\", '$.event.provider')",
+            "json_extract(\"data\", '$.event.accountId')",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'inbox-draft' AND json_extract(\"records\".\"data\", '$.status') IN ('approved','sending')"
+        },
+        "records_inbox_expiry": {
+          "name": "records_inbox_expiry",
+          "columns": [
+            "owner",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'inbox-draft' AND (json_extract(\"records\".\"data\", '$.event.text') <> '' OR json_extract(\"records\".\"data\", '$.text') <> '')"
+        },
+        "records_source_document_parent_updated": {
+          "name": "records_source_document_parent_updated",
+          "columns": [
+            "owner",
+            "kind",
+            "CAST(json_extract(\"data\", '$.sourceId') AS TEXT)",
+            "updated_at"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'source-document'"
+        },
+        "records_followup_delivery_due": {
+          "name": "records_followup_delivery_due",
+          "columns": [
+            "owner",
+            "CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.status') IN ('active','snoozed')\n    AND json_extract(data,'$.reminderSentAt') IS NULL\n    AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain'\n  THEN CASE WHEN json_extract(data,'$.status')='snoozed'\n    THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END\n  END\nEND",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "kind='followup' AND typeof(CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.status') IN ('active','snoozed')\n    AND json_extract(data,'$.reminderSentAt') IS NULL\n    AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain'\n  THEN CASE WHEN json_extract(data,'$.status')='snoozed'\n    THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END\n  END\nEND) IN ('integer','real') AND CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.status') IN ('active','snoozed')\n    AND json_extract(data,'$.reminderSentAt') IS NULL\n    AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain'\n  THEN CASE WHEN json_extract(data,'$.status')='snoozed'\n    THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END\n  END\nEND>0"
+        },
+        "records_workflow_action_recovery": {
+          "name": "records_workflow_action_recovery",
+          "columns": [
+            "owner",
+            "CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.workflowRunId') IS NOT NULL AND json_type(data,'$.executionId')='text'\n    AND (json_extract(data,'$.status') IN ('unknown','executing') OR (json_extract(data,'$.status')='succeeded'\n  AND json_extract(data,'$.executionSurface')='web'\n  AND json_extract(data,'$.receipt.verified')=1))\n  THEN COALESCE(json_extract(data,'$.executionStartedAt'),created_at) END\nEND"
+          ],
+          "isUnique": false,
+          "where": "kind='action' AND (CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.workflowRunId') IS NOT NULL AND json_type(data,'$.executionId')='text'\n    AND (json_extract(data,'$.status') IN ('unknown','executing') OR (json_extract(data,'$.status')='succeeded'\n  AND json_extract(data,'$.executionSurface')='web'\n  AND json_extract(data,'$.receipt.verified')=1))\n  THEN COALESCE(json_extract(data,'$.executionStartedAt'),created_at) END\nEND) IS NOT NULL"
+        },
+        "records_commitment_action_recovery": {
+          "name": "records_commitment_action_recovery",
+          "columns": [
+            "owner",
+            "CASE WHEN json_valid(data) THEN\n  json_extract(data,'$.commitment.completionPlan.actionId') IS NOT NULL AND ((json_extract(data,'$.status') IN ('active','snoozed')\n  AND json_extract(data,'$.commitment.completionPlan.state')='tracking')\n  OR (json_extract(data,'$.status')='completed' AND json_extract(data,'$.commitment.completionPlan.state')='verified')) ELSE 0 END"
+          ],
+          "isUnique": false,
+          "where": "kind='followup' AND (CASE WHEN json_valid(data) THEN\n  json_extract(data,'$.commitment.completionPlan.actionId') IS NOT NULL AND ((json_extract(data,'$.status') IN ('active','snoozed')\n  AND json_extract(data,'$.commitment.completionPlan.state')='tracking')\n  OR (json_extract(data,'$.status')='completed' AND json_extract(data,'$.commitment.completionPlan.state')='verified')) ELSE 0 END)=1"
+        },
+        "records_forget_lineage_target": {
+          "name": "records_forget_lineage_target",
+          "columns": [
+            "owner",
+            "kind",
+            "json_extract(\"data\", '$.targetKind')",
+            "json_extract(\"data\", '$.targetId')"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'forget-tombstone' AND json_type(\"records\".\"data\", '$.targetKind') IS NOT NULL AND json_type(\"records\".\"data\", '$.targetId') IS NOT NULL"
+        },
+        "records_commitment_confirmation": {
+          "name": "records_commitment_confirmation",
+          "columns": [
+            "owner",
+            "kind",
+            "CAST(json_extract(\"data\", '$.commitmentId') AS TEXT)",
+            "created_at",
+            "id"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'message' AND json_extract(\"records\".\"data\", '$.role') = 'assistant' AND CAST(json_extract(\"records\".\"data\", '$.commitmentId') AS TEXT) IS NOT NULL"
+        },
+        "records_message_attachment_cutoff": {
+          "name": "records_message_attachment_cutoff",
+          "columns": [
+            "owner",
+            "kind",
+            "\"data\" ->> '$.conversationId'",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'message' AND (CASE WHEN json_type(\"records\".\"data\",'$.attachments')='text'\n  THEN CASE WHEN json_valid(json_extract(\"records\".\"data\",'$.attachments'))\n    THEN json_array_length(json_extract(\"records\".\"data\",'$.attachments'))>0 ELSE 1 END\n  ELSE json_array_length(\"records\".\"data\",'$.attachments')>0 END)"
+        },
+        "records_turn_conversation_status_sequence": {
+          "name": "records_turn_conversation_status_sequence",
+          "columns": [
+            "owner",
+            "json_extract(\"data\", '$.conversationId')",
+            "json_extract(\"data\", '$.status')",
+            "json_extract(\"data\", '$.sequence')"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'agent-run' AND json_extract(\"records\".\"data\", '$.status') IN ('queued','pending')"
+        },
+        "records_turn_conversation_sequence": {
+          "name": "records_turn_conversation_sequence",
+          "columns": [
+            "owner",
+            "json_extract(\"data\", '$.conversationId')",
+            "json_extract(\"data\", '$.sequence')"
+          ],
+          "isUnique": false,
+          "where": "\"records\".\"kind\" = 'agent-run'"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "telegram_updates": {
+      "name": "telegram_updates",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payload": {
+          "name": "payload",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reply": {
+          "name": "reply",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {
+      "keys_mail_event_queue": {
+        "columns": {
+          "substr(key,1,instr(key,':event:')+6)": {
+            "isExpression": true
+          },
+          "CASE WHEN json_valid(value) THEN json_extract(value,'$.status') END": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_calendar_identity": {
+        "columns": {
+          "(CASE WHEN json_valid(data) THEN json_extract(data,'$.eventIdentity.key') ELSE '' END)": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_owner_message_conversation_created": {
+        "columns": {
+          "\"data\" ->> '$.conversationId'": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_owner_message_created": {
+        "columns": {
+          "`created_at` DESC": {
+            "isExpression": true
+          },
+          "`id` DESC": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_workflow_response_request": {
+        "columns": {
+          "json_extract(data,'$.workflowRequestId')": {
+            "isExpression": true
+          },
+          "(data ->> '$.conversationId')": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_workflow_receipt_run": {
+        "columns": {
+          "CAST(json_extract(data,'$.workflowRunId') AS TEXT)": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_inbox_delivery": {
+        "columns": {
+          "json_extract(\"data\", '$.event.provider')": {
+            "isExpression": true
+          },
+          "json_extract(\"data\", '$.event.accountId')": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_source_document_parent_updated": {
+        "columns": {
+          "CAST(json_extract(\"data\", '$.sourceId') AS TEXT)": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_followup_delivery_due": {
+        "columns": {
+          "CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.status') IN ('active','snoozed')\n    AND json_extract(data,'$.reminderSentAt') IS NULL\n    AND COALESCE(json_extract(data,'$.deliveryState'),'')<>'uncertain'\n  THEN CASE WHEN json_extract(data,'$.status')='snoozed'\n    THEN json_extract(data,'$.snoozedUntil') ELSE json_extract(data,'$.dueAt') END\n  END\nEND": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_workflow_action_recovery": {
+        "columns": {
+          "CASE WHEN json_valid(data) THEN\n  CASE WHEN json_extract(data,'$.workflowRunId') IS NOT NULL AND json_type(data,'$.executionId')='text'\n    AND (json_extract(data,'$.status') IN ('unknown','executing') OR (json_extract(data,'$.status')='succeeded'\n  AND json_extract(data,'$.executionSurface')='web'\n  AND json_extract(data,'$.receipt.verified')=1))\n  THEN COALESCE(json_extract(data,'$.executionStartedAt'),created_at) END\nEND": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_commitment_action_recovery": {
+        "columns": {
+          "CASE WHEN json_valid(data) THEN\n  json_extract(data,'$.commitment.completionPlan.actionId') IS NOT NULL AND ((json_extract(data,'$.status') IN ('active','snoozed')\n  AND json_extract(data,'$.commitment.completionPlan.state')='tracking')\n  OR (json_extract(data,'$.status')='completed' AND json_extract(data,'$.commitment.completionPlan.state')='verified')) ELSE 0 END": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_forget_lineage_target": {
+        "columns": {
+          "json_extract(\"data\", '$.targetKind')": {
+            "isExpression": true
+          },
+          "json_extract(\"data\", '$.targetId')": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_commitment_confirmation": {
+        "columns": {
+          "CAST(json_extract(\"data\", '$.commitmentId') AS TEXT)": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_message_attachment_cutoff": {
+        "columns": {
+          "\"data\" ->> '$.conversationId'": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_turn_conversation_status_sequence": {
+        "columns": {
+          "json_extract(\"data\", '$.conversationId')": {
+            "isExpression": true
+          },
+          "json_extract(\"data\", '$.status')": {
+            "isExpression": true
+          },
+          "json_extract(\"data\", '$.sequence')": {
+            "isExpression": true
+          }
+        }
+      },
+      "records_turn_conversation_sequence": {
+        "columns": {
+          "json_extract(\"data\", '$.conversationId')": {
+            "isExpression": true
+          },
+          "json_extract(\"data\", '$.sequence')": {
+            "isExpression": true
+          }
+        }
+      }
+    }
+  }
+}

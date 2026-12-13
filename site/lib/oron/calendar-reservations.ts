@@ -1,3 +1,6 @@
+import { calendarIdentityKey } from '../../db/calendar-identity-sql';
+import type { ActionRecord } from './action-types';
+
 /** Duplicate protection for one owner-scoped Calendar identity, including verified replacements. */
 type BookingAlias='booked'|'sibling';
 export function verifiedCalendarRemoval(booking:BookingAlias){
@@ -21,8 +24,11 @@ export function verifiedCalendarRemoval(booking:BookingAlias){
  ),0)`;
 }
 
+const matchesIdentity=(alias:'sibling'|'booked')=>
+ `${calendarIdentityKey(alias+'.data')} IN ('',?) AND json_extract(${alias}.data,'$.eventIdentity.key')=?`;
+
 export const activeCalendarSibling=(alias:'sibling')=>`${alias}.owner=? AND ${alias}.kind='action' AND ${alias}.id<>?
- AND json_extract(${alias}.data,'$.eventIdentity.key')=?
+ AND ${matchesIdentity(alias)}
  AND json_extract(${alias}.data,'$.status') IN ('draft','approved','executing','succeeded')
  AND NOT ${verifiedCalendarRemoval(alias)}`;
 // This exact pre-claim disposition is also present in legacy stranded rows.
@@ -30,86 +36,91 @@ export const CALENDAR_RESERVATION_HELD_MESSAGE='Another approved copy of this ev
 
 export const reservationRecordId=(owner:string,identityKey:string)=>`calendar-reservation:${owner}:${identityKey}`;
 
-export function calendarReservationGuard(owner:string,identityKey:string,actionId:string){
+export function calendarReservationGuard(owner:string,identityKey:string,actionId:string,revision:number){
  return {sql:` AND EXISTS (SELECT 1 FROM records held WHERE held.owner=? AND held.kind='calendar-reservation' AND held.id=?
-  AND json_extract(held.data,'$.actionId')=?)`,bindings:[owner,reservationRecordId(owner,identityKey),actionId]};
+  AND json_extract(held.data,'$.actionId')=? AND COALESCE(json_extract(held.data,'$.approvalRevision'),?)=?)`,
+  bindings:[owner,reservationRecordId(owner,identityKey),actionId,revision,revision]};
 }
 
 /** Release a lost draft claim only while no worker could have sent it. */
-export async function releaseUnclaimedCalendarIdentity(database:D1Database,owner:string,identityKey:string,actionId:string){
+export async function releaseUnclaimedCalendarIdentity(database:D1Database,owner:string,identityKey:string,actionId:string,revision:number){
  await database.prepare(`DELETE FROM records WHERE owner=? AND kind='calendar-reservation' AND id=? AND json_extract(data,'$.actionId')=?
+  AND (json_type(data,'$.approvalRevision') IS NULL OR json_extract(data,'$.approvalRevision')=?)
   AND NOT EXISTS (SELECT 1 FROM records attempt WHERE attempt.owner=? AND attempt.kind='action' AND attempt.id=?
-   AND json_extract(attempt.data,'$.status') IN ('executing','unknown','succeeded'))`)
-  .bind(owner,reservationRecordId(owner,identityKey),actionId,owner,actionId).run();
+   AND (json_extract(attempt.data,'$.status') IN ('executing','unknown','succeeded')
+     OR json_extract(attempt.data,'$.executionId') IS NOT NULL OR json_type(attempt.data,'$.receipt') IS NOT NULL))`)
+  .bind(owner,reservationRecordId(owner,identityKey),actionId,revision,owner,actionId).run();
 }
 
 type Reservation={
  identityKey:string;source:string;actionId:string;payloadHash:string;calendarId:string;
- connectionHash:string;accountId?:string;createdAt:number;executionId?:string;
+ connectionHash:string;accountId?:string;createdAt:number;executionId?:string;approvalRevision?:number;
 };
 type Claim={status:'claimed';executionId:string}|{status:'held'|'mismatch'};
 
-/** A replacement requires an exact unattempted hold or verified provider removal. */
+/** A later edit cannot have followed an attempt. Once attempted, an action is immutable. */
+function superseded(held:Reservation, action:ActionRecord & {calendarBusyBeforeClaim?:boolean}, input:Reservation){
+ if(held.identityKey!==input.identityKey)return false;
+ const revision=held.approvalRevision;
+ const newer=revision!==undefined&&Number.isSafeInteger(revision)&&revision>0&&Number.isSafeInteger(action.revision)&&action.revision>revision;
+ const key=action.eventIdentity?.key;
+ const unattempted=action.executionId==null&&action.receipt===undefined
+  &&['draft','approved','failed','cancelled'].includes(action.status);
+ if(action.payload?.kind!=='calendar'){
+  return newer&&!!action.payload?.kind&&!key&&(unattempted||!!action.approval?.id&&action.executionId===action.approval.id);
+ }
+ if(key!==held.identityKey){
+  if(!newer||typeof key!=='string'||!key)return false;
+  const moved=`calendar-identity:${key}`;
+  return unattempted||action.executionId===moved||action.executionId===`${moved}:replacement:${held.actionId}`;
+ }
+ if(!unattempted)return false;
+ if(action.status==='cancelled')return true;
+ if(action.status==='failed'&&action.approval===undefined)
+  return action.error===CALENDAR_RESERVATION_HELD_MESSAGE||action.calendarBusyBeforeClaim===true;
+ return newer&&held.actionId===input.actionId&&action.status==='approved'&&action.revision===input.approvalRevision
+  &&action.approval?.hash===input.payloadHash&&action.approval.connectionHash===input.connectionHash;
+}
+
+/** Compare the exact hold and prior action again at transfer. Choose the provider ID in that same write. */
 export async function reserveCalendarIdentity(database:D1Database,owner:string,input:Reservation):Promise<Claim>{
  const {identityKey,calendarId,accountId,actionId,payloadHash,connectionHash,createdAt}=input;
  const id=reservationRecordId(owner,identityKey);
- const base=`calendar-identity:${identityKey}`;
- const replacementId=`${base}:replacement:${actionId}`;
+ const base=`calendar-identity:${identityKey}`, replacementId=`${base}:replacement:${actionId}`;
  const canReplace=calendarId==='primary'&&!!accountId;
- const provedRemoval=`booked.owner=? AND booked.kind='action' AND json_extract(booked.data,'$.eventIdentity.key')=?
+ const provedRemoval=`booked.owner=? AND booked.kind='action' AND ${matchesIdentity('booked')}
   AND json_extract(booked.data,'$.approval.accountId')=? AND ${verifiedCalendarRemoval('booked')}`;
- const hasHistory=canReplace&&await database.prepare(`SELECT 1 FROM records booked WHERE ${provedRemoval} LIMIT 1`).bind(owner,identityKey,accountId!).first();
- const executionId=hasHistory?replacementId:base;
- const reservationData=JSON.stringify({...input,executionId});
- const insert=()=>database.prepare("INSERT INTO records(id,owner,kind,data,created_at,updated_at) SELECT ?,?,'calendar-reservation',?,?,? WHERE NOT EXISTS (SELECT 1 FROM records WHERE id=?)")
-  .bind(id,owner,reservationData,createdAt,createdAt,id).run();
- if((await insert()).meta.changes)return {status:'claimed',executionId};
-
- const unattemptedHolder=`EXISTS (SELECT 1 FROM records previous WHERE previous.owner=records.owner
-  AND previous.kind='action' AND previous.id=json_extract(records.data,'$.actionId')
-  AND json_extract(previous.data,'$.payload.kind')='calendar'
-  AND json_extract(previous.data,'$.eventIdentity.key')=json_extract(records.data,'$.identityKey')
-  AND json_extract(records.data,'$.identityKey')=?
-  AND json_extract(previous.data,'$.executionId') IS NULL
-  AND (json_extract(previous.data,'$.status')='cancelled' OR (
-   json_extract(previous.data,'$.status')='failed'
-   AND json_extract(previous.data,'$.error')=?
-   AND json_type(previous.data,'$.approval') IS NULL AND json_type(previous.data,'$.receipt') IS NULL)))`;
- const readHeld=()=>database.prepare(`SELECT data,${unattemptedHolder} AS reclaimable FROM records
-  WHERE owner=? AND kind='calendar-reservation' AND id=?`).bind(identityKey,CALENDAR_RESERVATION_HELD_MESSAGE,owner,id).first<{data:string;reclaimable:number}>();
- const sameClaim=(reservation:Reservation):Claim=>{
-  if(reservation.payloadHash!==payloadHash||reservation.calendarId!==calendarId||reservation.connectionHash!==connectionHash)
-   return {status:'mismatch'};
-  return {status:'claimed',executionId:reservation.executionId??base};
+ const encode=(executionId:string)=>JSON.stringify({...input,executionId});
+ const read=()=>database.prepare(`SELECT data,(SELECT previous.data FROM records previous WHERE previous.owner=records.owner
+  AND previous.kind='action' AND previous.id=json_extract(records.data,'$.actionId')) AS previous
+  FROM records WHERE owner=? AND kind='calendar-reservation' AND id=?`).bind(owner,id).first<{data:string;previous:string|null}>();
+ const winner=(claim:Reservation):Claim=>{
+  if(claim.actionId!==actionId)return {status:'held'};
+  if(claim.payloadHash!==payloadHash||claim.calendarId!==calendarId||claim.connectionHash!==connectionHash
+    ||claim.approvalRevision!==undefined&&claim.approvalRevision!==input.approvalRevision)return {status:'mismatch'};
+  return {status:'claimed',executionId:claim.executionId??base};
  };
- // A concurrent transfer may already have assigned this exact action its hold.
- const readWinningClaim=async():Promise<Claim>=>{
-  const latest=await readHeld();
-  const winner=latest?JSON.parse(latest.data) as Reservation:null;
-  return winner?.actionId===actionId?sameClaim(winner):{status:'held'};
- };
- let held=await readHeld();
- if(!held){
-  // The previous claimant may release its reservation between the insert and the read.
-  if((await insert()).meta.changes)return {status:'claimed',executionId};
-  held=await readHeld();
- }
- const current=held?JSON.parse(held.data) as Reservation:null;
- if(!held||!current)return {status:'held'};
- if(current.actionId===actionId)return sameClaim(current);
- if(held.reclaimable){
-  // A stale worker from the cancelled approval may release its reservation before this CAS.
-  // Insert if it does, or replace only the exact observed holder while it is still provably unattempted.
-  const reclaimed=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at) VALUES (?,?,'calendar-reservation',?,?,?)
+ const row=await read();
+ const held:Reservation|null=row&&JSON.parse(row.data);
+ if(row&&!held)return {status:'held'};
+ if(held&&row&&!(row.previous&&superseded(held,JSON.parse(row.previous),input))){
+  if(held.actionId===actionId||!canReplace||held.calendarId!=='primary'||held.accountId!==accountId)return winner(held);
+  const replaced=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='calendar-reservation' AND id=? AND data=?
+   AND EXISTS (SELECT 1 FROM records booked WHERE booked.id=? AND ${provedRemoval})`)
+   .bind(encode(replacementId),createdAt,owner,id,row.data,held.actionId,owner,identityKey,identityKey,accountId!).run();
+  if(replaced.meta.changes)return {status:'claimed',executionId:replacementId};
+ }else{
+  const acquired=await database.prepare(`INSERT INTO records(id,owner,kind,data,created_at,updated_at)
+   SELECT ?,?,'calendar-reservation',CASE WHEN ? AND EXISTS (SELECT 1 FROM records booked WHERE ${provedRemoval})
+    THEN ? ELSE ? END,?,? WHERE true
    ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at
-   WHERE records.owner=excluded.owner AND records.kind='calendar-reservation' AND records.data=? AND ${unattemptedHolder}`)
-   .bind(id,owner,reservationData,createdAt,createdAt,held.data,identityKey,CALENDAR_RESERVATION_HELD_MESSAGE).run();
-  if(reclaimed.meta.changes)return {status:'claimed',executionId};
-  return readWinningClaim();
+   WHERE records.owner=excluded.owner AND records.kind='calendar-reservation' AND records.data=?
+    AND EXISTS (SELECT 1 FROM records previous WHERE previous.owner=records.owner AND previous.kind='action'
+      AND previous.id=json_extract(records.data,'$.actionId') AND previous.data=?)
+   RETURNING data`).bind(id,owner,Number(canReplace),owner,identityKey,identityKey,accountId??'',encode(replacementId),encode(base),
+    createdAt,createdAt,row?.data??null,row?.previous??null).first<{data:string}>();
+  if(acquired)return winner(JSON.parse(acquired.data));
  }
- if(!canReplace||current.calendarId!=='primary'||current.accountId!==accountId)return {status:'held'};
- const replaced=await database.prepare(`UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind='calendar-reservation' AND id=? AND data=?
-  AND EXISTS (SELECT 1 FROM records booked WHERE booked.id=? AND ${provedRemoval})`)
-  .bind(JSON.stringify({...input,executionId:replacementId}),createdAt,owner,id,held.data,current.actionId,owner,identityKey,accountId!).run();
- return replaced.meta.changes?{status:'claimed',executionId:replacementId}:readWinningClaim();
+ const latest=await read();
+ return latest?winner(JSON.parse(latest.data)):{status:'held'};
 }

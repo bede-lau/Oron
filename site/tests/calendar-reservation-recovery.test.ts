@@ -38,9 +38,14 @@ function fixture(t: TestContext) {
   const prepare = (sql: string, values: Binding[] = []) => ({
     bind: (...bound: Binding[]) => prepare(sql, bound),
     first: async () => {
-      if (beforeHeldRead && sql.includes('AS reclaimable FROM records')) {
+      if (beforeHeldRead && sql.includes('AS previous') && sql.includes('calendar-reservation')) {
         const hook = beforeHeldRead;
         beforeHeldRead = undefined;
+        await hook();
+      }
+      if (beforeRecovery && sql.includes('DO UPDATE SET data=excluded.data') && sql.includes('calendar-reservation')) {
+        const hook = beforeRecovery;
+        beforeRecovery = undefined;
         await hook();
       }
       return sqlite.prepare(sql).get(...values) ?? null;
@@ -52,11 +57,6 @@ function fixture(t: TestContext) {
         beforeClaim = undefined;
         await hook();
       }
-      if (beforeRecovery && sql.includes('DO UPDATE SET data=excluded.data') && sql.includes('calendar-reservation')) {
-        const hook = beforeRecovery;
-        beforeRecovery = undefined;
-        await hook();
-      }
       if (beforeReplacement && sql.includes("kind='calendar-reservation'") && sql.includes('SELECT 1 FROM records booked WHERE booked.id=?')) {
         const hook = beforeReplacement;
         beforeReplacement = undefined;
@@ -66,9 +66,11 @@ function fixture(t: TestContext) {
     },
   });
   const database = { prepare } as unknown as D1Database;
+  let busy = false;
   const sent: string[] = [];
   const store = actionsStore(database, {
     connection: async () => connection,
+    recheckAvailability: async () => busy ? {status:'busy', detail:'synthetic clash'} : {status:'free'},
     execute: async (_owner, _payload, executionId) => {
       sent.push(executionId);
       return receipt;
@@ -87,6 +89,7 @@ function fixture(t: TestContext) {
   }
   return {
     database, sqlite, store, sent, review, reservation,
+    setBusy: (value: boolean) => { busy = value; },
     interceptNextClaim: (hook: () => Promise<void>) => { beforeClaim = hook; },
     interceptNextHeldRead: (hook: () => Promise<void>) => { beforeHeldRead = hook; },
     interceptNextRecovery: (hook: () => Promise<void>) => { beforeRecovery = hook; },
@@ -313,4 +316,104 @@ test('a fresh review can reclaim the exact unattempted failure produced by the o
   assert.notEqual(result.executionId, exposed.executionId);
   assert.deepEqual(f.sent, [booked.executionId, result.executionId]);
   assert.deepEqual(await f.store.get(owner, stranded.id), stopped);
+});
+
+for (const history of [false, true]) {
+  for (const change of ['move', 'location', 'busy', 'reapprove'] as const) {
+    test(`interrupted Calendar review recovers after ${change}, prior removal=${history}`, async t => {
+      const f = fixture(t);
+      if (history) {
+        const first = await f.review();
+        seedVerifiedRemoval(f.sqlite, await f.store.execute(owner, first.id, first.revision));
+      }
+      const approve = async (draft: ActionRecord) => {
+        const inspected = await f.store.inspect(owner, draft.id, draft.revision);
+        return f.store.approve(owner, draft.id, inspected.revision);
+      };
+      const start = Date.parse(calendar.start), end = Date.parse(calendar.end);
+      const a = await approve(await f.store.create(owner, calendar, {
+        availabilityCheck: {start, end, calendars: ['primary'], checkedAt: start - 1},
+      }));
+      const execute = (action: ActionRecord) => f.store.execute(owner, action.id, action.revision);
+      const sentBefore = f.sent.length;
+      if (change === 'reapprove') {
+        f.interceptNextClaim(async () => {
+          const next = await f.store.approve(owner, a.id, a.revision);
+          f.interceptNextClaim(async () => { throw new Error('second worker stopped'); });
+          await assert.rejects(execute(next), /second worker stopped/);
+        });
+        await assert.rejects(execute(a), ActionError);
+        assert.equal(f.reservation().actionId, a.id);
+        assert.equal((await execute(await f.store.get(owner, a.id))).status, 'succeeded');
+      } else {
+        f.interceptNextClaim(async () => { throw new Error('interrupted before send'); });
+        await assert.rejects(execute(a), /interrupted before send/);
+        if (change === 'busy') {
+          f.setBusy(true);
+          assert.equal((await execute(a)).status, 'failed');
+          f.setBusy(false);
+          assert.equal(f.sent.length, sentBefore);
+        } else {
+          const payload = change === 'move' ? {...calendar, title: 'Different event'} : {...calendar, location: 'Room 2'};
+          const edited = await f.store.edit(owner, a.id, a.revision, payload);
+          const result = await execute(await approve(edited));
+          assert.equal(result.status, 'succeeded');
+          assert.deepEqual(result.payload, edited.payload);
+        }
+        if (change !== 'location') {
+          const retry = await f.review();
+          assert.equal((await execute(retry)).status, 'succeeded');
+        }
+      }
+      assert.equal(f.sent.length, sentBefore + (change === 'move' ? 2 : 1));
+      assert.equal(new Set(f.sent).size, f.sent.length);
+    });
+  }
+}
+
+for (const legacy of [false, true]) {
+  test(`lost authority releases an unattempted ${legacy ? 'legacy' : 'current'} hold`, async t => {
+    const f = fixture(t);
+    const a = await f.review();
+    f.interceptNextClaim(async () => { throw new Error('pre-deployment interruption'); });
+    await assert.rejects(f.store.execute(owner, a.id, a.revision), /pre-deployment/);
+    if (legacy) f.sqlite.exec("UPDATE records SET data=json_remove(data,'$.approvalRevision') WHERE kind='calendar-reservation'");
+    await assert.rejects(f.store.execute(owner, a.id, a.revision, {
+      sql: ' AND 0', bindings: [], expiresAt: Date.now() + 60_000,
+    }), ActionError);
+    assert.equal(f.sqlite.prepare("SELECT id FROM records WHERE kind='calendar-reservation'").get(), undefined);
+    assert.deepEqual(f.sent, []);
+    assert.equal((await f.store.execute(owner, a.id, a.revision)).status, 'succeeded');
+    assert.equal(f.sent.length, 1);
+  });
+}
+
+test('an observed cancellation cannot transfer the hold after its evidence changes', async t => {
+  const f = fixture(t);
+  const a = await f.review();
+  f.interceptNextClaim(async () => { throw new Error('interrupt'); });
+  await assert.rejects(f.store.execute(owner, a.id, a.revision), /interrupt/);
+  await f.store.cancel(owner, a.id);
+  const retry = await f.review();
+  f.interceptNextRecovery(async () => {
+    f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','unknown','$.executionId','other-attempt') WHERE id=?").run(a.id);
+  });
+  assert.equal((await f.store.execute(owner, retry.id, retry.revision)).status, 'failed');
+  assert.equal(f.reservation().actionId, a.id);
+  assert.deepEqual(f.sent, []);
+});
+
+test('a cancellation committed just before acquisition prevents reuse of the removed provider ID', async t => {
+  const f = fixture(t);
+  const original = await f.review();
+  const booked = await f.store.execute(owner, original.id, original.revision);
+  f.sqlite.exec("DELETE FROM records WHERE kind='calendar-reservation'");
+  const input = {
+    actionId: 'next', identityKey: booked.eventIdentity!.key, source: 'payload', payloadHash: 'new',
+    calendarId: 'primary', accountId: connection.accountId, connectionHash: connection.fingerprint, createdAt: 1,
+  };
+  f.interceptNextRecovery(async () => seedVerifiedRemoval(f.sqlite, booked));
+  const result = await reserveCalendarIdentity(f.database, owner, input);
+  assert.deepEqual(result, {status:'claimed', executionId:booked.executionId + ':replacement:next'});
+  assert.equal(f.sent.length, 1);
 });

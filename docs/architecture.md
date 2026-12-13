@@ -1100,3 +1100,11 @@ The owner shell supplies the exact-ui class on every page. Its matching higher-s
 ### Plan links with two references
 
 For a commitment following a plan status, “this plan” and “that plan” refer to the selected review. An explicit title attached to either phrase also has to match that same review’s original request. The selection reader intersects the title with the stored identity, checks revision and hash, and preserves the selection message as evidence. No competing title search can take over a failed selection.
+
+## Calendar review revisions and Settings controls
+
+The action store supplies the approved revision to the Calendar reservation store. The latter owns the single owner and identity hold, chooses the execution ID and checks supersession. The execution transition still requires the original action bytes, provenance, connection, approval, authority and owned hold. Once attempted, the action cannot be edited. A later review can therefore prove an earlier reservation became stale. A move followed by a Calendar attempt must show the execution ID for the new identity. Missing revision evidence on old records cannot establish a move.
+
+Migration 0018 accelerates duplicate checks and replacement history by owner, action kind and Calendar identity. The empty key also selects noncanonical JSON for the original equality predicate. Read order is explicit when selecting one sibling. No provider, tool, approval route or model can choose a different duplicate rule.
+
+Settings owns pending source tokens and its settings and status refresh. The Google connection editor owns its fields and separate save, with the same eligibility check for Enter and click. Refreshing connections merges only sources and settings. The shared headings and password fields accept display content and controlled values without changing consent, provider routing or API shapes.

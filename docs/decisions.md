@@ -1484,3 +1484,17 @@ Retire an earlier owner style only when every selector branch has an uncondition
 ## 2026-12-13 · Check both references in a plan link
 
 A live synthetic turn linked a local plan named after “that plan” even though the preceding status selected a different reviewed run. The earlier fixture always omitted the title in this case. A name can narrow a selection. It cannot replace it. Pass the optional exact title to the existing selected-run lookup so one SQL query checks both. Rejecting every combined phrase would discard matching references. Mutating the router prompt alone would leave authority to a model decision. Standalone named plans and unnamed selections retain their contracts.
+
+## Bind Calendar holds to the review that acquired them
+
+An interrupted worker could leave a hold on the original identity after the same draft moved to a different event. Its cleanup could also delete a newer approval's hold. Persist the approved revision on new reservations and compare it during execution and cleanup. Allow a transfer only with durable evidence of a superseded review, a recorded pre-send refusal, the existing unattempted dispositions or verified removal. A change of identity must be proved by a later revision of the same action. An attempted Calendar event must also identify the different execution. Legacy records without that evidence keep their existing restrictions.
+
+Read the candidate hold, then use a conditional write against its exact bytes. Choose the provider identity inside the write so a stale cancellation lookup cannot reuse the original Google event ID. A competing worker can reuse only its own winning reservation. This keeps the transition in the Calendar store, without a provider callback, an expiry heuristic or a cleanup task.
+
+## Seek Calendar identities without changing duplicate policy
+
+Use one sparse action index for both active-sibling checks and replacement history. Index malformed rows under the empty key and include that bucket alongside the requested identity. The original JSON equality and verification checks still decide eligibility. Keep update order within each identity. Measure the extra storage and write work alongside the read gain before keeping the migration.
+
+## Share Settings controls without combining saves
+
+Reuse the Google editor inline during setup and inside Change credentials afterwards. Use the same eligibility check for keyboard and button submission. Keep provider credentials, pending source tokens and refresh state separate. Private controls accept labels, values and actions, with no change to provider or consent dispatch.

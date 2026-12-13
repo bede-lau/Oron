@@ -1423,3 +1423,14 @@ Check chat styles at seven widths in both theme and motion configurations. Compa
 ### Mixed plan references
 
 Select a reviewed plan outside the active chat. Keep a second plan in that chat and a confirmed commitment in a third chat. Vary this or that, both titles, current or expired selection and changed revision. Only the two current references with a matching name may link. Require the selection message on both. Every other result asks which plan to use, creates no link and issues no action. Repeat with an omitted title and separately verify that a standalone name still selects the named review.
+
+## Calendar interruption and Settings verification
+
+| Path | Required behavior | Verification |
+| --- | --- | --- |
+| Crash after reservation | A moved event can finish, and a new reviewed draft can claim the original identity. A revised location or connection needs a fresh matching approval. | Calendar reservation recovery tests with and without verified history. Check the exact execution IDs and send counts. |
+| Busy, lost authority or concurrent review | Record busy before sending, clear the unused approval and allow a new draft. Cleanup cannot remove a newer revision or an attempted hold. Existing holds without a revision retain the original no-attempt cleanup. | Interrupt between reservation and execution. Reapprove in a second worker, deny authority on legacy and current records, and change the evidence immediately before transfer. |
+| Database transition | Read the current hold and prior action together. Reclaim only against unchanged evidence. Compute history in the insertion statement. Verified replacement still requires the matching primary account, event, receipt and cancellation. | Calendar identity index test checks membership, first sibling, query plan, malformed records, edits and deletion on upgrade. Recovery tests change cancellation timing and transfer evidence. |
+| Settings | Require both Google fields for setup and either field for a change. Failure retains the fields for retry. Success clears sent credentials. Pending source tokens stay separate until their own save. | Historical workspace controls browser test verifies labels, masking, keyboard submission, retry, selective payloads and cleanup against an isolated API. |
+
+Extensions stay at the existing registration points. These changes neither add a provider nor change the tool contract. The Calendar store alone interprets reservation evidence. Private UI controls have no access to provider execution or approval.

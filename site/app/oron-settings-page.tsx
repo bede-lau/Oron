@@ -14,7 +14,7 @@ import HealthKitReview from "./oron-healthkit-review";
 import OronCapabilities from "./oron-capabilities";
 import OronInboxPanel from "./oron-inbox-panel";
 import { ArrowDownToLine, Bell, Cpu, KeyRound, Link2, MessageCircle, Monitor, Moon, Palette, RefreshCw, ShieldCheck, Sun } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { BankSandbox } from "./oron-bank-sandbox";
 import { GoogleConnection } from "./oron-connections";
 import { PageIllustration } from "./oron-ui";
@@ -22,6 +22,41 @@ import { SourceStatus } from "@/components/oron/source-status";
 import { RadioGroup, Radio } from "@/components/ui/radio-group";
 import { type Theme, type AccentSet, type StateUpdater, type Navigate, type IntegrationCheck, type State, request, formatTime, StatusDot, Spinner } from "./oron-shared";
 
+
+function SettingsTitle({ icon: Icon, title, detail, children }: {
+  icon: typeof Palette;
+  title: string;
+  detail: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="settings-title">
+      <Icon size={19} aria-hidden="true" />
+      <div><h2>{title}</h2><p>{detail}</p></div>
+      {children}
+    </div>
+  );
+}
+
+function TokenField({ label, value, onChange, placeholder = "Leave blank to keep current access" }: {
+  label: ReactNode;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <Field>
+      <FieldLabel>{label}</FieldLabel>
+      <Input
+        type="password"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        autoComplete="new-password"
+      />
+    </Field>
+  );
+}
 
 function ThemeChoice({
   theme,
@@ -116,20 +151,20 @@ export default function Settings({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  const saveSettings = useCallback(async (patch: Record<string, unknown>) => {
+    await request<{ ok: true }>("/api/settings", { method: "POST", body: JSON.stringify(patch) });
+    const refreshed = await request<State>("/api/state");
+    onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
+  }, [onState]);
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     try {
-      await request<{ ok: true }>("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({
-          telegramToken: telegramToken || undefined,
-          githubToken: githubToken || undefined,
-          notionToken: notionToken || undefined,
-        }),
+      await saveSettings({
+        telegramToken: telegramToken || undefined,
+        githubToken: githubToken || undefined,
+        notionToken: notionToken || undefined,
       });
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
       setTelegramToken("");
       setGithubToken("");
       setNotionToken("");
@@ -140,11 +175,6 @@ export default function Settings({
       setSaving(false);
     }
   };
-  const saveCapabilities = useCallback(async (patch: Record<string, unknown>) => {
-    await request<{ ok: true }>("/api/settings", { method: "POST", body: JSON.stringify(patch) });
-    const refreshed = await request<State>("/api/state");
-    onState((current) => ({ ...current, settings: refreshed.settings, status: refreshed.status }));
-  }, [onState]);
   const linkTelegram = async () => {
     if (telegramInFlight.current) return;
     telegramInFlight.current = true;
@@ -253,13 +283,16 @@ export default function Settings({
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [link, state.settings.telegramLinked, state.settings.hasTelegramToken, state.settings.telegramMode, poll]);
+  const refreshConnections = async () => {
+    const refreshed = await request<State>("/api/state");
+    onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
+  };
   const checkConnections = async () => {
     if (checkingIntegrations) return;
     setCheckingIntegrations(true);
     try {
       setIntegrationHealth(await request("/api/integrations/check?verifyGoogleRefresh=1", { method: "POST", body: "{}" }));
-      const refreshed = await request<State>("/api/state");
-      onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
+      await refreshConnections();
     } catch (e) {
       onError(e instanceof Error ? e.message : "Connections could not be checked.");
     } finally {
@@ -308,26 +341,13 @@ export default function Settings({
         <div className="settings-group settings-appearance-group">
           <h2 id="settings-appearance" tabIndex={-1}>Appearance</h2>
           <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <Palette size={19} aria-hidden="true" />
-              <div>
-                <h2>Theme</h2>
-                <p>
-                  System follows your device. Your choice is remembered on this
-                  browser only.
-                </p>
-              </div>
-            </div>
+            <SettingsTitle icon={Palette} title="Theme"
+              detail="System follows your device. Your choice is remembered on this browser only." />
             <ThemeChoice theme={theme} onTheme={onTheme} />
           </Card>
           <Card render={<section />} className="settings-card accent-card">
-            <div className="settings-title">
-              <Palette size={19} aria-hidden="true" />
-              <div>
-                <h2>Gradient colour set</h2>
-                <p>Choose a quiet gradient for the Oron mark and interface accents.</p>
-              </div>
-            </div>
+            <SettingsTitle icon={Palette} title="Gradient colour set"
+              detail="Choose a quiet gradient for the Oron mark and interface accents." />
             <AccentChoice accent={accent} onAccent={onAccent} />
           </Card>
         </div>
@@ -335,33 +355,21 @@ export default function Settings({
         <div className="settings-group settings-delivery-group">
           <h2 id="settings-delivery" tabIndex={-1}>Delivery</h2>
           <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <Bell size={19} aria-hidden="true" />
-              <div>
-                <h2>Morning brief</h2>
-                <p>
-                  {briefConfigured ? `Delivery is configured for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."}
-                </p>
-              </div>
-            </div>
+            <SettingsTitle icon={Bell} title="Morning brief"
+              detail={briefConfigured ? `Delivery is configured for ${state.brief?.briefTime || state.settings.briefTime} (${state.brief?.timeZone || state.settings.timeZone || "Europe/London"}).` : state.brief?.enabled ? "Schedule is saved, but scheduler or Telegram delivery setup is incomplete." : "The brief is currently on demand. Configure its time, time zone and delivery state."} />
             <Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("brief")}>Manage brief delivery</Button>
           </Card>
           <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <MessageCircle size={19} aria-hidden="true" />
-              <div>
-                <h2>Telegram</h2>
-                <p>
-                  {state.settings.telegramLinked
-                    ? `Linked${state.settings.telegramUsername ? ` as ${state.settings.telegramUsername}` : ""}`
-                    : "Reach Oron from your phone by linking a bot."}
-                </p>
-              </div>
+            <SettingsTitle icon={MessageCircle} title="Telegram"
+              detail={state.settings.telegramLinked
+                ? `Linked${state.settings.telegramUsername ? ` as ${state.settings.telegramUsername}` : ""}`
+                : "Reach Oron from your phone by linking a bot."}
+            >
               <StatusDot
                 active={state.settings.telegramLinked}
                 label={state.settings.telegramLinked ? "Linked" : "Not linked"}
               />
-            </div>
+            </SettingsTitle>
             {state.settings.telegramMode === "webhook" ? <p className="field-hint">Instant relay registered. Replies work while Oron is closed.</p> : state.settings.hasTelegramToken && <p className="field-hint">{state.settings.telegramRelayConfigured ? "Enable instant replies to keep Telegram responsive when Oron is closed." : "Checks messages while this app is open. Closed-app replies use scheduled updates."}</p>}
             {!state.settings.telegramLinked && (
               <div className="telegram-link">
@@ -414,21 +422,14 @@ export default function Settings({
               {!state.settings.hasTelegramToken && <p>Save your bot token below to create a link code.</p>}
               </div>
             )}
-            <Field>
-<FieldLabel>Bot token{" "}
-              <span className="optional">
-                {state.settings.hasTelegramToken
-                  ? "configured — leave blank to keep"
-                  : "required to enable"}
-              </span></FieldLabel>
-<Input
-                type="password"
-                value={telegramToken}
-                onChange={(event) => setTelegramToken(event.target.value)}
-                placeholder="Telegram bot token"
-                autoComplete="new-password"
-              />
-            </Field>
+            <TokenField
+              label={<>Bot token <span className="optional">{state.settings.hasTelegramToken
+                ? "configured — leave blank to keep"
+                : "required to enable"}</span></>}
+              value={telegramToken}
+              onChange={setTelegramToken}
+              placeholder="Telegram bot token"
+            />
             {state.settings.hasTelegramToken && state.settings.telegramRelayConfigured && <Button variant="outline" size="default" type="button" className="secondary-button" onClick={() => void enableInstantTelegram()} disabled={telegramBusy}>
               {telegramBusy ? <Spinner /> : <MessageCircle size={15} aria-hidden="true" />} {state.settings.telegramMode === "webhook" ? "Refresh instant replies" : "Enable instant replies"}
             </Button>}
@@ -439,22 +440,20 @@ export default function Settings({
         <div className="settings-group settings-connections-group">
           <h2 id="settings-connections" tabIndex={-1}>Connections</h2>
           <Card render={<section />} className="settings-card">
-            <div className="settings-title"><Monitor size={19} aria-hidden="true" /><div><h2>Browser and combined tasks</h2><p>Pair your browser, review form fields, and continue tasks after approving their actions.</p></div></div>
+            <SettingsTitle icon={Monitor} title="Browser and combined tasks"
+              detail="Pair your browser, review form fields, and continue tasks after approving their actions." />
             <div className="theme-choice"><Link href="/browser">Browser companion</Link><Link href="/compositions">Combined tasks</Link></div>
           </Card>
           <BankSandbox />
           <Card className="settings-card integration-health-card">
-            <div className="settings-title">
-              <ShieldCheck size={19} aria-hidden="true" />
-              <div>
-                <h2>Integration health</h2>
-                <p>Check credentials and read access across Oron’s connected services.</p>
-              </div>
+            <SettingsTitle icon={ShieldCheck} title="Integration health"
+              detail="Check credentials and read access across Oron’s connected services."
+            >
               <Button variant="outline" size="default" className="secondary-button" type="button" onClick={() => void checkConnections()} disabled={checkingIntegrations}>
                 {checkingIntegrations ? <Spinner /> : <RefreshCw size={15} aria-hidden="true" />}
                 {checkingIntegrations ? "Checking…" : "Check all"}
               </Button>
-            </div>
+            </SettingsTitle>
             {integrationHealth && <div className="integration-health-list" aria-live="polite">
               {integrationHealth.integrations.map((integration) => <div className="integration-health-row" key={integration.provider}>
                 <div><strong>{integration.provider === "github" ? "GitHub" : integration.provider === "notion" ? "Notion" : integration.provider === "google" ? "Google" : "Telegram"}</strong><small>{integration.detail}</small></div>
@@ -465,58 +464,27 @@ export default function Settings({
           </Card>
           <GoogleConnection
             settings={state.settings}
-            onRefresh={async () => {
-          const refreshed = await request<State>("/api/state");
-          onState((current) => ({ ...current, sources: refreshed.sources, settings: refreshed.settings }));
-        }}
+            onRefresh={refreshConnections}
             onError={onError}
           />
           <Card render={<section />} className="settings-card">
-            <div className="settings-title">
-              <KeyRound size={19} aria-hidden="true" />
-              <div>
-                <h2>Source access</h2>
-                <p>Optional direct connections for GitHub and Notion.</p>
-              </div>
-            </div>
-            <Field>
-<FieldLabel>GitHub token</FieldLabel>
-<Input
-                type="password"
-                value={githubToken}
-                onChange={(event) => setGithubToken(event.target.value)}
-                placeholder="Leave blank to keep current access"
-                autoComplete="new-password"
-              />
-            </Field>
-            <Field>
-<FieldLabel>Notion token</FieldLabel>
-<Input
-                type="password"
-                value={notionToken}
-                onChange={(event) => setNotionToken(event.target.value)}
-                placeholder="Leave blank to keep current access"
-                autoComplete="new-password"
-              />
-            </Field>
+            <SettingsTitle icon={KeyRound} title="Source access"
+              detail="Optional direct connections for GitHub and Notion." />
+            <TokenField label="GitHub token" value={githubToken} onChange={setGithubToken} />
+            <TokenField label="Notion token" value={notionToken} onChange={setNotionToken} />
           </Card>
         </div>
 
         <div className="settings-group settings-automation-group">
           <h2 id="settings-automation" tabIndex={-1}>Automation</h2>
-          <OronCapabilities skillImprovementEnabled={state.settings.skillImprovementEnabled === true} onSaveSettings={saveCapabilities} />
+          <OronCapabilities skillImprovementEnabled={state.settings.skillImprovementEnabled === true} onSaveSettings={saveSettings} />
         </div>
 
         <div className="settings-group settings-models-group">
           <h2 id="settings-models" tabIndex={-1}>Models</h2>
           <Card render={<section />} className="settings-card model-card">
-            <div className="settings-title">
-              <Cpu size={19} aria-hidden="true" />
-              <div>
-                <h2>Routing</h2>
-                <p>Set by your workspace policy and shown here for reference.</p>
-              </div>
-            </div>
+            <SettingsTitle icon={Cpu} title="Routing"
+              detail="Set by your workspace policy and shown here for reference." />
             <dl>
               <div>
                 <dt>Fast tasks</dt>

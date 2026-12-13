@@ -453,3 +453,81 @@ test('private chat opens the exact unfinished commitment and refuses a changed v
   assert.deepEqual(actions,['send','send']);
   assert.deepEqual(unexpected,[]);
 });
+
+test('Settings keeps Google setup and partial changes separate from pending source tokens', async t => {
+  const writes = [];
+  let configured = false;
+  let failSave = true;
+  const { page, unexpected } = await mountHistoricalUi(t, {
+    plugins: [localNextLink()],
+    source: `
+      import Settings from '/app/oron-settings-page.tsx';
+      const noop = () => {};
+      function App() {
+        const [state, onState] = React.useState({settings: {models: {fast: 'fixture', default: 'fixture'}}});
+        return React.createElement(Settings, {
+          state, onState, onError: message => { document.body.dataset.failure = message; },
+          onNotice: noop, theme: 'system', onTheme: noop, accent: 'aurora', onAccent: noop, onNavigate: noop,
+        });
+      }
+      createRoot(document.getElementById('root')).render(React.createElement(App));
+    `,
+    respond(request, url) {
+      if (url.pathname === '/api/settings') {
+        assert.equal(request.method(), 'POST');
+        writes.push(request.postDataJSON());
+        if (failSave) {
+          failSave = false;
+          return { status: 503, json: { error: 'Fixture save failed' } };
+        }
+        configured = true;
+        return { json: { ok: true } };
+      }
+      if (url.pathname === '/api/state') {
+        return { json: { settings: { googleConfigured: configured, models: { fast: 'fixture', default: 'fixture' } } } };
+      }
+      if (unrelatedSettingsReads.has(url.pathname) && request.method() === 'GET') {
+        return { status: 503, json: { error: 'Unrelated Settings data unavailable' } };
+      }
+    },
+  });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const client = page.getByLabel('OAuth client ID', { exact: true });
+  const secret = page.getByLabel('OAuth client secret', { exact: true });
+  const github = page.getByLabel('GitHub token', { exact: true });
+  const notion = page.getByLabel('Notion token', { exact: true });
+  for (const field of [github, notion, secret]) {
+    assert.equal(await field.getAttribute('type'), 'password');
+    assert.equal(await field.getAttribute('autocomplete'), 'new-password');
+  }
+  await github.fill('fixture-github');
+  await client.fill('  fixture-id  ');
+  await client.press('Enter');
+  assert.equal(await button('Save Google credentials').isDisabled(), true);
+  await secret.fill('fixture-first');
+  await secret.press('Enter');
+  await page.locator('body[data-failure="Fixture save failed"]').waitFor();
+  assert.equal(await secret.inputValue(), 'fixture-first');
+  const initial = { googleClientId: 'fixture-id', googleClientSecret: 'fixture-first' };
+  assert.deepEqual(writes, [initial]);
+  await button('Save Google credentials').click();
+  await button('Change credentials').click();
+  assert.equal(await secret.inputValue(), '');
+  for (const field of [client, secret]) {
+    assert.match(await field.getAttribute('aria-describedby'), /google-credential-help/);
+  }
+  await client.fill('  ');
+  assert.equal(await button('Save credential changes').isDisabled(), true);
+  await secret.fill('fixture-replacement');
+  await button('Save credential changes').click();
+  await page.waitForFunction(() => document.getElementById('google-client-secret')?.value === '');
+  assert.equal(await github.inputValue(), 'fixture-github');
+  await notion.fill('fixture-notion');
+  await button('Save settings').click();
+  await button('Save settings').waitFor({ state: 'detached' });
+  assert.equal(await github.inputValue(), '');
+  assert.equal(await notion.inputValue(), '');
+  assert.deepEqual(writes, [initial, initial, { googleClientSecret: 'fixture-replacement' },
+    { githubToken: 'fixture-github', notionToken: 'fixture-notion' }]);
+  assert.deepEqual(unexpected, []);
+});

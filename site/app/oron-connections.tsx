@@ -87,8 +87,13 @@ export function GoogleConnection({
   const [connecting, setConnecting] = useState(false);
   const [savedMessage, setSavedMessage] = useState("");
 
+  const canSave = !saving && (settings.googleConfigured
+    ? !!clientId.trim() || !!clientSecret
+    : !!clientId.trim() && !!clientSecret);
+  const helpId = settings.googleConfigured ? "google-credential-help" : undefined;
+
   async function saveCredentials() {
-    if (saving || (!clientId.trim() && !clientSecret)) return;
+    if (!canSave) return;
     setSaving(true);
     setSavedMessage("");
     try {
@@ -127,6 +132,45 @@ export function GoogleConnection({
     }
   }
 
+  const credentialFields = (
+    <>
+      <Field>
+        <FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
+        <Input
+          id="google-client-id"
+          type="text"
+          autoComplete="off"
+          value={clientId}
+          onChange={(event) => setClientId(event.target.value)}
+          placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
+          aria-describedby={helpId}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
+        <Input
+          id="google-client-secret"
+          type="password"
+          autoComplete="new-password"
+          value={clientSecret}
+          onChange={(event) => setClientSecret(event.target.value)}
+          aria-describedby={helpId}
+        />
+      </Field>
+      <div className="button-row">
+        <Button variant="outline" size="default"
+          type="button"
+          className={`secondary-button${saving ? " is-busy" : ""}`}
+          onClick={() => void saveCredentials()}
+          disabled={!canSave}
+        >
+          {saving && <Spinner />}
+          {saving ? "Saving credentials…" : settings.googleConfigured ? "Save credential changes" : "Save Google credentials"}
+        </Button>
+      </div>
+    </>
+  );
+
   const googleView = googleConnectionView(!!settings.googleConnected, settings.googleLiveStatus === "connected" || settings.googleLiveStatus === "needs_attention" ? { status: settings.googleLiveStatus, detail: settings.googleLiveDetail } : null);
   return (
     <Card render={<section />} className="settings-card connection-card" aria-labelledby="google-connection-title" onKeyDown={(event) => {
@@ -134,7 +178,7 @@ export function GoogleConnection({
       if (event.key === "Enter" && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
         event.preventDefault();
         event.stopPropagation();
-        if (!saving && (settings.googleConfigured ? clientId.trim() || clientSecret : clientId.trim() && clientSecret)) void saveCredentials();
+        if (canSave) void saveCredentials();
       }
     }}>
       <div className="settings-title">
@@ -179,78 +223,10 @@ export function GoogleConnection({
             <p className="field-hint" id="google-credential-help">
               Leave either field blank to keep its current value.
             </p>
-            <Field>
-<FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
-<Input
-                id="google-client-id"
-                type="text"
-                autoComplete="off"
-                value={clientId}
-                onChange={(event) => setClientId(event.target.value)}
-                placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
-                aria-describedby="google-credential-help"
-              />
-            </Field>
-            <Field>
-<FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
-<Input
-                id="google-client-secret"
-                type="password"
-                autoComplete="new-password"
-                value={clientSecret}
-                onChange={(event) => setClientSecret(event.target.value)}
-                aria-describedby="google-credential-help"
-              />
-            </Field>
-            <div className="button-row">
-              <Button variant="outline" size="default"
-                type="button"
-                className={`secondary-button${saving ? " is-busy" : ""}`}
-                onClick={() => void saveCredentials()}
-                disabled={saving || (!clientId.trim() && !clientSecret)}
-              >
-                {saving && <Spinner />}
-                {saving ? "Saving credentials…" : "Save credential changes"}
-              </Button>
-            </div>
+            {credentialFields}
           </CollapsiblePanel></Collapsible>
         </>
-      ) : (
-        <>
-          <Field>
-<FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
-<Input
-              id="google-client-id"
-              type="text"
-              autoComplete="off"
-              value={clientId}
-              onChange={(event) => setClientId(event.target.value)}
-              placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
-            />
-          </Field>
-          <Field>
-<FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
-<Input
-              id="google-client-secret"
-              type="password"
-              autoComplete="new-password"
-              value={clientSecret}
-              onChange={(event) => setClientSecret(event.target.value)}
-            />
-          </Field>
-          <div className="button-row">
-            <Button variant="outline" size="default"
-              type="button"
-              className={`secondary-button${saving ? " is-busy" : ""}`}
-              onClick={() => void saveCredentials()}
-              disabled={saving || !clientId.trim() || !clientSecret}
-            >
-              {saving && <Spinner />}
-              {saving ? "Saving credentials…" : "Save Google credentials"}
-            </Button>
-          </div>
-        </>
-      )}
+      ) : credentialFields}
 
       {savedMessage && (
         <Alert variant="info" role="status"><AlertDescription>

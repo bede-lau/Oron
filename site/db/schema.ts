@@ -1,3 +1,4 @@
+import { calendarIdentityKey } from './calendar-identity-sql';
 import { outcomeRetryCandidates } from './outcome-retry-sql';
 import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
 import { mailBucket, mailEventRow, mailStatus } from './mail-event-sql';
@@ -15,6 +16,9 @@ export const records = sqliteTable('records', {
   updatedAt: integer('updated_at').notNull(),
 }, table => [
   index('records_owner_kind').on(table.owner,table.kind,table.updatedAt),
+  index('records_calendar_identity')
+    .on(table.owner,table.kind,sql.raw(calendarIdentityKey()),table.updatedAt)
+    .where(sql.raw(`kind='action' AND ${calendarIdentityKey()} IS NOT NULL`)),
   index('records_outcome_retry').on(table.owner,table.kind,table.updatedAt).where(sql.raw(outcomeRetryCandidates)),
   index('records_conversation_page').on(table.owner,table.updatedAt,table.id).where(sql.raw("kind='conversation'")),
   index('records_student_expiry_memory').on(table.updatedAt).where(sql.raw("kind='student-text-memory-review'")),
