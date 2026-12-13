@@ -1403,3 +1403,7 @@ Reserve the successor of the first available task before work. After processing 
 ## Delayed study goal confirmations
 
 Review → confirm → check the version and the current database time at insert or update → read back the matching approval. The signed study-goal deadline property advances the clock just before each write. Check one millisecond before, at and after the bound for creates and revisions, unchanged rows on refusal and exact replay after expiry. A daily creation can be due immediately. An edit cannot move an already due one-time reminder.
+
+## From a promise to a reviewed Google Task
+
+After confirmation or an explicit status lookup, ask to put that commitment in Google Tasks. Show a single review for the default list, with the saved title and due date and no private notes. Only start tracking when asked. Task creation leaves the promise open until a separate read proves completion. Exercise signed web requests with simulated Gmail, Notion, Drive and Tasks, including changed access, stale selections, missing reviews, repeat approvals, cross-chat duplicates, revoked tracking and expired credentials. Check all four tracking choices across cancellation and redrafting. Interrupt review storage and retry with one draft.

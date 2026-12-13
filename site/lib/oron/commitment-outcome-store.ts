@@ -30,12 +30,13 @@ export type CompletionDirectAction = CompletionContext & {
   observation?: CompletionObservation;
   recoveryTelegram?: CommitmentReplyPair;
   stopTracking?: true;
+  reviewOnly?: true;
 };
 export type CompletionBinding = CompletionPlan | CompletionDirectAction;
 type SavedBindingState = {
   instructionMessageId: string;
   instructionConversationId?: string;
-  state: 'tracking' | 'verified' | 'unavailable' | 'stopped';
+  state: 'review' | 'tracking' | 'verified' | 'unavailable' | 'stopped';
 };
 export type SavedCompletionPlan = CompletionPlan & SavedBindingState;
 export type SavedCompletionDirectAction = CompletionDirectAction & SavedBindingState;
@@ -81,6 +82,10 @@ export function commitmentSnapshotGuard(owner: string, conversationId: string, s
 export function attachCompletionPlan(database: D1Database, owner: string, snapshot: CommitmentSnapshot, plan: CompletionBinding, messageId: string, now: number, conversationId: string, verified = false) {
   const binding: SavedCompletionBinding = { ...plan, instructionMessageId: messageId, state: verified ? 'verified' : 'tracking',
     ...((plan.target === undefined ? plan.planScope : plan.actionScope) ? {instructionConversationId:conversationId} : {}) };
+  if ('reviewOnly' in binding) {
+    if (binding.reviewOnly) binding.state = 'review';
+    delete binding.reviewOnly;
+  }
   if ('stopTracking' in binding) {
     if (binding.stopTracking) binding.state = 'stopped';
     delete binding.stopTracking;

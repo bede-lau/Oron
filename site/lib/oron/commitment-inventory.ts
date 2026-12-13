@@ -157,6 +157,11 @@ async function readEntry(owner:string,row:Row,operation:'status'|'review',expire
 const confirmedSlot=(owner:string,slot:Slot)=>db().prepare(`SELECT f.id,f.data,f.created_at,f.updated_at,c.id AS conversation_id,m.id AS confirmation_id
   ${confirmed()} AND f.id=? AND m.id=?`).bind(owner,slot.id,slot.confirmationId).first<Row>();
 
+export async function selectedCommitment(owner:string,slot:Slot) {
+  const row=await confirmedSlot(owner,slot);
+  return row?readRow(row).item:null;
+}
+
 export async function commitmentInventoryForTurn(owner:string, request:Request, previous?:View|null, conversationId?:string, selected?:Selection|null) {
   const now=Date.now(), view=currentCommitmentInventory(previous,now);
   if(request.operation==='selected_status'||request.operation==='selected_review'){

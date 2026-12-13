@@ -143,11 +143,11 @@ async function currentDirectEvidence(owner:string, conversationId:string, plan:S
 }
 
 /** Authorize background readback from the original saved instruction and reviewed action. */
-export async function linkedActionRecovery(owner: string, context: { id: string; instructionId: string }, now: number, retireStale = false) {
+export async function linkedActionRecovery(owner: string, context: { id: string; instructionId: string }, now: number, retireStale = false, purpose:'review'|'recovery'='recovery') {
   const item = await get(owner, 'followup', context.id);
   const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
   if (!item || !plan || !isDirectActionTarget(plan.target) || plan.instructionMessageId !== context.instructionId
-    || !(plan.state === 'tracking' && ['active', 'snoozed'].includes(item.status) || plan.state === 'verified' && item.status === 'completed')) return null;
+    || !((plan.state === 'tracking' || purpose==='review' && plan.state === 'review' && plan.target === 'google-task-complete') && ['active', 'snoozed'].includes(item.status) || plan.state === 'verified' && item.status === 'completed')) return null;
   const evidence = item.title === plan.commitmentTitle
     ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
   if (!evidence || !await eligible(evidence.guard)) {
@@ -190,6 +190,7 @@ export async function readDirectCompletion(owner:string, conversationId:string, 
     : ['unknown','executing'].includes(action.status) ? `Still open. I couldn’t confirm the ${contract.service} result yet`
     : action.status === 'draft' ? `Still open. The ${contract.draft} is waiting for your approval`
     : action.status === 'approved' ? `Still open. The approved ${contract.draft} hasn’t run yet`
+    : plan.state === 'review' ? evidence.verified ? 'The task was added. Your commitment is still open' : 'Still open. I couldn’t verify the task'
     : observationBlocked ? 'Still open. I can’t verify this with the current Google connection'
     : contract.awaiting ?? `Still open. I’ll check the ${contract.service} result before marking it done`;
   return { summary, sources:url ? [{title:contract.sourceLabel,url}] : [], proofGuard, contextMessageRefs };

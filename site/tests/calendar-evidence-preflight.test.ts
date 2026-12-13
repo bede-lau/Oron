@@ -2948,7 +2948,7 @@ On Wed, someone wrote:
  assert.equal(f.actionCount(),0);
 });
 
-async function signedWebCommitment(t:import('node:test').TestContext,linkFirst=true){
+async function signedWebCommitment(t:import('node:test').TestContext,linkFirst=true,captureOnly=false,provider:'gmail'|'notion'|'drive'='gmail'){
  const f=fixture(t),globals=globalThis as unknown as Data;
  const prior=environment.MODEL_FIRST_ROUTER;
  environment.MODEL_FIRST_ROUTER='true';
@@ -2964,12 +2964,31 @@ async function signedWebCommitment(t:import('node:test').TestContext,linkFirst=t
  const {db}=await import('../lib/oron/store.ts');
  let conversationId='fixture-web-commitment';
  await conversationStore(db()).create('owner',conversationId);
- const mailId='18a3210567890abc',source='https://mail.google.com/mail/u/0/#all/'+mailId;
+ const mailId='18a3210567890abc';
+ const notion=provider==='notion',notionId='852408da-2e28-4f47-a56a-8126cb887e82',driveId='fixture-drive-file-A0';
+ const docId=notion?notionId.replace(/-/g,''):driveId;
+ const source=provider==='gmail'?'https://mail.google.com/mail/u/0/#all/'+mailId:
+  notion?'https://www.notion.so/'+docId:'https://drive.google.com/open?id='+docId;
+ if(provider!=='gmail'){
+  const config=await settings('owner');
+  await saveSettings('owner',{...config,notionToken:await seal('notion-owner-fixture','owner'),
+   googleScopes:[...config.googleScopes!,'https://www.googleapis.com/auth/drive.readonly']});
+  const row={status:'ready',provider,accessStatus:'verified',connectionMode:'token',
+   ...(notion?{pageId:notionId}:{selection:{limit:50,folderId:'allowedFolder'}})};
+  f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)').run('source-'+provider,'owner','source',JSON.stringify(row),NOW-100,NOW);
+ }
  const task='Send the rehearsal slides',title='Rehearsal handoff';
  const wire=globalThis.fetch;
  globalThis.fetch=async(input,init)=>{
   const url=new URL(String(input));
   assert.notEqual(url.hostname,'api.telegram.org');
+  if(provider!=='gmail'&&url.pathname===(notion?'/v1/pages/'+notionId:'/drive/v3/files/'+driveId)){
+   assert.equal(init?.method??'GET','GET');
+   return Response.json(notion
+    ?{object:'page',id:notionId,archived:false,in_trash:false,title:'Rehearsal notes',last_edited_time:'2026-10-30T10:00:00Z'}
+    :{id:driveId,trashed:false,name:'Rehearsal notes',modifiedTime:'2026-10-30T10:00:00Z',version:'1',
+      parents:['allowedFolder'],mimeType:'application/vnd.google-apps.document'});
+  }
   if(url.hostname==='gmail.googleapis.com'&&url.pathname.endsWith('/messages/'+mailId)){
    assert.equal(url.searchParams.get('format'),'metadata');
    return Response.json({id:mailId,threadId:'18aa1234567890ff',internalDate:String(NOW-1000),labelIds:['INBOX'],
@@ -2990,10 +3009,11 @@ async function signedWebCommitment(t:import('node:test').TestContext,linkFirst=t
   f.router.push({tool,args});
   return post('chat',{message,conversationId,requestId:crypto.randomUUID()});
  };
- await chat('Capture a commitment: '+task+' by tomorrow. From Gmail: '+source,'review_gmail_commitment');
+ if(provider==='gmail')await chat('Capture a commitment: '+task+' by tomorrow. From Gmail: '+source,'review_gmail_commitment');
+ else await chat('Capture a commitment: '+task+' by tomorrow. From '+(notion?'Notion: '+source:'Drive: https://docs.google.com/document/d/'+docId+'/edit'),'review_document_commitment');
  await chat('confirm commitment','review_personal_commitment');
  const request='Add a Calendar event called “'+title+'” on 31 October 2026 from 7 pm to 7:15 pm London time.';
- await chat(request,'prepare_calendar_booking',{request,contextMode:'new_event',title,date:'2026-10-31',
+ if(!captureOnly)await chat(request,'prepare_calendar_booking',{request,contextMode:'new_event',title,date:'2026-10-31',
   startTime:'19:00',endTime:'19:15',durationMinutes:null,timeZone:'Europe/London',location:null,description:null,venueSearchQuery:null});
  const link=()=>chat('Mark my commitment “'+task+'” done once the Calendar event “'+title+'” is verified as added.',
   'track_commitment_outcome',{operation:'link',commitmentTitle:task,planTitle:null,calendarEventTitle:title});
@@ -3068,6 +3088,169 @@ test('selected commitment follow-up in web chat: '+mode,async t=>{
  assert.equal((await ownerActions().get('owner',action.id)).status,mode==='completed'?'succeeded':'draft');
  while(deferred.length)await Promise.allSettled(deferred.splice(0));
  assert.equal(f.actionCount(),1);assert.equal(f.inserted.length,mode==='completed'?1:0);assert.equal(f.telegram.length,0);
+});
+
+for(const mode of ['draft','track','other chat','no permission','changed before review','changed before approval',
+ 'completed promise','model fields','negated','extra details','silent tracking','changed selection','duplicate','stopped watch','expired token','missing draft',
+ 'notion','drive','notion revoked','drive revoked','edit','duplicate elsewhere','negated tracking'] as const)
+test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
+ const provider=mode.startsWith('notion')?'notion':mode.startsWith('drive')?'drive':'gmail';
+ const {f,chat,post,task,source,saved,status,switchChat}=await signedWebCommitment(t,false,true,provider);
+ const prefs=await settings('owner');
+ if(mode!=='no permission')await saveSettings('owner',{...prefs,googleExpires:NOW+(mode==='expired token'?1:3)*3_600_000,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
+ if(mode==='other chat'||mode==='changed selection'){
+  await switchChat('draft-from-status');
+  await status();
+ }
+ const wire=globalThis.fetch, writes:Data[]=[];
+ let changed=mode==='changed before review',finished=false,checks=0;
+ const taskUrl='https://tasks.google.com/task/verified-slides';
+ globalThis.fetch=async(input,init)=>{
+  const url=new URL(String(input));
+  if(changed&&url.hostname==='gmail.googleapis.com'&&url.pathname.includes('/messages/'))return new Response('{}',{status:404});
+  if(url.hostname==='tasks.googleapis.com'){
+   if(url.pathname.endsWith('/lists/%40default'))return Response.json({id:'approved-list',title:'My Tasks'});
+   if(url.pathname.endsWith('/approved-list/tasks')&&init?.method==='POST'){
+    writes.push(JSON.parse(String(init.body)));return Response.json({id:'verified-slides'});
+   }
+   if(url.pathname.endsWith('/tasks/verified-slides')){
+    if(url.search)checks++;
+    return Response.json({...writes[0],id:'verified-slides',webViewLink:taskUrl,status:finished?'completed':'needsAction',
+     ...(finished?{completed:new Date(Date.now()-1000).toISOString()}:{}),deleted:false});
+   }
+   throw new Error('Unexpected Google Tasks request');
+  }
+  return wire(input,init);
+ };
+ if(mode==='changed selection')f.sqlite.exec("UPDATE records SET updated_at=updated_at+1 WHERE kind='followup'");
+ const track=['notion','drive','negated tracking','expired token','track','other chat','silent tracking','stopped watch'].includes(mode);
+ const request=mode==='negated tracking'?'Make it a Google Task but dont track it until I finish it':
+  mode==='negated'?'Don’t make that a Google Task':mode==='extra details'?'Make that a Google Task due Friday':
+  'Make that a Google Task'+(track&&mode!=='silent tracking'?' and track it until I finish it':'');
+ const draft=()=>chat(request,'prepare_commitment_task',{trackCompletion:track,...(mode==='model fields'?{title:'Invented'}:{})});
+ const result=await draft();
+ const model=f.requests.filter(r=>r.url.hostname==='api.openai.com').at(-1)?.body;
+ assert.ok(model&&model.tools.some((tool:Data)=>tool.name==='prepare_commitment_task'));
+ assert.doesNotMatch(model.input,/rehearsal slides|18a3210567890abc/i);
+ assert.equal(writes.length,0);assert.equal(f.telegram.length,0);
+ if(['negated tracking','no permission','changed before review','model fields','negated','extra details','silent tracking','changed selection'].includes(mode)){
+  assert.deepEqual(result.actionIds,[]);
+  assert.equal(f.actionCount(),0);
+  assert.equal(saved().commitment.completionPlan,undefined);
+  return;
+ }
+ assert.equal(result.actionIds.length,1,result.reply.summary);
+ assert.equal(result.completion.status,'approval_required');
+ assert.deepEqual(result.reply.sources.map((s:Data)=>s.url),[source]);
+ const id=result.actionIds[0],action=await ownerActions().get('owner',id);
+ assert.equal(action.status,'draft');
+ assert.deepEqual(action.payload,{kind:'task',taskListId:'@default',title:task,notes:'',due:saved().commitment.deadline});
+ assert.equal(saved().commitment.completionPlan.actionId,id);
+ assert.equal(saved().commitment.completionPlan.state,track?'tracking':'review');
+ assert.equal(!!saved().commitment.completionPlan.observation,track);
+ if(mode==='duplicate'){
+  const repeated=await draft();
+  assert.deepEqual(repeated.actionIds,[id]);
+  assert.equal(f.actionCount(),1);
+  return;
+ }
+ if(mode==='duplicate elsewhere'){
+  await switchChat('duplicate-review');
+  await status();
+  assert.deepEqual((await draft()).actionIds,[]);
+  assert.equal(f.actionCount(),1);
+  return;
+ }
+ if(mode==='edit'){
+  await assert.rejects(ownerActions().edit('owner',id,action.revision,{...action.payload,notes:'Separate request'}),/saved commitment/);
+  assert.deepEqual((await ownerActions().get('owner',id)).payload,action.payload);
+  return;
+ }
+ if(mode==='stopped watch'){
+  await chat('Stop tracking my commitment “'+task+'”','track_commitment_outcome',{operation:'stop',commitmentTitle:task,planTitle:null});
+  assert.equal(saved().commitment.completionPlan.state,'stopped');
+ }
+ const path='actions/'+id+'/';
+ const inspected=await post(path+'inspect',{revision:action.revision});
+ if(mode.endsWith(' revoked'))f.sqlite.exec("DELETE FROM records WHERE kind='source'");
+ if(mode==='missing draft')f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND json_extract(data,'$.actionIntent.actionId')=?").run(id);
+ if(mode==='completed promise')f.sqlite.exec("UPDATE records SET data=json_set(data,'$.status','completed') WHERE kind='followup'");
+ if(mode==='changed before approval')changed=true;
+ const approve=()=>post(path+'confirm',{revision:inspected.revision});
+ if(mode.endsWith(' revoked')||mode==='missing draft'||mode==='changed before approval'||mode==='completed promise'){
+  await assert.rejects(approve(),/changed|unavailable|open|again/i);assert.equal(writes.length,0);return;
+ }
+ assert.equal((await approve()).receipt?.verified,true);
+ assert.equal(saved().status,'active');
+ assert.equal((await approve()).status,'succeeded');
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].title,task);
+ assert.doesNotMatch(JSON.stringify(writes[0]),/18a3210567890abc|mail.google/);
+ const {settleObservedCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
+ for(const closed of [false,true]){
+  finished=closed;
+  t.mock.timers.tick(31*60_000);
+  await settleObservedCommitmentOutcomes('owner',Date.now());
+  assert.equal(saved().status,closed&&mode!=='expired token'&&track&&mode!=='stopped watch'?'completed':'active');
+ }
+ assert.equal(writes.length,1);
+ assert.equal(checks,mode==='expired token'?1:track&&mode!=='stopped watch'?2:0);
+ if(checks===2){
+  const reply=await status();
+  assert.deepEqual(new Set(reply.reply.sources.map((s:Data)=>s.url)),new Set([source,taskUrl]));
+ }
+ assert.equal(f.telegram.length,0);
+});
+
+test('saved commitment to Google Task retries a failed review without duplicating the action',async t=>{
+ const {f,chat,saved}=await signedWebCommitment(t,false,true);
+ const prefs=await settings('owner');
+ await saveSettings('owner',{...prefs,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
+ const draft=()=>chat('Add it to Google Tasks pls','prepare_commitment_task',{trackCompletion:false});
+ f.sqlite.exec(`CREATE TEMP TRIGGER fail_task_review BEFORE UPDATE ON records
+  WHEN OLD.kind='followup' AND json_extract(NEW.data,'$.commitment.completionPlan.state')='review'
+  BEGIN SELECT RAISE(ABORT,'review storage failure'); END`);
+ await assert.rejects(draft());
+ assert.equal(saved().commitment.completionPlan,undefined);
+ const [pending]=await ownerActions().list('owner');
+ const {commitmentTaskExecutionGuard}=await import('../lib/oron/commitment-task.ts');
+ if(pending)assert.equal(await commitmentTaskExecutionGuard('owner',pending),null);
+ f.sqlite.exec('DROP TRIGGER fail_task_review');
+ const retry=await draft();
+ assert.equal(retry.actionIds.length,1,retry.reply.summary);
+ assert.equal(f.actionCount(),1);
+ if(pending)assert.equal(retry.actionIds[0],pending.id);
+ assert.equal(saved().commitment.completionPlan.state,'review');
+ assert.equal(f.telegram.length,0);
+});
+
+for (const initial of [true,false])for(const again of [true,false])
+test('saved commitment to Google Task after cancellation: '+initial+' to '+again,async t=>{
+ const {f,chat,saved,status,switchChat}=await signedWebCommitment(t,false,true);
+ const prefs=await settings('owner');
+ await saveSettings('owner',{...prefs,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
+ const draft=(track:boolean)=>chat(track?'Turn that into a Google Task and track it till it’s done':'Can you put that in Google Tasks?',
+  'prepare_commitment_task',{trackCompletion:track});
+ const first=await draft(initial);
+ assert.equal(first.actionIds.length,1);
+ const id=first.actionIds[0];
+ await switchChat('resume-task');
+ assert.match((await status()).reply.summary,/waiting for your approval/);
+ const review=()=>chat('Open its draft','read_owner_commitments',{operation:'selected_review',position:null,title:null});
+ assert.deepEqual((await review()).actionIds,[id]);
+ await ownerActions().cancel('owner',id);
+ assert.match((await status()).reply.summary,/stopped/);
+ const replacement=await draft(again);
+ assert.equal(replacement.actionIds.length,1,replacement.reply.summary);
+ const next=replacement.actionIds[0];
+ assert.notEqual(next,id);
+ assert.equal((await ownerActions().get('owner',id)).status,'cancelled');
+ assert.equal((await ownerActions().get('owner',next)).status,'draft');
+ assert.equal(saved().status,'active');
+ assert.equal(saved().commitment.completionPlan.actionId,next);
+ assert.equal(!!saved().commitment.completionPlan.observation,again);
+ assert.deepEqual((await review()).actionIds,[next]);
+ assert.equal(f.telegram.length,0);
 });
 
 for(const mode of ['verified','unknown','changed receipt','changed payload','withdrawn proof','snoozed','storage failure'] as const)
