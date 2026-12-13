@@ -1120,3 +1120,9 @@ A stored cancellation can release a Calendar identity only when both receipts ar
 The configured roster takes precedence over a previous invitation. Only an invitation used for admission enables the invitation defaults. An invitation alone never enables rail planning. The owner settings response reads up to 64 configured and 64 accepted actors, omits the owner and joins the exact hashed generation keys by key. An absent key means the initial generation. The access list is a snapshot for display. Each protected operation still resolves live eligibility and validates its own grant.
 
 The exact student JSON POST dispatcher accepts a lookup descriptor for operations that recheck access on both success and failure. Specific grant, actor and method requirements stay with each route. Mixed methods, multipart uploads and provider-specific recovery keep their own handling.
+
+## Student travel requests and appointment reviews
+
+The Tube and rail panels share the request generation and abort lifecycle in `useStudentRead`. Tube opts out of caching. Rail owns follow-up approval and checks the request generation before reporting an uncertain save. The hook neither retries a request nor interprets a receipt.
+
+Appointment reviews use a separate synchronous lock through error handling and reconciliation. The selected action supplies the review identity and revision. Cancellation and reschedule actions each require their own version and track unacknowledged approvals separately. Recovery retains its snapshot sequence check.

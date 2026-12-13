@@ -1,28 +1,23 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
 import {localDateTime} from '@/lib/oron/schedule-time';
-import {request} from './oron-shared';
+import {readTimestamp as timestamp,useStudentRead,validTfLSelection as validStation,type TfLSelection as Station} from './student-read-request';
 
 const endpoint='/api/student-workspace/tube-fares';
 const officialFareFinder='https://tfl.gov.uk/fares/find-fares/single-fare-finder';
 const observationLifetime=5*60_000;
-type Station={name:string;token:string};
 type SearchResult={stations:Station[];checkedAt:number};
 type Fare={period:'peak'|'off-peak'|'anytime';description:string;pricePence:number;notes:string[]};
 type FareRoute={name:string;description:string;validFrom:string;validUntil:string;contactlessOnly:boolean;notes:string[];fares:Fare[]};
 type Quote={from:{name:string};to:{name:string};travelDate:string;checkedAt:number;source:string;routes:FareRoute[]};
-type Busy='from'|'to'|'quote'|null;
+type Busy='from'|'to'|'quote';
 
-function timestamp(value:unknown):value is number{return typeof value==='number'&&Number.isFinite(value)&&value>0;}
 function safeSource(value:unknown):value is string{
  try{const url=new URL(String(value));return url.href===value&&url.protocol==='https:'&&['tfl.gov.uk','api.tfl.gov.uk'].includes(url.hostname)&&!url.username&&!url.password&&!url.hash;}
  catch{return false;}
-}
-function validStation(value:unknown):value is Station{
- return !!value&&typeof value==='object'&&typeof (value as Station).name==='string'&&!!(value as Station).name.trim()&&typeof (value as Station).token==='string'&&!!(value as Station).token;
 }
 function validNotes(value:unknown):value is string[]{return Array.isArray(value)&&value.length<=40&&value.every(item=>typeof item==='string'&&item.length<=500);}
 function validQuote(value:unknown):value is Quote{
@@ -52,13 +47,11 @@ export default function StudentTubeFares(){
  const [fromResults,setFromResults]=useState<Station[]>([]),[toResults,setToResults]=useState<Station[]>([]);
  const [from,setFrom]=useState<Station|null>(null),[to,setTo]=useState<Station|null>(null);
  const [fromChecked,setFromChecked]=useState<number|null>(null),[toChecked,setToChecked]=useState<number|null>(null);
- const [quote,setQuote]=useState<Quote|null>(null),[busy,setBusy]=useState<Busy>(null),[error,setError]=useState(''),[stale,setStale]=useState(false);
- const serial=useRef(0),active=useRef<AbortController|null>(null);
- function cancel(){serial.current++;active.current?.abort();active.current=null;setBusy(null);}
+ const [quote,setQuote]=useState<Quote|null>(null),[stale,setStale]=useState(false);
+ const {busy,error,setError,cancel,run}=useStudentRead<Busy>(endpoint,'TfL fare information could not be checked. Try again.',{cache:'no-store'});
  function clearQuote(){setQuote(null);}
  function resetFrom(){cancel();setFrom(null);setFromResults([]);setFromChecked(null);clearQuote();setError('');}
  function resetTo(){cancel();setTo(null);setToResults([]);setToChecked(null);clearQuote();setError('');}
- useEffect(()=>()=>{serial.current++;active.current?.abort();},[]);
  useEffect(()=>{
   if(!quote)return;
   const observedNow=Date.now();
@@ -66,17 +59,6 @@ export default function StudentTubeFares(){
   const timer=setTimeout(()=>setStale(true),delay);
   return()=>clearTimeout(timer);
  },[quote]);
- async function run<T>(kind:Exclude<Busy,null>,body:object):Promise<T|null>{
-  cancel();const id=serial.current,controller=new AbortController();active.current=controller;setBusy(kind);setError('');
-  try{
-   const result=await request<T>(endpoint,{method:'POST',cache:'no-store',signal:controller.signal,body:JSON.stringify(body)});
-   if(controller.signal.aborted||serial.current!==id)return null;
-   return result;
-  }catch(reason){
-   if(!controller.signal.aborted&&serial.current===id)setError(reason instanceof Error?reason.message:'TfL fare information could not be checked. Try again.');
-   return null;
-  }finally{if(active.current===controller){active.current=null;setBusy(null);}}
- }
  async function search(side:'from'|'to'){
   const query=(side==='from'?fromQuery:toQuery).trim();if(query.length<2||query.length>80||busy)return;
   if(side==='from'){setFrom(null);setFromResults([]);setFromChecked(null);}else{setTo(null);setToResults([]);setToChecked(null);}

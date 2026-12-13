@@ -1472,3 +1472,13 @@ The store suite mutates one proof condition at a time after a simulated successf
 | Revoke during a lookup or return a provider failure | Preserve route-specific eligibility checks, response status and wording. Tube fare lookups recheck on errors. |
 
 The automated roster cases live in site/tests/student-access-list.property.test.ts. The route comparisons use simulated services. Signed fixture tests exercise real admission and database reads.
+
+## Student request verification
+
+| Synthetic flow | Observable result |
+| --- | --- |
+| Search both Tube terminals, change selection and check fares | Show fares for the chosen station pair and date with source and freshness. |
+| Lose the private rail reminder acknowledgement | Offer a status check and reconcile the saved reminder. |
+| Lose a booking, reschedule or cancellation response | Reconcile the matching review before allowing another approval. A cancellation receipt check must never repeat deletion. |
+
+Run the Tube fare, rail journey and three student appointment browser suites with synthetic providers alongside their endpoint tests.

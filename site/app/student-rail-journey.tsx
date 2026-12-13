@@ -1,9 +1,9 @@
 "use client";
 
-import {useEffect,useRef,useState} from 'react';
+import {useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import {request} from './oron-shared';
+import {useStudentRead} from './student-read-request';
 
 const endpoint='/api/student-workspace/rail-journey';
 type Station={code:string;name:string};
@@ -44,17 +44,10 @@ export default function StudentRailJourney({canFollowUp=false}:{canFollowUp?:boo
  const [from,setFrom]=useState<Station|null>(null),[to,setTo]=useState<Station|null>(null),[indexDate,setIndexDate]=useState('');
  const [date,setDate]=useState(''),[time,setTime]=useState(''),[journey,setJourney]=useState<Journey|null>(null);
  const [followDate,setFollowDate]=useState(''),[followTime,setFollowTime]=useState(''),[followReview,setFollowReview]=useState<FollowUpReview|null>(null),[followReceipt,setFollowReceipt]=useState<FollowUpReceipt|null>(null),[followOpen,setFollowOpen]=useState(false),[uncertain,setUncertain]=useState(false);
- const [busy,setBusy]=useState(''),[error,setError]=useState('');
- const serial=useRef(0),active=useRef<AbortController|null>(null);
- useEffect(()=>()=>active.current?.abort(),[]);
+ const {busy,error,setError,cancel,run,generation}=useStudentRead<string>(endpoint,'The rail journey request could not be completed.');
  function clearJourney(){setJourney(null);setFollowOpen(false);setFollowReview(null);setFollowReceipt(null);setUncertain(false);setFollowDate('');setFollowTime('');}
- function changed(){serial.current++;active.current?.abort();active.current=null;setBusy('');setError('');clearJourney();}
- async function post<T>(body:object):Promise<T|null>{
-  const current=++serial.current;active.current?.abort();const controller=new AbortController();active.current=controller;setBusy(String((body as {operation?:unknown}).operation??''));setError('');
-  try{const value=await request<T>(endpoint,{method:'POST',signal:controller.signal,body:JSON.stringify(body)});return serial.current===current?value:null;}
-  catch(e){if(serial.current===current&&!controller.signal.aborted)setError(e instanceof Error?e.message:'The rail journey request could not be completed.');return null;}
-  finally{if(serial.current===current){active.current=null;setBusy('');}}
- }
+ function changed(){cancel();setError('');clearJourney();}
+ function post<T>(body:{operation:string;[key:string]:unknown}){return run<T>(body.operation,body);}
  async function search(side:Side){
   const query=(side==='from'?fromQuery:toQuery).trim();if(!query)return;
   const result=await post<SearchResult>({operation:'search',query});if(!result)return;
@@ -90,8 +83,8 @@ export default function StudentRailJourney({canFollowUp=false}:{canFollowUp?:boo
  async function followUpAction(operation:'confirmFollowUp'|'followUpStatus'){
   if(!followReview||busy)return;
   const body=operation==='confirmFollowUp'?{operation,token:followReview.token,approved:true}:{operation,token:followReview.token};
-  const requestId=serial.current+1,result=await post<FollowUpResult>(body);
-  if(!result){if(operation==='confirmFollowUp'&&serial.current===requestId)setUncertain(true);return;}
+  const pending=post<FollowUpResult>(body),requestId=generation(),result=await pending;
+  if(!result){if(operation==='confirmFollowUp'&&generation()===requestId)setUncertain(true);return;}
   if(result.kind==='follow-up-reviewable'){setUncertain(false);return;}
   if((result.kind!=='follow-up-saved'&&result.kind!=='follow-up-conflict')||!result.reminder||typeof result.reminder.id!=='string'||typeof result.reminder.title!=='string'||!Number.isFinite(result.reminder.nextDueAt)){
    setError('The private reminder receipt was invalid. Check Your day before trying again.');if(operation==='confirmFollowUp')setUncertain(true);return;

@@ -3,18 +3,17 @@
 import {useEffect,useRef,useState} from 'react';
 import {Button} from '@/components/ui/button';
 import {Card} from '@/components/ui/card';
-import type {StudentAppointmentReview} from '@/lib/oron/student-appointment-sandbox';
+import type {StudentAppointmentReview as AppointmentReview} from '@/lib/oron/student-appointment-sandbox';
 import {request} from './oron-shared';
 
 const endpoint='/api/student-workspace/appointments';
-type AppointmentQuote=StudentAppointmentReview['quote'];
-type RescheduleReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;quote:AppointmentQuote;previous:AppointmentQuote};
-type CancellationReview={version:string;state:'draft'|'executing'|'unknown'|'verified'|'failed';expires:number;checkedAt?:number};
-type AppointmentReview=StudentAppointmentReview&{reschedule?:RescheduleReview;cancellation?:CancellationReview};
+type AppointmentQuote=AppointmentReview['quote'];
+type RescheduleAction='approve-reschedule'|'check-reschedule'|'discard-reschedule-review';
 type Snapshot={configured:boolean;reviews:AppointmentReview[];cancellationEnabled?:true;recoveryAvailable?:true};
 type Availability={kind:'available'|'unavailable';date:string;slots:string[];checkedAt:number};
 type Change='approve'|'check'|'cancel';
 type CancellationAction='approve-cancellation'|'check-cancellation'|'discard-cancellation-review';
+type ReviewAction={operation:Change}|{operation:RescheduleAction;rescheduleVersion:string}|{operation:CancellationAction;cancellationVersion:string};
 class AccessUnavailable extends Error {}
 class ReviewChanged extends Error {}
 async function post<T>(body:object):Promise<T>{
@@ -101,16 +100,23 @@ export default function StudentAppointments(){
   }catch(reason){if(mounted.current&&sequence.current===current)await showError(reason);}
   finally{busy.current=false;if(mounted.current)setWorking(false);}
  }
- async function reviewTime(){
+ async function submitReview(body:object,accept:(review:AppointmentReview)=>void=retain,failed?:(error:unknown)=>void){
+  if(busy.current)return;
+  busy.current=true;setWorking(true);setError('');
+  try{
+   const result=await post<AppointmentReview>(body);
+   if(mounted.current)accept(result);
+  }catch(e){
+   if(mounted.current){await showError(e);failed?.(e);}
+  }finally{busy.current=false;if(mounted.current)setWorking(false);}
+ }
+ function reviewTime(){
   if(busy.current||availability?.kind!=='available'||availability.date!==date||!availability.slots.includes(time))return;
   const target=reschedulingId?view?.reviews.find(row=>row.id===reschedulingId):undefined;
   if(reschedulingId&&!target)return;
-  busy.current=true;setWorking(true);setError('');
-  try{
-   const result=await post<AppointmentReview>(target?{operation:'review-reschedule',id:target.id,revision:target.revision,date,time}:{operation:'review',date,time});
-   if(mounted.current){retain(result);setAvailability(null);setTime('');if(target){setDate('');setReschedulingId(null);}}
-  }catch(e){if(mounted.current){await showError(e);setAvailability(null);setTime('');}}
-  finally{busy.current=false;if(mounted.current)setWorking(false);}
+  function clearSelection(){setAvailability(null);setTime('');}
+  const body=target?{operation:'review-reschedule',id:target.id,revision:target.revision,date,time}:{operation:'review',date,time};
+  return submitReview(body,result=>{retain(result);clearSelection();if(target){setDate('');setReschedulingId(null);}},clearSelection);
  }
  function beginReschedule(row:AppointmentReview){
   if(row.state!=='confirmed'||Date.parse(row.quote.start.replace(' ','T')+'Z')<=clock||row.reschedule&& !['verified','failed'].includes(row.reschedule.state)||row.cancellation&&!['verified','failed'].includes(row.cancellation.state)||cancellationUnacknowledged.includes(row.id))return;
@@ -120,50 +126,32 @@ export default function StudentAppointments(){
  function canReviewCancellation(row:AppointmentReview){
   return !!view?.cancellationEnabled&&row.state==='confirmed'&&Date.parse(row.quote.start.replace(' ','T')+'Z')>clock&&(!row.reschedule||['verified','failed'].includes(row.reschedule.state))&&(!row.cancellation||['verified','failed'].includes(row.cancellation.state))&&!cancellationUnacknowledged.includes(row.id);
  }
- async function reviewCancellation(row:AppointmentReview){
-  if(busy.current||!canReviewCancellation(row))return;
-  busy.current=true;setWorking(true);setError('');
-  try{
-   const result=await post<AppointmentReview>({operation:'review-cancellation',id:row.id,revision:row.revision});
-   if(mounted.current)retain(result);
-  }catch(e){if(mounted.current)await showError(e);}
-  finally{busy.current=false;if(mounted.current)setWorking(false);}
+ function reviewCancellation(row:AppointmentReview){
+  if(canReviewCancellation(row))return submitReview({operation:'review-cancellation',id:row.id,revision:row.revision});
  }
- async function cancellationAction(row:AppointmentReview,operation:CancellationAction){
+ function applyAction(row:AppointmentReview,action:ReviewAction){
+  const {operation}=action;
+  const setPending='cancellationVersion' in action?setCancellationUnacknowledged:'rescheduleVersion' in action?setRescheduleUnacknowledged:setUnacknowledged;
+  const approving=operation==='approve'||operation==='approve-reschedule'||operation==='approve-cancellation';
+  return submitReview({...action,id:row.id,revision:row.revision},result=>{
+   retain(result);setPending(ids=>ids.filter(id=>id!==row.id));
+  },error=>{
+   if(approving&&!(error instanceof AccessUnavailable)&&!(error instanceof ReviewChanged))setPending(ids=>ids.includes(row.id)?ids:[...ids,row.id]);
+  });
+ }
+ function cancellationAction(row:AppointmentReview,operation:CancellationAction){
   const current=row.cancellation;if(busy.current||!current)return;
   const uncertain=cancellationUnacknowledged.includes(row.id);
   if(operation==='approve-cancellation'&&(current.state!=='draft'||uncertain||clock>=current.expires)||operation==='check-cancellation'&&!['executing','unknown'].includes(current.state)&&!uncertain||operation==='discard-cancellation-review'&&(current.state!=='draft'||uncertain))return;
-  busy.current=true;setWorking(true);setError('');
-  try{
-   const result=await post<AppointmentReview>({operation,id:row.id,revision:row.revision,cancellationVersion:current.version});
-   if(mounted.current){retain(result);setCancellationUnacknowledged(ids=>ids.filter(id=>id!==row.id));}
-  }catch(e){
-   if(mounted.current){await showError(e);if(operation==='approve-cancellation'&&!(e instanceof AccessUnavailable)&&!(e instanceof ReviewChanged))setCancellationUnacknowledged(ids=>ids.includes(row.id)?ids:[...ids,row.id]);}
-  }finally{busy.current=false;if(mounted.current)setWorking(false);}
+  return applyAction(row,{operation,cancellationVersion:current.version});
  }
- async function rescheduleAction(row:AppointmentReview,operation:'approve-reschedule'|'check-reschedule'|'discard-reschedule-review'){
+ function rescheduleAction(row:AppointmentReview,operation:RescheduleAction){
   const current=row.reschedule;if(busy.current||!current)return;
   if(operation==='approve-reschedule'&&current.state!=='draft'||operation==='check-reschedule'&&!['executing','unknown'].includes(current.state)&&!rescheduleUnacknowledged.includes(row.id)||operation==='discard-reschedule-review'&&current.state!=='draft')return;
-  busy.current=true;setWorking(true);setError('');
-  try{
-   const result=await post<AppointmentReview>({operation,id:row.id,revision:row.revision,rescheduleVersion:current.version});
-   if(mounted.current){retain(result);setRescheduleUnacknowledged(ids=>ids.filter(id=>id!==row.id));}
-  }catch(e){
-   if(mounted.current){await showError(e);if(operation==='approve-reschedule'&&!(e instanceof AccessUnavailable)&&!(e instanceof ReviewChanged))setRescheduleUnacknowledged(ids=>ids.includes(row.id)?ids:[...ids,row.id]);}
-  }finally{busy.current=false;if(mounted.current)setWorking(false);}
+  return applyAction(row,{operation,rescheduleVersion:current.version});
  }
- async function change(row:StudentAppointmentReview,operation:Change){
-  if(busy.current)return;
-  busy.current=true;setWorking(true);setError('');
-  try{
-   const result=await post<StudentAppointmentReview>({operation,id:row.id,revision:row.revision});
-   if(mounted.current){retain(result);setUnacknowledged(ids=>ids.filter(id=>id!==row.id));}
-  }catch(e){
-   if(mounted.current){
-    await showError(e);
-    if(operation==='approve'&&!(e instanceof AccessUnavailable)&&!(e instanceof ReviewChanged))setUnacknowledged(ids=>ids.includes(row.id)?ids:[...ids,row.id]);
-   }
-  }finally{busy.current=false;if(mounted.current)setWorking(false);}
+ function change(row:AppointmentReview,operation:Change){
+  return applyAction(row,{operation});
  }
  const today=utcDay(clock);
  return <Card render={<section/>} className="settings-card space-y-4" aria-labelledby="student-appointments-heading">
