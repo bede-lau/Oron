@@ -1478,3 +1478,5 @@ A generic proposal would have to reconstruct private fields hidden from routing.
 ## 13 December · Group independent turn reads by submitted position
 
 Post-model validation and receipt reconstruction need the same current rows. Separate point reads make one database call per reference. Group independent reads at each existing boundary and keep the final disclosure statement. Bind each original kind and ID as a SQL parameter. JSON encoding changed how an unpaired surrogate compared with a point lookup in a prototype. Capture group positions before awaiting the database so a changed caller array cannot shift one row into another group. Use the existing read-only split policy for oversized results.
+
+Retire an earlier owner style only when every selector branch has an unconditional stronger declaration of the same property in the shipped shell. The owner root always supplies the exact-ui class. Keep all shared components and other page styles available.

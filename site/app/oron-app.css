@@ -888,7 +888,6 @@ nav {
 /* --- Composer ------------------------------------------------------------- */
 
 .composer-wrap {
-  background: linear-gradient(to top, var(--scrim-from) 62%, var(--scrim-to));
   position: relative;
   z-index: 3;
 }
@@ -915,11 +914,6 @@ nav {
 }
 .composer textarea::placeholder {
   color: var(--text-4);
-}
-
-.composer-actions {
-  display: flex;
-  align-items: center;
 }
 
 .send-button {
@@ -1564,7 +1558,7 @@ nav {
 .notification-stack { top: 16px; right: 24px; width: min(480px, calc(100vw - 32px)); display: grid; gap: 8px; pointer-events: none; }
 
 /* The first conversation has useful starting points, with context one tap away. */
-.chat-head { padding-inline: 32px; background: var(--surface); }
+.chat-head { padding-inline: 32px; }
 .empty-chat { align-self: center; }
 .empty-chat h2 { margin: 0; text-wrap: balance; }
 .empty-chat > p { color: var(--text-3); }

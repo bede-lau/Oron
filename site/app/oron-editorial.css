@@ -82,10 +82,8 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
 .provider-pills button.selected { color: var(--accent-text); background: var(--accent-soft); border-color: var(--brand-focus); }
 
 /* Chat: eight little starting points, then a single-line prompt. */
-.chat-head { background: color-mix(in srgb,var(--bg) 90%,transparent); }
 .chat-head h1 { font-size: 14px; font-weight: 500; }
 .chat-head-actions .quiet-button { font-size: 11px; min-height: 32px; color: var(--text-3); }
-.conversation { padding: 24px 32px; }
 .conversation-inner.is-empty { margin-block: auto; }
 .empty-chat { position: relative; isolation: isolate; gap: 0; }
 .empty-chat::before { content: ''; position: absolute; z-index: -1; inset: 12% -6% 0 14%; pointer-events: none; background: radial-gradient(ellipse at 25% 40%,color-mix(in srgb,var(--brand-start) 8%,transparent),transparent 60%),radial-gradient(ellipse at 80% 60%,color-mix(in srgb,var(--brand-end) 7%,transparent),transparent 60%); filter: blur(24px); }
@@ -96,10 +94,9 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
 .chat-context button svg { width: 13px; height: 13px; }
 .reply-summary,.reply-section li { font-size: 15px; line-height: 1.7; }
 .reply-sources a { background: var(--surface-2); color: var(--text); }
-.composer-wrap { padding: 0 32px 14px; }
 .composer { display: flex; align-items: flex-end; gap: 6px; padding: 5px; min-height: 50px; border-radius: 16px; border: 1px solid var(--border-strong); background: color-mix(in srgb,var(--surface) 90%,transparent); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: var(--sh-3); }
 .composer textarea { width: 100%; min-height: 38px; max-height: 168px; height: 38px; padding: 8px 6px; font-size: 14px; line-height: 22px; }
-.composer-actions { margin: 0; gap: 3px; flex: none; }
+.composer-actions { margin: 0; gap: 3px; }
 .send-button { width: 38px; height: 38px; border-radius: 11px; background: var(--brand-gradient); color: #fff; }
 .send-button:hover:not(:disabled) { background: var(--brand-gradient); }
 .send-button:disabled { background: var(--surface-3); color: var(--text-3); }
@@ -232,12 +229,10 @@ h1,h2,h3,h4 { letter-spacing: -.028em; font-weight: 550; }
   .main-panel { padding-bottom: calc(74px + env(safe-area-inset-bottom,0px)); }
   .page { padding: 28px 20px 30px; }
   .page-header h1 { font-size: 27px; }
-  .conversation { padding: 20px; }
   .empty-chat h2 { font-size: 27px; }
   .empty-chat > p { font-size: 12px; }
   .chat-context > span { display: none; }
   .chat-context button { font-size: 10px; min-height: 38px; }
-  .composer-wrap { padding: 0 16px 8px; }
   .composer { border-radius: 16px; padding: 4px; gap: 3px; }
   .composer textarea { font-size: 16px; }
   .send-button { width: 40px; height: 40px; margin-block: 2px; }
