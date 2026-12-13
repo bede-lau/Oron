@@ -178,11 +178,11 @@ async function runProvenance(owner: string, run: WorkflowRun, contextMessageRefs
 export async function pendingCommitmentAction(owner:string, item:RecordItem, confirmationId:string) {
   const plan = item.commitment?.completionPlan as SavedCompletionBinding | undefined;
   const conversationId = item.commitment?.conversationId;
-  if (!active(item) || !plan || !(plan.state==='tracking'||plan.state==='review'&&plan.target==='google-task-complete') || item.title !== plan.commitmentTitle
+  if (!active(item) || !plan || !(plan.state==='tracking'||(plan.state==='review'||plan.state==='stopped')&&plan.target==='google-task-complete') || item.title !== plan.commitmentTitle
     || typeof conversationId !== 'string' || typeof plan.instructionMessageId !== 'string') return null;
   if (isDirectActionTarget(plan.target)) {
     const proof = await linkedActionRecovery(owner,{id:item.id,instructionId:plan.instructionMessageId},Date.now(),false,'review');
-    if (!proof || !['draft','approved'].includes(proof.action.status)) return null;
+    if (!proof || (plan.state==='stopped' && proof.action.commitmentTask?.id!==item.id) || !['draft','approved'].includes(proof.action.status)) return null;
     return {action:proof.action, directGuard:proof.guard, provenance:{contextMessageRefs:proof.contextMessageRefs}, instructionId:plan.instructionMessageId};
   }
   if (plan.target !== undefined) return null;

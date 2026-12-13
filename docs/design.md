@@ -1413,3 +1413,7 @@ Review → confirm → check the version and the current database time at insert
 ## From a promise to a reviewed Google Task
 
 After confirmation or an explicit status lookup, ask to put that commitment in Google Tasks. Show a single review for the default list, with the saved title and due date and no private notes. Only start tracking when asked. Task creation leaves the promise open until a separate read proves completion. Exercise signed web requests with simulated Gmail, Notion, Drive and Tasks, including changed access, stale selections, missing reviews, repeat approvals, cross-chat duplicates, revoked tracking and expired credentials. Check all four tracking choices across cancellation and redrafting. Interrupt review storage and retry with one draft.
+
+## Follow up on the selected Google Task
+
+Capture a commitment → draft a Google Task → ask for status → start, stop or resume tracking → approve separately → check Google Tasks for completion. Exercise a selection from another private chat, expired or changed references, repeated changes, ambiguous or negated requests, revoked access and a stopped watch. Check that a review is still available after stopping, approval writes once and only a verified provider completion closes the promise.
