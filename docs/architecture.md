@@ -1096,3 +1096,7 @@ The router offers prepare_commitment_task only for a current owner selection. Th
 The store resolves submitted groups of kinds and IDs under one owner, returning the original group shape with nulls for missing or foreign records. Separate duplicate slots have independent decoded objects. Groups of 2 through 48 valid references share one indexed read with at most 97 parameters. Singletons, larger requests and legacy untyped IDs retain point reads. No data passes between requests. The agent and receipt reader remain responsible for eligibility and exact revision checks. The closing SQL snapshot still checks every dependency.
 
 The owner shell supplies the exact-ui class on every page. Its matching higher-specificity chat rules provide the declarations previously repeated on the same descendants in earlier stylesheets.
+
+### Plan links with two references
+
+For a commitment following a plan status, “this plan” and “that plan” refer to the selected review. An explicit title attached to either phrase also has to match that same review’s original request. The selection reader intersects the title with the stored identity, checks revision and hash, and preserves the selection message as evidence. No competing title search can take over a failed selection.

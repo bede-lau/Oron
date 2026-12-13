@@ -333,14 +333,16 @@ export async function commitmentOutcomeForTurn(owner: string, conversationId: st
   }
   // A short reference following a status is bound to that status, even when
   // this chat also has a plan. An expired or invalid selection vetoes fallback.
-  const resume = refersToCurrentPlan && !!previous;
+  const namedSelection = !!planTitle && !!planCondition && /^(?:when|once|after)\s+(?:this|that)\s+plan\b/i.test(planCondition);
+  const resume = (refersToCurrentPlan || namedSelection) && !!previous;
   const selected = resume && allowCrossChat ? currentPlanSelection(previous.selection) : null;
   if (resume && (!selected || selected.id !== previous.runId)) {
     return { reply: reply('Which reviewed plan do you mean? Send its name') };
   }
-  const matches = selected ? await selectedReviewedRuns(owner, conversationId, selected)
+  const matches = selected ? await selectedReviewedRuns(owner, conversationId, selected, planTitle)
     : await committedReviewedRuns(owner, conversationId, planTitle, !!planTitle);
-  if (selected && matches.length !== 1) return { reply: reply('That plan changed. Send its name so I can check again') };
+  if (selected && matches.length !== 1) return { reply: reply(namedSelection
+    ? 'Which reviewed plan do you mean? Send just its name' : 'That plan changed. Send its name so I can check again') };
   const candidates = matches.length || !allowCrossChat || !quotedPlan ? matches : await committedReviewedRuns(owner,null,planTitle,true);
   if (candidates.length !== 1) return { reply: reply(candidates.length ? 'Which reviewed plan did you mean? Send its name' : 'I couldn’t find that reviewed plan in this chat') };
   const { run, anchorId, originId } = candidates[0];

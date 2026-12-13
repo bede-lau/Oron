@@ -67,8 +67,8 @@ export function currentPlanSelection(value: unknown, now = Date.now()): PlanSele
 export type PreviousPlan = {id:string; runId:string; selection:PlanSelection|null};
 
 /** Re-resolve the saved run and its message pair. A selection never grants execution authority. */
-export async function selectedReviewedRuns(owner:string, conversationId:string, selected:PlanSelection) {
-  const matches = await committedReviewedRuns(owner, selected.conversationId, null, false, false, {
+export async function selectedReviewedRuns(owner:string, conversationId:string, selected:PlanSelection, title:string|null=null) {
+  const matches = await committedReviewedRuns(owner, selected.conversationId, title, title !== null, false, {
     id:selected.id, anchorId:selected.anchorId, originId:selected.originId, crossChat:selected.conversationId!==conversationId,
   });
   return matches.filter(({run}) => run.planHash === selected.planHash && run.planRevision === selected.planRevision);

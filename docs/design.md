@@ -1419,3 +1419,7 @@ After confirmation or an explicit status lookup, ask to put that commitment in G
 After model work, check sources, memories and wiki references together, preserving their order. On replay, resolve the conversation and both messages before reading dependencies, then check recalled messages and their conversations together. Preserve the single final read that guards disclosure. Compare results with point reads in local D1 for foreign owners, mixed kinds, missing and duplicate rows, malformed text, empty groups and the binding limit. Mutate the caller array during the read, inject an aggregate size failure and verify other failures propagate. Compare signed compiled replies and durable outcomes before evaluating latency.
 
 Check chat styles at seven widths in both theme and motion configurations. Compare computed styles and geometry at rest, after hover and with composer focus. Finish finite transitions before comparing endpoints. A changed header gap must fail the comparison.
+
+### Mixed plan references
+
+Select a reviewed plan outside the active chat. Keep a second plan in that chat and a confirmed commitment in a third chat. Vary this or that, both titles, current or expired selection and changed revision. Only the two current references with a matching name may link. Require the selection message on both. Every other result asks which plan to use, creates no link and issues no action. Repeat with an omitted title and separately verify that a standalone name still selects the named review.

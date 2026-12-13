@@ -2248,7 +2248,7 @@ test('Telegram closes a captured commitment only after both separately approved 
 const promiseTitle='coordinate Maya’s expo';
 const capturePromise='Can you keep track of my promise to '+promiseTitle+'?';
 const linkPromise='Mark my commitment “'+promiseTitle+'” done once that plan is verified.';
-function selectPromise(body:Data) {
+function selectPromise(body:Data,planTitle?:string) {
  if(!body?.tools?.length)return;
  const message=JSON.parse(body.input).message;
  const call=(name:string,args:Data)=>{
@@ -2259,7 +2259,7 @@ function selectPromise(body:Data) {
   deadlineDay:null,reminderRequested:false,reminderDay:null,reminderTime:null,timeZone:null});
  if(message==='confirm commitment')return call('review_personal_commitment',{});
  if(message?.includes(promiseTitle))return call('track_commitment_outcome',{operation:'link',commitmentTitle:promiseTitle,
-  planTitle:message.includes('the plan “Second Expo”')?'Second Expo':null});
+  planTitle:planTitle??(message.includes('the plan “Second Expo”')?'Second Expo':null)});
 }
 
 const namedPlanConditions=[
@@ -2268,10 +2268,13 @@ const namedPlanConditions=[
   ' after the ticket arrives.', ' and the deposit is verified.', '\nWait for the email.'].map(suffix=>[' is verified'+suffix,false] as const),
  [' and the deposit are verified.',false],
 ] as const;
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named prefix',...namedPlanConditions.map(([text])=>'link condition '+JSON.stringify(text))] as const)
+const planReferences=['this','that'].flatMap(ref=>['Second Expo','Example Expo'].flatMap(title=>
+ ['current','expired','changed'].map(state=>({mode:'link mixed '+ref+' '+title+' '+state,ref,title,state}))));
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named prefix',...planReferences.map(row=>row.mode),...namedPlanConditions.map(([text])=>'link condition '+JSON.stringify(text))] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
+ const mixed=planReferences.find(row=>row.mode===mode);
  const counters={planner:0,writes:0,gmail:0};
  const network=captureFetch(counters);
  globalThis.fetch=network;
@@ -2295,7 +2298,7 @@ test('owner web plan selection: '+mode,async t=>{
   globalThis.fetch=async(input,init)=>{
    if(String(input).startsWith('https://api.openai.com/')){
     const body=JSON.parse(String(init?.body));
-    const promise=selectPromise(body);
+    const promise=selectPromise(body,mixed?.title);
     if(promise)return promise;
     if(body.tools?.some((tool:Data)=>tool.name==='read_workflow_progress')){
      const tool=body.tools.find((tool:Data)=>tool.name==='read_workflow_progress');
@@ -2325,11 +2328,12 @@ test('owner web plan selection: '+mode,async t=>{
  assert.match(first.reply.summary,/waiting for your approval/);
  assert.deepEqual(first.actionIds,[]);
  if(mode.startsWith('link ')){
-  if(mode==='link expired')t.mock.timers.tick(16*60000);
+  if(mode==='link expired'||mixed?.state==='expired')t.mock.timers.tick(16*60000);
   if(mode==='link missing')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);
-  if(mode==='link changed')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
+  if(mode==='link changed'||mixed?.state==='changed')f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.planRevision',2) WHERE id=?").run(run);
   const condition=namedPlanConditions.find(([text])=>mode==='link condition '+JSON.stringify(text));
-  const message=condition?linkPromise.replace('that plan is verified.','the plan “Second Expo”'+condition[0]):
+  const message=mixed?linkPromise.replace('that plan',mixed.ref+' plan “'+mixed.title+'”'):
+   condition?linkPromise.replace('that plan is verified.','the plan “Second Expo”'+condition[0]):
    mode==='link named'?linkPromise.replace('that plan','the plan “Second Expo”'):
    mode==='link named prefix'?linkPromise.replace('that plan','Maya replies and the plan “Second Expo”'):
    mode==='link conflicting'?linkPromise.replace('that plan','that plan “Second Expo”'):
@@ -2337,7 +2341,12 @@ test('owner web plan selection: '+mode,async t=>{
    mode==='link negated'?'Do not '+linkPromise:linkPromise;
   const result=await say(message,'');
   const saved=f.rows('followup')[0].commitment.completionPlan;
-  assert.equal(saved?.runId,mode==='link selected'?run:mode==='link named'||condition?.[1]?other.workflow?.runId:undefined,result.reply.summary);
+  const agrees=mixed?.state==='current'&&mixed.title==='Example Expo';
+  assert.equal(saved?.runId,mode==='link selected'||agrees?run:mode==='link named'||condition?.[1]?other.workflow?.runId:undefined,result.reply.summary);
+  if(mixed){
+   if(agrees)assert.ok(saved.selectionMessage?.id);
+   else {assert.equal(saved,undefined);assert.match(result.reply.summary,/which reviewed plan/i);}
+  }
   if(condition&&!condition[1]){
    assert.equal(saved,undefined);
    assert.match(result.reply.summary,/verification of that plan alone/i);
