@@ -1077,6 +1077,10 @@ Use local signals for immediate invalidation in the current browser. An open tas
 
 The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.
 
+## Student goal admission
+
+The private goal writer combines its scope, version, capacity, channel and origin predicates with one exclusive timestamp bound. Take the earliest applicable review expiry, origin expiry, proposed due time and original one-time reminder due time. The original version guard binds the last of these to the reviewed row. A previously applied review can return its stored result without a new mutation.
+
 ## Draft from a selected commitment
 
 The router offers prepare_commitment_task only for a current owner selection. The adapter resolves its confirmation, title, date and original evidence in storage. Both draft creation and the chat acknowledgement check the source and ownership. Execution requires a persisted review, the same open commitment and the original source and account. The existing Google Tasks action handles destination inspection, approval and reconciliation. An optional completion watch binds to the stored normalized payload and exact provider task. A review-only link can reopen the draft across chats and grants no background read. A fresh request can replace an unexecuted, cancelled task.

@@ -1188,6 +1188,65 @@ test('Telegram disconnect leaves an unrelated settings edit made while remote re
  assert.equal(f.telegram.deletedWebhooks,1);
 });
 
+/**
+ * Bounded state exploration for the original image-to-booking failure. Each
+ * row runs through the signed webhook fixture. It varies the two ownership
+ * fences, a duplicate delivery, privacy erasure, expiry and exact reply
+ * selection. A valid terminal reply may reach one image extraction, while a
+ * re-paired, forgotten or expired photo must reach none.
+ */
+for(const relink of [false,true])for(const forgetAfter of [false,true])for(const expire of [false,true])for(const exactReply of [false,true])
+ test(`generated media provenance relink=${relink} forget=${forgetAfter} expire=${expire} reply=${exactReply}`,async t=>{
+  const context=t as unknown as Context,f=fixture(context);await f.link();
+  let pair={chat:CHAT,user:USER};
+  const messageExtra=(target:{chat:number;user:number})=>({chat:f.chatOf(target.chat),from:f.from(target.user)});
+  const reply=(image:Data,target:{chat:number;user:number})=>f.text(SCHEDULE,{...messageExtra(target),reply_to_message:image.message});
+  const initialLabel='generated-initial-'+Number(relink)+Number(forgetAfter)+Number(expire)+Number(exactReply);
+  const initial=f.photo(initialLabel);
+  assert.equal(await f.deliver(initial),200);
+  assert.equal(await f.deliver(initial),200,'redelivery keeps one reference');
+  assert.equal(f.refs().length,1);
+  let chosen=initial,chosenLabel=initialLabel;
+  if(relink){
+   pair={chat:7002,user:9002};await f.link(pair.chat,pair.user);
+   const beforeRetry=f.refs().map(ref=>ref.fileId);
+   assert.equal(await f.deliver(initial),200,'the former-pair update remains a tombstone after re-link');
+   assert.deepEqual(f.refs().map(ref=>ref.fileId),beforeRetry);
+   const replacementLabel='generated-relinked-'+Number(forgetAfter)+Number(expire)+Number(exactReply);
+   const replacement=f.photo(replacementLabel,messageExtra(pair));
+   assert.equal(await f.deliver(replacement),200);
+   chosen=replacement;chosenLabel=replacementLabel;
+   assert.deepEqual(f.refs().map(ref=>ref.chatId),[String(pair.chat)],'new media purges the old owner pair');
+  }
+  if(forgetAfter){
+   const {conversationStore}=await import('../lib/oron/conversations.ts');
+   const store=conversationStore(environment.DB),conversation=await store.defaultConversation('owner');
+   await store.remove('owner',conversation.id);
+   assert.equal(f.refs().length,0,'privacy erasure retires all retained media');
+   await f.link(pair.chat,pair.user);
+   assert.equal(await f.deliver(initial),200,'a forgotten update remains a tombstone');
+   const recoveryLabel='generated-recovery-'+Number(relink)+Number(expire)+Number(exactReply);
+   const recovery=f.photo(recoveryLabel,messageExtra(pair));
+   assert.equal(await f.deliver(recovery),200);
+   chosen=recovery;chosenLabel=recoveryLabel;
+  }
+  if(expire)context.mock.timers.setTime(NOW+images.TELEGRAM_IMAGE_LIMITS.retentionMs+1);
+  const before=f.model.extractions.length;
+  if(expire&&!exactReply)f.model.decisions.push(clarify('Which event should I schedule?'));
+  const request=exactReply?reply(chosen,pair):f.text(SCHEDULE,messageExtra(pair));
+  assert.equal(await f.deliver(request),200);
+  const afterFirst=f.model.extractions.length;
+  assert.equal(await f.deliver(request),200,'follow-up redelivery is a terminal replay');
+  assert.equal(f.model.extractions.length,afterFirst);
+  const usable=!expire;
+  assert.equal(f.model.extractions.length-before,usable?1:0);
+  if(usable)assert.deepEqual(f.model.extractions.at(-1)!.images,['data:image/jpeg;base64,'+base64(jpeg(chosenLabel))]);
+  assert.equal(f.count('action'),0);assert.equal(f.google.writes,0);
+  const refIds=f.refs().map(ref=>ref.fileId);
+  assert.equal(new Set(refIds).size,refIds.length,'one retained identity per message');
+  f.assertPrivate();
+ });
+
 test('Telegram disconnect detects a fresh pairing of the same actor through the signed start command',async t=>{
  const f=fixture(t as unknown as Context);await f.link();
  f.telegram.webhookUrl='https://synthetic.example/relay';
