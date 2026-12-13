@@ -381,18 +381,20 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(!modelFirst||!tasks.length)return null;
   const zone=tasks.includes('read_separate_public_question')?'UTC':(await turnSettings()).timeZone;
   const isolateHistory=isolated||tasks.some(tool=>tool==='read_repository_graph'||tool==='read_reviewed_connector_tool'||tool.includes('public_'));
-  const selection=await latency.measure('intent_dispatch',()=>routeUserTurn({
-   message:redactCredentials(request),priorTurns:isolateHistory?[]:priorTurns.slice(-4) as Data[],
+  const offerTaskWatch=!!selection&&request===message&&tasks.some(tool=>tool==='prepare_public_watch'||tool==='manage_goal_conversation');
+  const workspaceRoute=await latency.measure('intent_dispatch',()=>routeUserTurn({
+   ...(offerTaskWatch?{commitmentInventory:{selectionAvailable:true,pageAvailable:false,hasMore:false}}:{}),
+   message:redactCredentials(request),priorTurns:isolateHistory||offerTaskWatch?[]:priorTurns.slice(-4) as Data[],
    timeZone:validTimeZone(zone)?zone:'Europe/London',webAllowed:options.allowAutoWeb!==false&&sourceIds===undefined,
    selectedSources:sourceIds!==undefined,attachments:isolateHistory?[]:attachments.map(({name,mimeType})=>({name,mimeType})),workspaceTasks:tasks,activeCalendarDraft,
    ...(sourcedCalendarContext&&tasks.includes('review_sourced_calendar_event')?{sourcedCalendarContext}:{}),
    ...(tasks.includes('continue_workspace_chat')&&tasks.includes('scout_grocery_basket')?{groceryReview:groceryReview?.id===previousAssistant?.id?'latest':'earlier'}:{}),
   }));
-  workspaceStage=modelStageReceipt('intent_dispatch',selection.model,'completed',{usage:(selection.attempts||1)>1?undefined:selection.usage});
-  operationModel=selection.model;
-  routerDiagnostics={router:routerDecision(selection)};
-  tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(selection.usage));
-  return selection;
+  workspaceStage=modelStageReceipt('intent_dispatch',workspaceRoute.model,'completed',{usage:(workspaceRoute.attempts||1)>1?undefined:workspaceRoute.usage});
+  operationModel=workspaceRoute.model;
+  routerDiagnostics={router:routerDecision(workspaceRoute)};
+  tokenCounters=addModelUsageCounters(tokenCounters,modelUsageCounters(workspaceRoute.usage));
+  return workspaceRoute;
  };
  const workspaceClarification=(selection:TurnDispatch,tasks:readonly WorkspaceTaskTool[]=[])=>{
   const needsUkInput=tasks.length===1&&tasks[0]==='read_public_transport_or_groceries'?ukTravelNeed:undefined;
@@ -552,6 +554,20 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   :linkedCapture&&!decisionWatchRequest&&!privateHandoff
   ?await routeWorkspace([...new Set<WorkspaceTaskTool>(['review_linked_commitment','continue_workspace_chat',...workspaceCandidates])],linkedCapture.request,true)
   :await routeWorkspace(workspaceCandidates,decisionWatchRequest?message:privateHandoff,!!decisionWatchRequest||!!privateHandoff||Object.values(providerRequests).some(Boolean));
+ const answerSelectedTaskWatch=async(dispatch:TurnDispatch,stages:ModelStageReceipt[]=[])=>{
+  const {manageSelectedTaskWatch}=await import('./selected-task-watch');
+  const result=inventoryAllowed&&selection&&previousAssistant&&options.turn
+   ?await manageSelectedTaskWatch(owner,conversation.id,previousAssistant.id,selection,message,dispatch.arguments,options.telegramCommitmentPair)
+   :{error:'Which task do you mean?'};
+  if(result.error!==undefined)return saveDeterministicAnswer({reply:{summary:result.error,sections:[],sources:[],followUp:null},
+   completion:{status:'needs_input',checks:[],limitations:[]},details:{},reason:'task_watch_needs_input',sourceRevisions:[],
+   anchor:false,modelAccounting:{stages}});
+  return saveDeterministicAnswer({reply:{summary:result.summary,sections:[],sources:[],followUp:null},
+   completion:{status:'evidence_ready',checks:[],limitations:[]},details:result.details,
+   reason:'selected_task_watch',sourceRevisions:[],contextMessageRefs:result.refs,anchor:false,modelAccounting:{stages},
+   conflict:'That task changed. Check its status again'});
+ };
+ if(workspaceChoice?.tool==='manage_selected_task_watch')return answerSelectedTaskWatch(workspaceChoice);
  const workspaceSelection=workspaceChoice?.tool==='continue_workspace_chat'?null:workspaceChoice;
  if(workspaceSelection?.tool==='clarify_request'&&documentCapture?.mode!=='body'&&!unsupportedAttachmentBooking)
   return workspaceClarification(workspaceSelection,scopedAttachmentTasks.length?scopedAttachmentTasks:workspaceCandidates);
@@ -1623,6 +1639,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
    details,reason:'owner_commitments',sourceRevisions:[],...provenance,
    contextMessageRefs,anchor:false,modelAccounting:{stages:dispatchReceipts},conflict:'A commitment changed while I was checking. Ask me again'});
  };
+ if(dispatch?.tool==='manage_selected_task_watch')return answerSelectedTaskWatch(dispatch,dispatchReceipts);
  if(dispatch?.tool==='prepare_commitment_task'&&inventoryAllowed&&selection&&previousAssistant&&options.turn){
   const {prepareCommitmentTask}=await import('./commitment-task');
   const result=await prepareCommitmentTask(owner,options.turn,previousAssistant.id,selection,message,dispatch.arguments,options.telegramCommitmentPair);

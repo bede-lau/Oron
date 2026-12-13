@@ -145,12 +145,18 @@ export async function commitmentTaskExecutionGuard(owner:string,action:ActionRec
     ||(item.commitment.deadline??null)!==action.payload.due)return null;
   const source=await checkSource(owner,item);
   if(!source)return null;
-  return combine(commitmentGuard(owner,item,ref.revision),source.guard,{
+  return combine(commitmentGuard(owner,item,ref.revision),source.guard,commitmentTaskReviewGuard(owner,action));
+}
+
+export function commitmentTaskReviewGuard(owner:string,action:ActionRecord):Guard {
+  const ref=action.commitmentTask;
+  if(!ref||!action.conversationId)return {sql:' AND 0',bindings:[]};
+  return {
     sql:` AND EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='message'
       AND json_extract(m.data,'$.conversationId')=? AND json_extract(m.data,'$.role')='assistant'
       AND json_extract(m.data,'$.actionIntent.status')='drafted' AND json_extract(m.data,'$.actionIntent.actionId')=?
       AND EXISTS (SELECT 1 FROM json_each(m.data,'$.actionIds') review WHERE review.value=?)
       AND json_extract(m.data,'$.ownerCommitmentSelection.confirmationId')=?)`,
     bindings:[owner,action.conversationId,action.id,action.id,ref.confirmationId],
-  });
+  };
 }

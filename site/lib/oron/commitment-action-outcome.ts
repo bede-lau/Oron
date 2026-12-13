@@ -138,7 +138,9 @@ async function currentDirectEvidence(owner:string, conversationId:string, plan:S
   const evidence = await ownerActions().directCompletionEvidence(owner,actionConversationId,plan.actionId,plan.target,plan.payloadHash);
   if (!evidence) return null;
   const context = referencedMessages(owner,savedDirectMessageRefs(conversationId,plan),now);
-  const guard = combined(context.guard,privacyGuard(owner,plan.privacyRevision),evidence.guard);
+  const review = evidence.action.commitmentTask
+    ? (await import('./commitment-task')).commitmentTaskReviewGuard(owner,evidence.action) : {sql:'',bindings:[]};
+  const guard = combined(context.guard,privacyGuard(owner,plan.privacyRevision),evidence.guard,review);
   return { ...evidence, guard, contextMessageRefs:context.contextMessageRefs };
 }
 
@@ -147,7 +149,7 @@ export async function linkedActionRecovery(owner: string, context: { id: string;
   const item = await get(owner, 'followup', context.id);
   const plan = item?.commitment?.completionPlan as SavedCompletionDirectAction | undefined;
   if (!item || !plan || !isDirectActionTarget(plan.target) || plan.instructionMessageId !== context.instructionId
-    || !((plan.state === 'tracking' || purpose==='review' && plan.state === 'review' && plan.target === 'google-task-complete') && ['active', 'snoozed'].includes(item.status) || plan.state === 'verified' && item.status === 'completed')) return null;
+    || !((plan.state === 'tracking' || purpose==='review' && (plan.state === 'review' || plan.state === 'stopped') && plan.target === 'google-task-complete') && ['active', 'snoozed'].includes(item.status) || plan.state === 'verified' && item.status === 'completed')) return null;
   const evidence = item.title === plan.commitmentTitle
     ? await currentDirectEvidence(owner, String(item.commitment.conversationId), plan, now) : null;
   if (!evidence || !await eligible(evidence.guard)) {

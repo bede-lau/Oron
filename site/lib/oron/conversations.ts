@@ -349,7 +349,7 @@ export function conversationStore(database: D1Database) {
     // Supplied wiki revisions and checked actions (exact revision + status) are atomic preconditions of this write.
     const wikiRevisions=JSON.stringify(details.wikiRevisions||[]),actionGuards=JSON.stringify(details.actionGuards||[]);
     const commitment=details.commitmentSnapshot as CommitmentSnapshot|undefined;
-    const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[];verifiedBinding?:CompletionBinding}|undefined;
+    const commitmentProof=details.commitmentProofGuard as {sql:string;bindings:(string|number)[];verifiedBinding?:CompletionBinding;selectedTaskActionId?:string}|undefined;
     const verified=commitmentProof?.verifiedBinding;
     if(verified&&(!commitmentProof?.sql.trim()||details.commitmentCompletionPlan
       ||verified.target!==undefined&&(verified.observation||verified.stopTracking)))return null;
@@ -375,9 +375,14 @@ export function conversationStore(database: D1Database) {
     const run=workflowStop?.run??progressGuard;
     const runConversation=run?.conversationId??id;
     if(runConversation!==id&&!turn)return null;
+    // A selected watch can be changed from a third chat. Its proof must bind the
+    // existing task in its original conversation, never a new cross-chat action.
+    const selectedWatch=completionPlan?.target==='google-task-complete'&&!!proofClaimId&&!!completionPlan.actionScope
+      &&commitmentProof?.selectedTaskActionId===completionPlan.actionId
+      &&(details.ownerCommitmentSelection as {id?:string}|undefined)?.id===commitment?.id;
     if(completionPlan?.target===undefined&&completionPlan?.planScope){
       if(!progressGuard||progressGuard.id!==completionPlan.runId||runConversation!==completionPlan.planScope.conversationId)return null;
-    }else if(commitmentOrigin!==id&&(!completionPlan?.target||completionPlan.actionScope?.conversationId!==id
+    }else if(commitmentOrigin!==id&&!selectedWatch&&(!completionPlan?.target||completionPlan.actionScope?.conversationId!==id
       ||(!completionPlan.stopTracking&&!proofClaimId)))return null;
     const runGuard=run?` AND EXISTS (SELECT 1 FROM records watched WHERE watched.owner=? AND watched.kind='workflow-run'
       AND watched.id=? AND watched.updated_at=? AND json_extract(watched.data,'$.conversationId')=?

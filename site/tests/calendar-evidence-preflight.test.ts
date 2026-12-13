@@ -3092,13 +3092,15 @@ test('selected commitment follow-up in web chat: '+mode,async t=>{
 
 for(const mode of ['draft','track','other chat','no permission','changed before review','changed before approval',
  'completed promise','model fields','negated','extra details','silent tracking','changed selection','duplicate','stopped watch','expired token','missing draft',
- 'notion','drive','notion revoked','drive revoked','edit','duplicate elsewhere','negated tracking'] as const)
+ 'notion','drive','notion revoked','drive revoked','edit','duplicate elsewhere','negated tracking',
+ 'follow-up','third chat','late start','pause only','revoked stop','stale watch','removed source','removed review',
+ 'wrong account','ambiguous','negated watch','extra watch fields','quoted watch','wrong operation','expired selection','watch rollback','lost review after approval'] as const)
 test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
  const provider=mode.startsWith('notion')?'notion':mode.startsWith('drive')?'drive':'gmail';
  const {f,chat,post,task,source,saved,status,switchChat}=await signedWebCommitment(t,false,true,provider);
  const prefs=await settings('owner');
  if(mode!=='no permission')await saveSettings('owner',{...prefs,googleExpires:NOW+(mode==='expired token'?1:3)*3_600_000,googleScopes:[...prefs.googleScopes!,'https://www.googleapis.com/auth/tasks']});
- if(mode==='other chat'||mode==='changed selection'){
+ if(mode==='other chat'||mode==='changed selection'||mode==='third chat'){
   await switchChat('draft-from-status');
   await status();
  }
@@ -3123,7 +3125,7 @@ test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
   return wire(input,init);
  };
  if(mode==='changed selection')f.sqlite.exec("UPDATE records SET updated_at=updated_at+1 WHERE kind='followup'");
- const track=['notion','drive','negated tracking','expired token','track','other chat','silent tracking','stopped watch'].includes(mode);
+ let track=['notion','drive','negated tracking','expired token','track','other chat','silent tracking','stopped watch'].includes(mode);
  const request=mode==='negated tracking'?'Make it a Google Task but dont track it until I finish it':
   mode==='negated'?'Don’t make that a Google Task':mode==='extra details'?'Make that a Google Task due Friday':
   'Make that a Google Task'+(track&&mode!=='silent tracking'?' and track it until I finish it':'');
@@ -3166,6 +3168,70 @@ test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
   assert.deepEqual((await ownerActions().get('owner',id)).payload,action.payload);
   return;
  }
+ const watch=(text:string,operation='start',extras:Data={})=>chat(text,'manage_selected_task_watch',{operation,...extras});
+ const selected=(operation:string)=>chat(operation==='selected_status'?'Is it done yet?':'Open its draft',
+  'read_owner_commitments',{operation,position:null,title:null});
+ if(mode==='expired selection'){
+  t.mock.timers.tick(15*60_000);
+  await status();
+  const model=f.requests.filter(r=>r.url.hostname==='api.openai.com').at(-1)?.body;
+  assert.ok(model&&!model.tools.some((tool:Data)=>tool.name==='manage_selected_task_watch'));
+  return;
+ }
+ if(['stale watch','removed source','removed review','ambiguous','negated watch','extra watch fields','quoted watch','wrong operation'].includes(mode)){
+  if(mode==='stale watch')f.sqlite.exec("UPDATE records SET updated_at=updated_at+1 WHERE kind='followup'");
+  if(mode==='removed source')changed=true;
+  if(mode==='removed review'){
+   await status();
+   f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND json_extract(data,'$.actionIntent.actionId')=?").run(id);
+  }
+  const msg=mode==='ambiguous'?'Track the other task':mode==='negated watch'?'Don’t track it':mode==='quoted watch'?'They said “track it”':'Track it';
+  const refused=await watch(msg,mode==='wrong operation'?'stop':'start',mode==='extra watch fields'?{actionId:id}:{});
+  assert.equal(refused.completion.status,'needs_input',refused.reply.summary);
+  assert.equal(saved().commitment.completionPlan.state,'review');
+  assert.equal(writes.length+checks,0);
+  return;
+ }
+ if(mode==='watch rollback'){
+  const original=saved().commitment.completionPlan;
+  f.sqlite.exec(`CREATE TEMP TRIGGER fail_task_watch BEFORE UPDATE ON records
+   WHEN OLD.kind='followup' AND json_extract(NEW.data,'$.commitment.completionPlan.state')='tracking'
+   BEGIN SELECT RAISE(ABORT,'watch storage failure'); END`);
+  await assert.rejects(watch('Track it'));
+  assert.deepEqual(saved().commitment.completionPlan,original);
+  f.sqlite.exec('DROP TRIGGER fail_task_watch');
+  assert.match((await watch('Track it')).reply.summary,/once you approve/);
+  assert.equal(saved().commitment.completionPlan.actionId,id);
+  assert.equal(writes.length+checks,0);
+  assert.equal(f.actionCount(),1);
+  return;
+ }
+ if(['follow-up','third chat','pause only','revoked stop','lost review after approval'].includes(mode)){
+  if(mode==='third chat'){await switchChat('third-chat');await status();}
+  assert.match((await selected('selected_status')).reply.summary,/waiting for your approval/);
+  assert.match((await watch('Track it')).reply.summary,/once you approve/);
+  const first=saved().commitment.completionPlan;
+  assert.equal(first.state,'tracking');
+  assert.match((await watch('Keep checking until it’s done')).reply.summary,/already tracking/);
+  assert.deepEqual(saved().commitment.completionPlan,first);
+  if(mode==='revoked stop')await saveSettings('owner',{...prefs,googleAccessToken:undefined});
+  const reads=f.requests.length;
+  assert.match((await watch('Stop tracking it','stop')).reply.summary,/Stopped checking/);
+  assert.equal(saved().commitment.completionPlan.state,'stopped');
+  assert.equal(saved().commitment.completionPlan.observation,undefined);
+  assert.equal(writes.length+checks,0);
+  assert.equal(f.requests.slice(reads).filter(r=>r.url.hostname.endsWith('googleapis.com')).length,0);
+  if(mode==='revoked stop')return;
+  assert.match((await watch('Stop tracking it','stop')).reply.summary,/not tracking/);
+  assert.deepEqual((await selected('selected_review')).actionIds,[id]);
+  if(mode!=='pause only'){
+   assert.match((await watch('Resume tracking it')).reply.summary,/once you approve/);
+   track=true;
+  }
+  assert.equal(saved().commitment.completionPlan.actionId,id);
+  assert.equal(f.actionCount(),1);
+  assert.equal((await ownerActions().get('owner',id)).status,'draft');
+ }
  if(mode==='stopped watch'){
   await chat('Stop tracking my commitment “'+task+'”','track_commitment_outcome',{operation:'stop',commitmentTitle:task,planTitle:null});
   assert.equal(saved().commitment.completionPlan.state,'stopped');
@@ -3187,6 +3253,29 @@ test('saved commitment to Google Task via owner web chat: '+mode,async t=>{
  assert.equal(writes[0].title,task);
  assert.doesNotMatch(JSON.stringify(writes[0]),/18a3210567890abc|mail.google/);
  const {settleObservedCommitmentOutcomes}=await import('../lib/oron/commitment-action-outcome.ts');
+ if(mode==='lost review after approval'){
+  f.sqlite.prepare("DELETE FROM records WHERE kind='message' AND json_extract(data,'$.actionIntent.actionId')=?").run(id);
+  finished=true;
+  t.mock.timers.tick(31*60_000);
+  await settleObservedCommitmentOutcomes('owner',Date.now());
+  assert.equal(saved().status,'active');
+  assert.equal(saved().commitment.completionPlan.state,'unavailable');
+  assert.equal(checks,0);
+  return;
+ }
+ if(mode==='late start'||mode==='wrong account'){
+  await switchChat('after-approval');
+  await status();
+  if(mode==='wrong account'){
+   await saveSettings('owner',{...await settings('owner'),googleConnectionId:'other-account'});
+   const denied=await watch('Track it');
+   assert.match(denied.reply.summary,/connection|verify|changed/i);
+   assert.equal(saved().commitment.completionPlan.state,'review');
+  }else{
+   assert.match((await watch('Track it until I finish it')).reply.summary,/until Google Tasks/);
+   track=true;
+  }
+ }
  for(const closed of [false,true]){
   finished=closed;
   t.mock.timers.tick(31*60_000);

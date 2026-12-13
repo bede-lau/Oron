@@ -1090,3 +1090,7 @@ The private goal writer combines its scope, version, capacity, channel and origi
 ## Draft from a selected commitment
 
 The router offers prepare_commitment_task only for a current owner selection. The adapter resolves its confirmation, title, date and original evidence in storage. Both draft creation and the chat acknowledgement check the source and ownership. Execution requires a persisted review, the same open commitment and the original source and account. The existing Google Tasks action handles destination inspection, approval and reconciliation. An optional completion watch binds to the stored normalized payload and exact provider task. A review-only link can reopen the draft across chats and grants no background read. A fresh request can replace an unexecuted, cancelled task.
+
+## Follow up on the selected Google Task
+
+A private, current selection can request a change to the watch on an existing commitment task. The model supplies only start or stop. The adapter checks explicit consent, saved task identity and selection freshness. Starting requires the original review, current source and Google authorization. Stopping requires no new provider read. Persist the acknowledgement and change together, keeping the capture, review and latest instruction in their respective conversations. Stopped watches may still expose their existing review but never authorize background reads.
