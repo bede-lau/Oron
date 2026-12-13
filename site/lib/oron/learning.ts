@@ -1,6 +1,6 @@
 import {outcomeRetryCandidates} from '../../db/outcome-retry-sql';
 import {sourceRevisionSql} from './source-revision-proof';
-import {getManyRecordRows,getRecordRow,type Data,type StoredRecordRow as Row} from './store';
+import {getManyRecordRows,readRecordRows,getRecordRow,type Data,type StoredRecordRow as Row} from './store';
 import {isSourceEligible} from './knowledge.ts';
 import {forgottenContextGuard} from './private-context-guard.ts';
 import {sourceContextGuard} from './source-context-guard.ts';
@@ -26,24 +26,34 @@ async function digest(value:string){const bytes=await crypto.subtle.digest('SHA-
 /** One stable outcome identity per committed answer, so a retry can never duplicate it. */
 export async function outcomeIdForMessage(owner:string,messageId:string){return 'task-outcome-'+(await digest(owner+'\0'+messageId)).slice(0,40);}
 export type OutcomeRecordResult={status:'recorded';outcome:Data&{id:string}}|{status:'retryable'|'failed';reason:OutcomeFailureCode};
-type Expectations={memoryRevisions:Map<string,number>;wikiRevisions:Map<string,number>;prompt:Data};
+type ResolveConflict=()=>Promise<(Data&{id:string})|null>;
+type Expectations={onConflict:ResolveConflict;memoryRevisions:Map<string,number>;wikiRevisions:Map<string,number>;prompt:Data;answer:Data};
 export function learningStore(database:D1Database){
  // Dependency snapshots compare the exact stored row text. Re-serialising parsed
  // JSON can differ byte-for-byte from text written by SQL json functions (e.g.
  // numeric formatting) and would reject an unchanged dependency.
- const rawText=new WeakMap<object,string>(),rawUpdatedAt=new WeakMap<object,number>(),pinnedUpdatedAt=new WeakMap<object,number>();
- function snapshotRow(row:Row|null){if(!row)return null;const value={...JSON.parse(row.data),id:row.id};rawText.set(value,row.data);rawUpdatedAt.set(value,row.updated_at);return value;}
+ const snapshots=new WeakMap<object,{data:string;revision?:number;createdAt?:number;updatedAt?:number}>();
+ function snapshotRow(row:Row|null,paired=false){
+  if(!row)return null;
+  const value={...JSON.parse(row.data),id:row.id};
+  snapshots.set(value,{data:row.data,revision:row.updated_at,createdAt:paired?row.created_at:undefined});
+  return value;
+ }
  async function get(owner:string,kind:string,id:string){return snapshotRow(await getRecordRow(database,owner,kind,id));}
- async function guardedSave(owner:string,kind:string,value:Data,id:string,dependencies:{kind:string;record:Data}[],insertOnly=false){
-  const snapshot=(record:Data)=>{const raw=rawText.get(record);if(raw!==undefined)return raw;const data={...record};delete data.id;return JSON.stringify(data);};
-  // A pinned dependency must also still carry its exact revision timestamp (edit-then-restore races).
-  const refs=dependencies.map(dep=>({id:dep.record.id,kind:dep.kind,data:snapshot(dep.record),...(pinnedUpdatedAt.has(dep.record)?{updatedAt:pinnedUpdatedAt.get(dep.record)}:{})}));
+ async function guardedSave(owner:string,kind:string,value:Data,id:string,dependencies:{kind:string;record:Data}[],onConflict?:ResolveConflict){
+  const refs=dependencies.map(({kind,record})=>{
+   const stored=snapshots.get(record);
+   if(stored)return {id:record.id,kind,data:stored.data,createdAt:stored.createdAt,updatedAt:stored.updatedAt};
+   const data={...record};delete data.id;
+   return {id:record.id,kind,data:JSON.stringify(data)};
+  });
   const forgetGuard=forgottenContextGuard(owner,refs);
   const now=Date.now(),data={...value};delete data.id;
   const sourceGuard=sourceContextGuard(owner,dependencies.map(dep=>({id:dep.record.id,kind:dep.kind})),now);
   const result=await database.prepare(`INSERT INTO records (id,owner,kind,data,created_at,updated_at)
     SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS
       (SELECT 1 FROM records r WHERE r.owner=? AND r.kind=json_extract(ref.value,'$.kind') AND r.id=json_extract(ref.value,'$.id') AND r.data=json_extract(ref.value,'$.data')
+        AND (json_type(ref.value,'$.createdAt') IS NULL OR r.created_at=json_extract(ref.value,'$.createdAt'))
         AND (json_type(ref.value,'$.updatedAt') IS NULL OR r.updated_at=json_extract(ref.value,'$.updatedAt'))
         AND (r.kind<>'source' OR (json_extract(r.data,'$.status') IN ('ready','stale')
           AND COALESCE(json_extract(r.data,'$.accessStatus'),'') NOT IN ('revoked','denied','disconnected','forgotten')
@@ -53,11 +63,11 @@ export function learningStore(database:D1Database){
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})
     ${forgetGuard.sql} ${sourceGuard.sql}
-    ${insertOnly?'ON CONFLICT(id) DO NOTHING':'ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind'}`)
+    ${onConflict?'ON CONFLICT(id) DO NOTHING':'ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE records.owner=excluded.owner AND records.kind=excluded.kind'}`)
    .bind(id,owner,kind,JSON.stringify(data),now,now,JSON.stringify(refs),owner,now,now,JSON.stringify(value.sourceRevisions||[]),owner,...forgetGuard.bindings,...sourceGuard.bindings).run();
-  if(!result.meta.changes&&insertOnly){
+  if(!result.meta.changes&&onConflict){
    // An idempotent retry of an already recorded observation returns that record unchanged.
-   const existing=await get(owner,kind,id);if(existing)return existing as Data&{id:string};
+   const existing=await onConflict();if(existing)return existing;
   }
   if(!result.meta.changes)throw new OutcomeRecordError('provenance_changed','Provenance changed or was forgotten during the operation.');return {...data,id} as Data&{id:string};
  }
@@ -67,9 +77,9 @@ export function learningStore(database:D1Database){
   for(const [field,kind] of [['sourceIds','source'],['memoryIds','memory'],['wikiIds','wiki-page'],['outcomeIds','task-outcome']] as const){for(const id of field==='sourceIds'?[...new Set([...(record.sourceIds||[]),...(record.sourceRevisions||[]).map((ref:Data)=>ref.id)])]:record[field]||[])targets.push({kind,id});}
   for(let offset=0;offset<targets.length;offset+=4){
    const batch=targets.slice(offset,offset+4);
-   const records=batch.every(target=>target.kind==='source'&&typeof target.id==='string')
-    ?(await getManyRecordRows(database,owner,'source',batch.map(target=>target.id))).map(snapshotRow)
-    :await Promise.all(batch.map(target=>get(owner,target.kind,target.id)));
+   const records=(batch.every(target=>target.kind==='source'&&typeof target.id==='string')
+    ?await getManyRecordRows(database,owner,'source',batch.map(target=>target.id))
+    :await readRecordRows(database,owner,batch.map(({kind,id})=>[kind,id]))).map(row=>snapshotRow(row));
    for(let index=0;index<batch.length;index++){
     const {kind}=batch[index],item=records[index];
     if(!item||(kind==='source'&&!isSourceEligible(item)))throw new OutcomeRecordError('dependency_changed','A referenced '+kind+' was removed, changed or revoked.');
@@ -98,47 +108,62 @@ export function learningStore(database:D1Database){
   const {outcomeId,...rest}=input;
   const candidate={...rest,sourceIds:[...new Set([...(capture.sourceIds||[]),...(input.sourceIds||[])])],sourceRevisions:[...(capture.sourceRevisions||[]),...(input.sourceRevisions||[])],memoryIds:[...new Set([...(capture.memoryIds||[]),...(input.memoryIds||[])])],wikiIds:[...new Set([...(capture.wikiIds||[]),...(input.wikiIds||[])])],attachmentIds:capture.attachmentIds||[]};
   const refs=[{kind:'task-capture',record:capture},...await dependencies(owner,candidate)];
-  if(input.observableResult?.messageId){const message=await get(owner,'message',input.observableResult.messageId);if(!message)throw new OutcomeRecordError('answer_forgotten','The answer was forgotten.');refs.push({kind:'message',record:message});}
+  if(input.observableResult?.messageId){const message=expect?.answer??await get(owner,'message',input.observableResult.messageId);if(!message)throw new OutcomeRecordError('answer_forgotten','The answer was forgotten.');refs.push({kind:'message',record:message});}
   if(expect){
    // Bind the answer's ORIGINAL context: every loaded dependency must still be the
    // exact revision the answer recorded, and its exact text is what the atomic
    // insert compares. A changed dependency terminates; it is never re-bound.
    for(const dep of refs){
     const expected=dep.kind==='memory'?expect.memoryRevisions.get(dep.record.id):dep.kind==='wiki-page'?expect.wikiRevisions.get(dep.record.id):undefined;
-    if(expected!==undefined&&rawUpdatedAt.get(dep.record)!==expected)throw new OutcomeRecordError('evidence_changed','The answer’s recorded context changed.');
-    if(expected!==undefined)pinnedUpdatedAt.set(dep.record,expected);
+    if(expected===undefined)continue;
+    const stored=snapshots.get(dep.record);
+    if(!stored||stored.revision!==expected)throw new OutcomeRecordError('evidence_changed','The answer’s recorded context changed.');
+    stored.updatedAt=expected;
    }
    const memories=refs.filter(dep=>dep.kind==='memory').map(dep=>dep.record);
    let evidence:{kind:string;id:string;raw:string}[];
    try{const {filterEligibleAutoMemories,autoMemorySnapshots}=await import('./auto-memory.ts');if((await filterEligibleAutoMemories(owner,memories)).length!==memories.length)throw new Error('ineligible');evidence=await autoMemorySnapshots(owner,memories);}
    catch(error){if(error instanceof OutcomeRecordError)throw error;throw new OutcomeRecordError('evidence_changed','Memory evidence changed or is no longer eligible.');}
-   for(const anchor of evidence){const record={id:anchor.id};rawText.set(record,anchor.raw);refs.push({kind:anchor.kind,record});}
+   for(const anchor of evidence){const record={id:anchor.id};snapshots.set(record,{data:anchor.raw});refs.push({kind:anchor.kind,record});}
    refs.push({kind:'message',record:expect.prompt});
   }
-  return typeof outcomeId==='string'?guardedSave(owner,'task-outcome',candidate,outcomeId,refs,true):guardedSave(owner,'task-outcome',candidate,crypto.randomUUID(),refs);
+  return typeof outcomeId==='string'?guardedSave(owner,'task-outcome',candidate,outcomeId,refs,expect?.onConflict??(()=>get(owner,'task-outcome',outcomeId))):guardedSave(owner,'task-outcome',candidate,crypto.randomUUID(),refs);
  }
  type AnswerPair={messageId:string;userMessageId:string;conversationId:string};
  const outboxId=(owner:string,messageId:string)=>digest(owner+'\0'+messageId).then(hash=>'outcome-outbox-'+hash.slice(0,40));
- /**
-  * Validate that the pair is one committed append: an assistant answer and the
-  * owner prompt inserted immediately before it in the same conversation, with the
-  * answer's own task capture. Returns the parsed rows and the answer's recorded revisions.
-  */
- async function loadPair(owner:string,pair:AnswerPair,taskCaptureId:unknown){
-  const read=(id:string)=>database.prepare("SELECT id,data,created_at,updated_at FROM records WHERE owner=? AND kind='message' AND id=?").bind(owner,id).first<Row>();
-  const [answerRow,promptRow]=await Promise.all([read(pair.messageId),read(pair.userMessageId)]);
-  if(!answerRow||!promptRow)throw new OutcomeRecordError('answer_forgotten','The answer was forgotten.');
-  const answer={...JSON.parse(answerRow.data),id:answerRow.id} as Data,prompt={...JSON.parse(promptRow.data),id:promptRow.id} as Data;
-  rawText.set(prompt,promptRow.data);
-  if(answer.role!=='assistant'||prompt.role!=='user'||answer.conversationId!==pair.conversationId||prompt.conversationId!==pair.conversationId||promptRow.created_at!==answerRow.created_at-1||typeof prompt.content!=='string'||typeof answer.taskCaptureId!=='string'||answer.taskCaptureId!==taskCaptureId)
+ // The conversation transaction assigns consecutive timestamps. Keep both original
+ // row texts and times until the guarded insert, including after a split read.
+ async function loadPair(owner:string,pair:AnswerPair,outcomeId?:string){
+  const refs:[string,string][]=[['message',pair.messageId],['message',pair.userMessageId]];
+  if(outcomeId)refs.push(['task-outcome',outcomeId]);
+  const [a,p,recorded]=await readRecordRows(database,owner,refs);
+  if(!a||!p)throw new OutcomeRecordError('answer_forgotten','The answer was forgotten.');
+  const answer=snapshotRow(a,true) as Data,prompt=snapshotRow(p,true) as Data,existing=snapshotRow(recorded??null);
+  if(answer.role!=='assistant'||prompt.role!=='user'||answer.conversationId!==pair.conversationId||prompt.conversationId!==pair.conversationId||
+   p.created_at!==a.created_at-1||typeof prompt.content!=='string'||typeof answer.taskCaptureId!=='string'||
+   existing&&(existing.observableResult?.messageId!==pair.messageId||existing.conversationId!==pair.conversationId||existing.taskCaptureId!==answer.taskCaptureId))
    throw new OutcomeRecordError('pair_mismatch','The observation does not match its committed answer.');
-  const revisions=(value:unknown)=>new Map((Array.isArray(value)?value:[]).flatMap((ref:Data)=>ref&&typeof ref.id==='string'&&typeof ref.updatedAt==='number'?[[ref.id,ref.updatedAt] as [string,number]]:[]));
-  return {answer,prompt,expect:{memoryRevisions:revisions(answer.memoryRevisions),wikiRevisions:revisions(answer.wikiRevisions),prompt} as Expectations};
+  return {answer,prompt,existing,outcomeId};
  }
- async function recordForPair(owner:string,pair:AnswerPair,taskCaptureId:unknown,build:(answer:Data,prompt:Data)=>Data){
-  const {answer,prompt,expect}=await loadPair(owner,pair,taskCaptureId);
-  const input=build(answer,prompt);
-  return recordSystemOutcome(owner,{...input,conversationId:pair.conversationId,taskCaptureId:answer.taskCaptureId,observableResult:{...(input.observableResult||{}),messageId:pair.messageId},outcomeId:await outcomeIdForMessage(owner,pair.messageId)},expect);
+ async function recordForPair(owner:string,pair:AnswerPair,loaded:Awaited<ReturnType<typeof loadPair>>,taskCaptureId:unknown,input:Data){
+  const {answer,prompt}=loaded;
+  if(answer.taskCaptureId!==taskCaptureId)throw new OutcomeRecordError('pair_mismatch','The capture does not match its answer.');
+  const revisions=(value:unknown)=>new Map((Array.isArray(value)?value:[]).flatMap((ref:Data)=>ref&&typeof ref.id==='string'&&typeof ref.updatedAt==='number'?[[ref.id,ref.updatedAt] as [string,number]]:[]));
+  const outcomeId=loaded.outcomeId??await outcomeIdForMessage(owner,pair.messageId);
+  let created=true;
+  const onConflict=async()=>{
+   const current=await loadPair(owner,pair,outcomeId);
+   const unchanged=(a:Data,b:Data)=>{
+    const original=snapshots.get(a),latest=snapshots.get(b);
+    return original&&latest&&original.data===latest.data&&original.createdAt===latest.createdAt;
+   };
+   if(!unchanged(answer,current.answer)||!unchanged(prompt,current.prompt))throw new OutcomeRecordError('pair_mismatch','The messages changed during recording.');
+   created=false;
+   return current.existing;
+  };
+  const expect={answer,prompt,onConflict,memoryRevisions:revisions(answer.memoryRevisions),wikiRevisions:revisions(answer.wikiRevisions)};
+  const outcome=await recordSystemOutcome(owner,{...input,conversationId:pair.conversationId,taskCaptureId,observableResult:{...(input.observableResult||{}),messageId:pair.messageId},outcomeId},expect);
+  return {outcome,created};
  }
  const meta=(value:{model?:unknown;routeReason?:unknown;result?:unknown;taskCaptureId?:unknown})=>({taskCaptureId:typeof value.taskCaptureId==='string'?value.taskCaptureId:null,model:typeof value.model==='string'?value.model.slice(0,80):null,routeReason:typeof value.routeReason==='string'?value.routeReason.slice(0,120):null,result:value.result==='failure'?'failure':'answered'});
  /**
@@ -157,41 +182,31 @@ export function learningStore(database:D1Database){
   return row?.status==='retryable'?'retryable' as const:'failed' as const;
  }
  const deleteOutbox=async(owner:string,messageId:string)=>{await database.prepare("DELETE FROM records WHERE owner=? AND kind='outcome-outbox' AND id=?").bind(owner,await outboxId(owner,messageId)).run();};
- /** Record the observation for one committed answer; never throws and never reports false success. */
- async function recordAnswerOutcome(owner:string,input:Data,pair:AnswerPair):Promise<OutcomeRecordResult>{
+ const retryInput=(entry:Data,answer:Data,prompt:Data)=>{const content=answer.content as Data|undefined;return {objective:String(prompt.content).slice(0,500),sourceIds:answer.sourceIds||[],memoryIds:answer.memoryIds||[],wikiIds:answer.wikiIds||[],model:entry.model??(typeof answer.model==='string'?answer.model.slice(0,80):null),route:{reason:entry.routeReason??null},selectedSourceIds:null,sourceRevisions:answer.sourceRevisions||[],result:entry.result==='failure'?'failure':'answered',completion:answer.completion??null,exploration:null,observableResult:{citationCount:Array.isArray(content?.sources)?content.sources.length:0,stages:[],retried:true},stages:[],usage:null,inputChars:0,attachmentBytes:0,attachmentIds:answer.attachmentIds||[],droppedContext:{},latencyMs:null,phaseTimings:{},costUsd:null,lesson:null};};
+ // Only reconciliation may reuse an existing observation. New observations and
+ // claimed retries still require the original capture and all dependency fences.
+ async function observePair(owner:string,pair:AnswerPair,input?:Data):Promise<OutcomeRecordResult&{created?:boolean}>{
+  let info=input;
   try{
-   const outcome=await recordForPair(owner,pair,input.taskCaptureId,()=>input);
+   const loaded=await loadPair(owner,pair,input?undefined:await outcomeIdForMessage(owner,pair.messageId));
+   if(loaded.existing)return {status:'recorded',outcome:loaded.existing,created:false};
+   const {answer,prompt}=loaded;
+   info=input??answer;
+   const {outcome,created}=await recordForPair(owner,pair,loaded,info.taskCaptureId,input??retryInput({},answer,prompt));
    await deleteOutbox(owner,pair.messageId).catch(()=>undefined);
-   return {status:'recorded',outcome};
+   return {status:'recorded',outcome,...(input?{}:{created})};
   }catch(error){
    const reason=outcomeFailureCode(error);
-   // A mismatched or vanished pair never gets a diagnostic attached to someone else's identity.
    let status:'retryable'|'failed'='failed';
-   if(reason!=='pair_mismatch'&&reason!=='answer_forgotten'){try{status=await bumpOutbox(owner,pair,meta({...input,routeReason:input.route?.reason}),reason);}catch{/* Diagnostics never replace the saved answer. */}}
+   if(info&&reason!=='pair_mismatch'&&reason!=='answer_forgotten'){
+    try{status=await bumpOutbox(owner,pair,meta({...info,routeReason:info.route?.reason}),reason);}catch{/* Diagnostics cannot change the answer. */}
+   }
    try{console.warn('oron.outcome',JSON.stringify({status,reason}));}catch{/* Telemetry is best effort. */}
    return {status,reason};
   }
  }
- const retryInput=(entry:Data)=>(answer:Data,prompt:Data)=>{const content=answer.content as Data|undefined;return {objective:String(prompt.content).slice(0,500),sourceIds:answer.sourceIds||[],memoryIds:answer.memoryIds||[],wikiIds:answer.wikiIds||[],model:entry.model??(typeof answer.model==='string'?answer.model.slice(0,80):null),route:{reason:entry.routeReason??null},selectedSourceIds:null,sourceRevisions:answer.sourceRevisions||[],result:entry.result==='failure'?'failure':'answered',completion:answer.completion??null,exploration:null,observableResult:{citationCount:Array.isArray(content?.sources)?content.sources.length:0,stages:[],retried:true},stages:[],usage:null,inputChars:0,attachmentBytes:0,attachmentIds:answer.attachmentIds||[],droppedContext:{},latencyMs:null,phaseTimings:{},costUsd:null,lesson:null};};
- /**
-  * Reconcile one already committed answer with the ledger (e.g. an immutable
-  * replay after a crash between append and recording). Exactly-once via the stable
-  * outcome ID; every pair/capture/evidence/forget fence is rechecked; no model call.
-  */
- async function reconcileAnswerOutcome(owner:string,pair:AnswerPair):Promise<OutcomeRecordResult&{created?:boolean}>{
-  const existing=await get(owner,'task-outcome',await outcomeIdForMessage(owner,pair.messageId));
-  if(existing&&existing.observableResult?.messageId===pair.messageId)return {status:'recorded',outcome:existing as Data&{id:string},created:false};
-  const answer=await get(owner,'message',pair.messageId);
-  try{
-   const outcome=await recordForPair(owner,pair,answer?.taskCaptureId,retryInput({}));
-   await deleteOutbox(owner,pair.messageId).catch(()=>undefined);
-   return {status:'recorded',outcome,created:true};
-  }catch(error){
-   const reason=outcomeFailureCode(error);let status:'retryable'|'failed'='failed';
-   if(reason!=='pair_mismatch'&&reason!=='answer_forgotten'){try{status=await bumpOutbox(owner,pair,meta({taskCaptureId:answer?.taskCaptureId,model:answer?.model}),reason);}catch{/* Diagnostics never replace the saved answer. */}}
-   return {status,reason};
-  }
- }
+ const recordAnswerOutcome=(owner:string,input:Data,pair:AnswerPair)=>observePair(owner,pair,input);
+ const reconcileAnswerOutcome=(owner:string,pair:AnswerPair)=>observePair(owner,pair);
  /**
   * Fenced release of one claimed outbox lease; a superseded worker's token matches
   * nothing and reports `superseded`. The retry budget is judged from the stored
@@ -218,7 +233,8 @@ export function learningStore(database:D1Database){
    if(!claim.meta.changes)continue;
    const pair={messageId:String(entry.messageId),userMessageId:String(entry.userMessageId),conversationId:String(entry.conversationId)};
    try{
-    const outcome=await recordForPair(owner,pair,entry.taskCaptureId,retryInput(entry));
+    const loaded=await loadPair(owner,pair);
+    const {outcome}=await recordForPair(owner,pair,loaded,entry.taskCaptureId,retryInput(entry,loaded.answer,loaded.prompt));
     // The stable outcome now exists, so the entry is obsolete whichever worker holds it.
     await deleteOutbox(owner,pair.messageId);
     results.push({...pair,status:'recorded',outcome});

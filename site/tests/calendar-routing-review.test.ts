@@ -528,3 +528,75 @@ test('R15/R11: short explicit facts are learned; acknowledgements cost nothing; 
  assert.doesNotMatch(contents,/purple|orange/,'machine-marked source or document evidence is never learned');
  assert.match(contents,/release QA checklists/,'an unflagged QA work note is still learned');
 });
+
+for(const variant of ['valid','other conversation','other prompt','forgotten prompt','forgotten answer','changed role','changed capture','moved prompt'] as const)
+test('outcome replay checks the original pair even with a saved outcome: '+variant,async t=>{
+ const {sqlite,rows}=fixture(t),{input,pair}=await seedAnswer(sqlite);
+ const {reconcileReplayFeedback}=await import('../lib/oron/replay-feedback.ts');
+ const ledger=learningStore(environment.DB as D1Database);
+ const ref=pair(1);
+ assert.equal((await ledger.recordAnswerOutcome('owner',input(1),ref)).status,'recorded');
+ const saved=rows('task-outcome');
+ if(variant==='other conversation')ref.conversationId='conversation-2';
+ if(variant==='other prompt')ref.userMessageId='user-2';
+ if(variant==='forgotten prompt')sqlite.exec("DELETE FROM records WHERE id='user-1'");
+ if(variant==='forgotten answer')sqlite.exec("DELETE FROM records WHERE id='answer-1'");
+ if(variant==='changed role')sqlite.exec("UPDATE records SET data=json_set(data,'$.role','user') WHERE id='answer-1'");
+ if(variant==='changed capture')sqlite.exec("UPDATE records SET data=json_set(data,'$.taskCaptureId','capture-2') WHERE id='answer-1'");
+ if(variant==='moved prompt')sqlite.exec("UPDATE records SET created_at=created_at-1 WHERE id='user-1'");
+ const observed:string[]=[];
+ const result=await reconcileReplayFeedback('owner',ref,async(_,data)=>observed.push(data.messageId));
+ assert.deepEqual(observed,variant==='valid'?['user-1']:[]);
+ if(variant==='valid'){assert.equal(result?.status,'recorded');assert.equal(result?.created,false);}
+ else assert.deepEqual(result,{status:'failed',reason:variant.startsWith('forgotten')?'answer_forgotten':'pair_mismatch'});
+ assert.deepEqual(rows('task-outcome'),saved);
+ assert.deepEqual(rows('outcome-outbox'),[]);
+});
+
+for(const initial of ['new','duplicate','retry'] as const)for(const mutation of ['capture','role','content','time','prompt time'] as const)
+test('answer snapshot cannot change during observation: '+initial+' '+mutation,async t=>{
+ const {sqlite,rows}=fixture(t,{failOutcomeInserts:initial==='retry'?1:0}),{input,pair}=await seedAnswer(sqlite);
+ const ledger=learningStore(environment.DB as D1Database);
+ if(initial!=='new'){
+  const first=await ledger.recordAnswerOutcome('owner',input(1),pair(1));
+  assert.equal(first.status,initial==='retry'?'retryable':'recorded');
+  sqlite.exec("UPDATE records SET data=json_set(data,'$.nextAttemptAt',0) WHERE kind='outcome-outbox'");
+ }
+ const before=rows('task-outcome');
+ const db=environment.DB as {prepare:(sql:string)=>Statement},original=db.prepare;
+ let fired=false;
+ const change={
+  capture:"data=json_set(data,'$.taskCaptureId','capture-2')",
+  role:"data=json_set(data,'$.role','user')",
+  content:"data=json_set(data,'$.content.summary','Changed answer')",
+  time:'created_at=created_at+1','prompt time':'created_at=created_at-1',
+ }[mutation];
+ db.prepare=sql=>{
+  const stmt=original(sql);
+  return {...stmt,bind:(...args)=>{
+   if(!fired&&args.includes('capture-1')&&args.includes('task-capture')){
+    fired=true;sqlite.exec("UPDATE records SET "+change+" WHERE id='"+(mutation==='prompt time'?'user-1':'answer-1')+"'");
+   }
+   return stmt.bind(...args);
+  }};
+ };
+ t.after(()=>{db.prepare=original;});
+ const result=initial==='retry'?(await ledger.retryOutcomeOutbox('owner'))[0]:await ledger.recordAnswerOutcome('owner',input(1),pair(1));
+ assert.equal(fired,true);
+ assert.notEqual(result.status,'recorded');
+ assert.deepEqual(rows('task-outcome'),before);
+});
+
+
+test('outcome replay reports exactly one creation across concurrent recoveries',async t=>{
+ const {sqlite,rows}=fixture(t),{pair}=await seedAnswer(sqlite);
+ const ledger=learningStore(environment.DB as D1Database);
+ const results=await Promise.all(Array.from({length:4},()=>ledger.reconcileAnswerOutcome('owner',pair(1))));
+ assert.ok(results.every(r=>r.status==='recorded'));
+ assert.equal(rows('task-outcome').length,1);
+ assert.equal(results.filter(r=>r.created).length,1);
+ sqlite.exec("DELETE FROM records WHERE kind='task-capture'");
+ const prior=await ledger.reconcileAnswerOutcome('owner',pair(1));
+ assert.equal(prior.status,'recorded');
+ assert.equal(prior.created,false);
+});

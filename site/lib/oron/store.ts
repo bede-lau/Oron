@@ -56,22 +56,26 @@ export async function get(owner:string,kind:string,id:string):Promise<RecordItem
 /** Snapshot group boundaries before any await, including when a large response must split. */
 export async function getRecordGroups(owner:string,...groups:[string,readonly string[]][]):Promise<(RecordItem|null)[][]>{
  const keys=groups.map(([kind,ids])=>ids.map(id=>[kind,id] as const));
- const requested=keys.flat();
+ const rows=await readRecordRows(db(),owner,keys.flat());
+ let offset=0;
+ return keys.map(group=>group.map(()=>{const row=rows[offset++];return row?decodeRecord(row):null;}));
+}
+/** Positional reads with the original stored text for atomic dependency comparisons. */
+export async function readRecordRows(database:D1Database,owner:string,input:readonly (readonly [string,string])[]):Promise<(StoredRecordRow|null)[]>{
+ const requested=input.map(([kind,id])=>[kind,id] as const);
  // Only a combined response can split. Never retry a failed individual record.
  if(requested.length>48||requested.some(([,id])=>typeof id!=='string'))
-  return Promise.all(keys.map(group=>Promise.all(group.map(([kind,id])=>get(owner,kind,id)))));
- const rows=await splitRead(requested,async refs=>{
-  if(refs.length===1)return [await get(owner,...refs[0])];
+  return Promise.all(requested.map(async ([kind,id])=>getRecordRow(database,owner,kind,id)));
+ return splitRead(requested,async refs=>{
+  if(refs.length===1)return [await getRecordRow(database,owner,...refs[0])];
   const slots=refs.map((_,i)=>'('+i+',?,?)').join(',');
-  const {results}=await db().prepare(`WITH requested_groups(pos,kind,id) AS (VALUES ${slots})
+  const {results}=await database.prepare(`WITH requested_groups(pos,kind,id) AS (VALUES ${slots})
    SELECT wanted.pos,r.id,r.data,r.created_at,r.updated_at FROM requested_groups wanted
    CROSS JOIN records r ON r.id=wanted.id WHERE r.owner=? AND r.kind=wanted.kind`)
    .bind(...refs.flat(),owner).all<StoredRecordRow&{pos:number}>();
-  const bySlot=new Map(results.map(row=>[row.pos,decodeRecord(row)]));
+  const bySlot=new Map(results.map(row=>[row.pos,row]));
   return refs.map((_,i)=>bySlot.get(i)??null);
  });
- let offset=0;
- return keys.map(group=>group.map(()=>rows[offset++]));
 }
 /** Load positional row snapshots for one owner and kind, including exact stored JSON for guards. */
 export async function getManyRecordRows(database:D1Database,owner:string,kind:string,ids:readonly string[]):Promise<(StoredRecordRow|null)[]>{

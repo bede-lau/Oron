@@ -203,3 +203,33 @@ for(const mode of ['over limit','legacy ID'] as const)
   assert.equal(batches,0);
   assert.equal(points,ids.length);
  });
+
+test('D1 feedback binds both messages in one read, including when existing observations race',async t=>{
+ const f=await fixture(t),ledger=learningStore(f.adapter);
+ const pair={conversationId:'room',messageId:'reply',userMessageId:'question'};
+ const memoryIds=Array.from({length:7},(_,i)=>'memory-'+i);
+ await f.database.batch([
+  ...memoryIds.map(id=>f.insert(id,'{"title":"fixture", "n":2.0}','owner','memory')),
+  f.insert('question','{"role":"user", "conversationId":"room","content":"fixture"}','owner','message'),
+  f.insert('reply',JSON.stringify({role:'assistant',taskCaptureId:'capture',conversationId:'room',content:{summary:'done'},memoryIds}),'owner','message'),
+  f.insert('capture',JSON.stringify({conversationId:'room',expiresAt:Date.now()+60_000,memoryIds}),'owner','task-capture'),
+  f.database.prepare("UPDATE records SET created_at=18 WHERE id='reply'"),
+ ]);
+ const results=await Promise.all(Array.from({length:4},()=>ledger.reconcileAnswerOutcome('owner',pair)));
+ assert.ok(results.every(r=>r.status==='recorded'));
+ assert.equal(results.filter(r=>r.created).length,1);
+ assert.equal(await f.database.prepare("SELECT count(*) AS n FROM records WHERE kind='task-outcome'").first('n'),1);
+ f.trace.length=0;
+ const existing=await ledger.reconcileAnswerOutcome('owner',pair);
+ assert.equal(existing.status,'recorded');assert.equal(existing.created,false);
+ assert.equal(f.trace.length,1);
+ assert.ok(['question','reply','task-outcome'].every(k=>f.trace[0].bindings.includes(k)));
+ await f.database.prepare("DELETE FROM records WHERE kind='task-outcome'").run();
+ f.trace.length=0;
+ const first=await ledger.recordAnswerOutcome('owner',{taskCaptureId:'capture',result:'answered'},pair);
+ assert.equal(first.status,'recorded');
+ assert.equal(f.trace.filter(r=>r.bindings.includes('question')&&r.bindings.includes('reply')).length,1);
+ assert.equal(f.trace.filter(r=>r.op==='all'&&r.bindings.includes('memory')).length,2);
+ await f.database.prepare("UPDATE records SET owner='peer' WHERE id='question'").run();
+ assert.deepEqual(await ledger.reconcileAnswerOutcome('owner',pair),{status:'failed',reason:'answer_forgotten'});
+});

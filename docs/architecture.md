@@ -1130,3 +1130,7 @@ Appointment reviews use a separate synchronous lock through error handling and r
 ## Owner editor controls
 
 The owner editors compose `EditorInput`, `EditorTextarea` and `EditorHeading` from `site/app/oron-editor-fields.tsx`. Each field binds one controlled string to a labeled Base UI control and forwards native settings and refs. With no explicit ID, Base UI owns label association. Each page owns validation, busy state, review and requests. New text fields compose these controls locally. File selection and other controls with different event contracts keep their original primitives.
+
+## Outcome observation
+
+The store owns positional, owner-scoped row reads and bounded fallback. Learning owns message identity, role, conversation, capture and timestamp validation. It retains the original dependency text through the guarded write. A matching recorded outcome can resume observation after capture expiry. Only a successful first insert reports creation. The replay caller keeps its own terminal-state checks. Adding a provider or channel requires no new branch in the store, learning or replay code.

@@ -1530,3 +1530,9 @@ Reuse the exact JSON POST dispatcher for Tube fares and the existing admission h
 ## Share owner text controls while each page owns its edits
 
 A schema-driven form would also have to represent wiki review state, connection settings and source choices. Shared labeled inputs and close headings remove repeated event and accessibility wiring while leaving those decisions with the pages. The close button always uses button type. Adding an editor requires no change to provider policy, request handling or the shared field contract.
+
+## Preserve the exact message pair during outcome recording and replay
+
+A saved outcome identifies the answer, but that identity alone cannot establish that the supplied prompt still belongs to the recorded conversation. A second read of the answer while assembling evidence also allowed a newer message to replace the original bytes. Synthetic tests on 1fc05e613 triggered the observer on seven invalid replays and recorded five observations after changes to the pair.
+
+Expose the raw rows underlying the positional store reader so the learning store can validate both messages and keep their exact text and creation times through the insert. Retain owner and kind filters, positional ordering, the binding limit and response-size fallback. Apply the same pair checks to an existing outcome before allowing observation. Preserve valid outcomes after the short-lived task capture expires. Creating a new outcome still requires that capture and the existing evidence checks. The alternative of reloading every dependency for an already recorded answer would make recovery of valid historical observations depend on the capture lifetime. No change to model routing, receipt format, ledger schema or provider execution is required.

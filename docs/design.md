@@ -1493,3 +1493,15 @@ Mount each editor with synthetic data, edit through its visible labels, then exe
 | Enter a draft manually or from a URL | Preserve the field format, URL help, and saving lock. Closing the editor sends no request. |
 | Save a personal memory or edit a wiki note | Focus the title on opening. Preserve the details, reset review on edits and keep the note description associated. |
 | Configure Google with pending source tokens | Keep Google setup and token changes separate. Password controls retain their autocomplete settings. |
+
+## Outcome recording and recovery
+
+Read the message pair and the optional existing outcome together. Validate the pair before observation. Pin both message texts and creation times when recording a new outcome. After an insert conflict, revalidate the original pair against the persisted rows. A successful retry can finish observation without claiming creation again.
+
+| Boundary | Observable check | Extension point |
+| --- | --- | --- |
+| Positional store | Missing rows keep position, cross-owner rows remain absent, oversized responses split | Existing kind and ID tuples |
+| Learning and replay | Invalid pairs suppress observation, changed pairs fail guarded inserts and conflict recovery, matching pairs survive capture expiry | Existing message and evidence contracts |
+| D1 persistence | Four simultaneous recoveries produce one creator and a single outcome, mixed evidence stays batched | Existing database adapter |
+
+The generated cases live in calendar-routing-review.test.ts and store-get-many.test.ts. Provider selection, approval policy and the model loop have no dependency on these storage details.
