@@ -1526,3 +1526,7 @@ Tube and rail already supersede in-flight requests when the inputs change. Both 
 ## Keep student route checks in their observed order
 
 Reuse the exact JSON POST dispatcher for Tube fares and the existing admission helper for ledger operations, team selection and chat. Keep the Calendar file route separate because it accepts multipart bodies. Keep the check order and failure handling of each operation. Switching the order of the checks in a local ledger test changed 12 responses when a simulated permission changed while a grant check was in flight. Reuse the unchanged URL pathname when comparing exact paths, including trailing slashes.
+
+## Share owner text controls while each page owns its edits
+
+A schema-driven form would also have to represent wiki review state, connection settings and source choices. Shared labeled inputs and close headings remove repeated event and accessibility wiring while leaving those decisions with the pages. The close button always uses button type. Adding an editor requires no change to provider policy, request handling or the shared field contract.

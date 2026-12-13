@@ -2,8 +2,7 @@
 import Link from 'next/link';
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { EditorInput } from "./oron-editor-fields";
 import { Card } from "@/components/ui/card";
 import OronModelMetrics from "./oron-model-metrics";
 import OronHealth from "./oron-health";
@@ -45,16 +44,9 @@ function TokenField({ label, value, onChange, placeholder = "Leave blank to keep
   placeholder?: string;
 }) {
   return (
-    <Field>
-      <FieldLabel>{label}</FieldLabel>
-      <Input
-        type="password"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={placeholder}
-        autoComplete="new-password"
-      />
-    </Field>
+    <EditorInput label={label} value={value} onValue={onChange}
+      type="password" placeholder={placeholder} autoComplete="new-password"
+    />
   );
 }
 

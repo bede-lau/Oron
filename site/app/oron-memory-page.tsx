@@ -1,11 +1,9 @@
 "use client";
+import { EditorHeading, EditorInput, EditorTextarea } from "./oron-editor-fields";
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
-import { Archive, BookOpen, Database, FilePenLine, Inbox, Plus, Trash2, X } from "lucide-react";
+import { Archive, BookOpen, Database, FilePenLine, Inbox, Plus, Trash2 } from "lucide-react";
 import { FormEvent, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Wiki from "./oron-wiki";
 import MemoryProposals from "./oron-memory-proposals";
@@ -522,37 +520,15 @@ export default function Memory({
       />
       {adding && (
         <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={save}>
-          <div className="form-head">
-            <h2>{editingId ? "Edit memory" : "New memory"}</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setAdding(false)}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <Field>
-<FieldLabel>Title</FieldLabel>
-<Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="For example, travel preferences"
-              required
-              autoFocus
-            />
-          </Field>
-          <Field>
-<FieldLabel>Details</FieldLabel>
-<Textarea
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              placeholder="What should Oron remember?"
-              rows={4}
-              required
-            />
-          </Field>
+          <EditorHeading title={editingId ? "Edit memory" : "New memory"} onClose={() => setAdding(false)} />
+          <EditorInput label="Title"
+            value={title} onValue={setTitle}
+            placeholder="For example, travel preferences" required autoFocus
+          />
+          <EditorTextarea label="Details"
+            value={content} onValue={setContent}
+            placeholder="What should Oron remember?" rows={4} required
+          />
           <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"

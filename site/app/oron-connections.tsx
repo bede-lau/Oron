@@ -1,4 +1,5 @@
 "use client";
+import { EditorInput, EditorTextarea } from "./oron-editor-fields";
 import Link from "next/link";
 import { SourceStatus } from "@/components/oron/source-status";
 import { GoogleMark } from "@/components/oron/marks";
@@ -6,9 +7,6 @@ import { Form } from "@/components/ui/form";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "@/components/ui/collapsible";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import { Spinner as CossSpinner } from "@/components/ui/spinner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -134,29 +132,14 @@ export function GoogleConnection({
 
   const credentialFields = (
     <>
-      <Field>
-        <FieldLabel htmlFor="google-client-id">OAuth client ID</FieldLabel>
-        <Input
-          id="google-client-id"
-          type="text"
-          autoComplete="off"
-          value={clientId}
-          onChange={(event) => setClientId(event.target.value)}
-          placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com"
-          aria-describedby={helpId}
-        />
-      </Field>
-      <Field>
-        <FieldLabel htmlFor="google-client-secret">OAuth client secret</FieldLabel>
-        <Input
-          id="google-client-secret"
-          type="password"
-          autoComplete="new-password"
-          value={clientSecret}
-          onChange={(event) => setClientSecret(event.target.value)}
-          aria-describedby={helpId}
-        />
-      </Field>
+      <EditorInput id="google-client-id" label="OAuth client ID"
+        value={clientId} onValue={setClientId}
+        type="text" autoComplete="off" placeholder="000000000000-xxxxxxxx.apps.googleusercontent.com" aria-describedby={helpId}
+      />
+      <EditorInput id="google-client-secret" label="OAuth client secret"
+        value={clientSecret} onValue={setClientSecret}
+        type="password" autoComplete="new-password" aria-describedby={helpId}
+      />
       <div className="button-row">
         <Button variant="outline" size="default"
           type="button"
@@ -389,18 +372,10 @@ export function DraftGenerator({
           </p>
         </div>
       </div>
-      <Field>
-<FieldLabel htmlFor="draft-source-url">Form URL <span className="required-field">required</span></FieldLabel>
-<Input
-          id="draft-source-url"
-          type="url"
-          required
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          placeholder="https://luma.com/your-event"
-          aria-describedby="draft-url-hint"
-        />
-      </Field>
+      <EditorInput id="draft-source-url" label={<>Form URL <span className="required-field">required</span></>}
+        value={url} onValue={setUrl}
+        type="url" required placeholder="https://luma.com/your-event" aria-describedby="draft-url-hint"
+      />
       <div className="draft-generator-actions">
         {securePage ? <Button variant="outline" size="default" type="button" className="secondary-button" onClick={() => {
           setUrl(`${window.location.origin}/api/forms/pilot`);
@@ -419,17 +394,10 @@ export function DraftGenerator({
         Use the full link to the form you want to prepare for.
       </p>
       <div className="draft-field-group">
-        <Field>
-<FieldLabel htmlFor="draft-labels">Field names <span className="optional">optional</span></FieldLabel>
-<Textarea
-            id="draft-labels"
-            rows={3}
-            value={labelsText}
-            onChange={(event) => setLabelsText(event.target.value)}
-            placeholder={"Full name\nEmail\nWhat are you building?"}
-            aria-describedby="draft-fields-title"
-          />
-        </Field>
+        <EditorTextarea id="draft-labels" label={<>Field names <span className="optional">optional</span></>}
+          value={labelsText} onValue={setLabelsText}
+          rows={3} placeholder={"Full name\nEmail\nWhat are you building?"} aria-describedby="draft-fields-title"
+        />
         <p className="field-hint" id="draft-fields-title">Add one field name per line to guide the draft.</p>
       </div>
       <div className="button-row">

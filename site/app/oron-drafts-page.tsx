@@ -1,8 +1,8 @@
 "use client";
+import { EditorHeading, EditorInput, EditorTextarea } from "./oron-editor-fields";
 import ActionCenter from "./oron-actions";
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
@@ -238,49 +238,19 @@ export default function Drafts({
       <ActionCenter onNotice={onNotice} />
       {creating && (
         <Card className="p-5 gap-4"><Form className=" flex flex-col gap-4" onSubmit={create}>
-          <div className="form-head">
-            <h2>New form draft</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setCreating(false)}
-              disabled={saving}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
-          <Field>
-<FieldLabel>Draft name</FieldLabel>
-<Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="Luma event RSVP"
-              disabled={saving}
-              required
-              autoFocus
-            />
-          </Field>
-          <Field>
-<FieldLabel>Form URL</FieldLabel>
-<Input
-              type="url"
-              required
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              placeholder="https://…"
-              disabled={saving}
-            />
-          </Field>
-          <Field>
-<FieldLabel>Fields <span className="optional">one per line: Label: value</span></FieldLabel>
-<Textarea
-              rows={5}
-              value={fieldsText}
-              disabled={saving}
-              onChange={(event) => setFieldsText(event.target.value)}
-            />
-          </Field>
+          <EditorHeading title="New form draft" onClose={() => setCreating(false)} disabled={saving} />
+          <EditorInput label="Draft name"
+            value={title} onValue={setTitle}
+            placeholder="Luma event RSVP" disabled={saving} required autoFocus
+          />
+          <EditorInput label="Form URL"
+            value={url} onValue={setUrl}
+            type="url" required placeholder="https://…" disabled={saving}
+          />
+          <EditorTextarea label={<>Fields <span className="optional">one per line: Label: value</span></>}
+            value={fieldsText} onValue={setFieldsText}
+            rows={5} disabled={saving}
+          />
           <Button variant="default" size="default"
             className={`primary-button${saving ? " is-busy" : ""}`}
             type="submit"

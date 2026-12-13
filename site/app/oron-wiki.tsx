@@ -1,4 +1,5 @@
 "use client";
+import { EditorHeading, EditorInput, EditorTextarea } from "./oron-editor-fields";
 import { useConfirm, EmptyState } from "./oron-ui";
 import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
@@ -6,7 +7,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
 import ResearchPaper, { type PaperDraft, type PaperSaveResult } from "./oron-research-paper";
@@ -840,52 +840,19 @@ export default function Wiki({
 
       {selected && (
         <Card render={<div />} id="wiki-review-panel" className="inset-form wiki-review-card" role="region" aria-labelledby="wiki-review-title">
-          <div className="form-head">
-            <h2 id="wiki-review-title">Review note</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={closeEditor}
-              aria-label="Close note"
-              disabled={wikiBusy}
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
+          <EditorHeading id="wiki-review-title" title="Review note" closeLabel="Close note"
+            onClose={closeEditor} disabled={wikiBusy} />
           <p className="field-hint" id="wiki-review-context">
             Review and edit this note before Oron uses it. It draws on {selected.sourceIds.length} source{selected.sourceIds.length === 1 ? "" : "s"}.
           </p>
-          <Field>
-<FieldLabel htmlFor="wiki-note-title">Title</FieldLabel>
-<Input
-              id="wiki-note-title"
-              ref={titleInputRef}
-              value={selected.title}
-              onChange={(e) =>
-                setSelected({
-                  ...selected,
-                  title: e.target.value,
-                  reviewed: false,
-                })
-              }
-            />
-          </Field>
-          <Field>
-<FieldLabel htmlFor="wiki-note-content">Note</FieldLabel>
-<Textarea
-              id="wiki-note-content"
-              rows={10}
-              aria-describedby="wiki-review-context"
-              value={selected.content}
-              onChange={(e) =>
-                setSelected({
-                  ...selected,
-                  content: e.target.value,
-                  reviewed: false,
-                })
-              }
-            />
-          </Field>
+          <EditorInput id="wiki-note-title" label="Title" ref={titleInputRef}
+            value={selected.title}
+            onValue={title => setSelected({ ...selected, title, reviewed: false })}
+          />
+          <EditorTextarea id="wiki-note-content" label="Note" rows={10} aria-describedby="wiki-review-context"
+            value={selected.content}
+            onValue={content => setSelected({ ...selected, content, reviewed: false })}
+          />
           <div className="button-row">
             <Button variant="default" size="default"
               className={`primary-button${busyAction === "review" ? " is-busy" : ""}`}

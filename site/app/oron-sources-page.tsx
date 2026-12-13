@@ -1,11 +1,9 @@
 "use client";
+import { EditorHeading, EditorInput, EditorTextarea } from "./oron-editor-fields";
 import { Form } from "@/components/ui/form";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Field, FieldLabel } from "@/components/ui/field";
 import { Card } from "@/components/ui/card";
-import { Archive, Check, Link2, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Archive, Check, Link2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { FormEvent, lazy, Suspense, useState } from "react";
 import { GoogleSources } from "./oron-connections";
 import VaultSync from "./oron-vault-sync";
@@ -183,17 +181,7 @@ export default function Sources({
       <div className="source-status-strip"><Badge variant="outline" className="source-stat"><Archive size={13} aria-hidden="true" />{state.sources.length} connected</Badge><Badge variant="outline" className="source-stat"><Check size={13} aria-hidden="true" />{state.sources.filter((source) => source.status === "ready" || source.status === "stale").length} available to use</Badge>{state.sources.some((source) => source.status === "stale") && <Badge variant="outline" className="source-stat">{state.sources.filter((source) => source.status === "stale").length} saved copies need refresh</Badge>}<span>One shared knowledge library for chat and briefs</span></div>
       {open && (
         <Card className="p-5 gap-4"><Form className="source-form flex flex-col gap-4" onSubmit={add}>
-          <div className="form-head">
-            <h2>Add a source</h2>
-            <Button variant="ghost" size="icon"
-              type="button"
-              className="icon-button"
-              onClick={() => setOpen(false)}
-              aria-label="Close"
-            >
-              <X size={17} aria-hidden="true" />
-            </Button>
-          </div>
+          <EditorHeading title="Add a source" onClose={() => setOpen(false)} />
           <div className="provider-pills" role="group" aria-label="Source type">
             {(["note", "gmail", "drive", "calendar", "github", "notion"] as const).map((choice) => (
               <Button variant="ghost" size="default"
@@ -219,83 +207,60 @@ export default function Sources({
           </div>
           {provider === "note" ? (
             <>
-              <Field>
-<FieldLabel>Title</FieldLabel>
-<Input
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  placeholder="Notebook title"
-                  required
-                  autoFocus
-                />
-              </Field>
-              <Field>
-<FieldLabel>Notes</FieldLabel>
-<Textarea
-                  value={content}
-                  onChange={(event) => setContent(event.target.value)}
-                  rows={5}
-                  placeholder="Paste notes, links, or context…"
-                  required
-                />
-              </Field>
+              <EditorInput label="Title"
+                value={title} onValue={setTitle}
+                placeholder="Notebook title" required autoFocus
+              />
+              <EditorTextarea label="Notes"
+                value={content} onValue={setContent}
+                rows={5} placeholder="Paste notes, links, or context…" required
+              />
             </>
           ) : provider === "gmail" ? (
             <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-gmail-query">Gmail search</FieldLabel>
-                <Input id="source-gmail-query" value={gmailQuery} onChange={(event) => setGmailQuery(event.target.value)} placeholder="in:inbox" autoFocus />
-                <small className="field-hint">Use Gmail search operators to narrow the messages Oron imports.</small>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-gmail-labels">Label IDs <span className="optional">optional, comma-separated</span></FieldLabel>
-                <Input id="source-gmail-labels" value={gmailLabels} onChange={(event) => setGmailLabels(event.target.value)} placeholder="Label_123, Label_456" />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-gmail-days">Look back days</FieldLabel>
-                <Input id="source-gmail-days" type="number" inputMode="numeric" min={1} max={3650} value={gmailDays} onChange={(event) => setGmailDays(event.target.value)} />
-              </Field>
+              <EditorInput id="source-gmail-query" label="Gmail search"
+                value={gmailQuery} onValue={setGmailQuery}
+                placeholder="in:inbox" autoFocus
+                hint="Use Gmail search operators to narrow the messages Oron imports."
+              />
+              <EditorInput id="source-gmail-labels" label={<>Label IDs <span className="optional">optional, comma-separated</span></>}
+                value={gmailLabels} onValue={setGmailLabels}
+                placeholder="Label_123, Label_456"
+              />
+              <EditorInput id="source-gmail-days" label="Look back days"
+                value={gmailDays} onValue={setGmailDays}
+                type="number" inputMode="numeric" min={1} max={3650}
+              />
               {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Gmail." : "Connect or reconnect Google before importing Gmail."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : provider === "drive" ? (
             <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-drive-folder">Drive folder ID <span className="optional">optional, leave blank for recent files</span></FieldLabel>
-                <Input id="source-drive-folder" value={driveFolderId} onChange={(event) => setDriveFolderId(event.target.value)} placeholder="Folder ID from its Drive URL" autoFocus />
-                <small className="field-hint">Google Docs, text, Markdown, CSV and JSON files are included.</small>
-              </Field>
+              <EditorInput id="source-drive-folder" label={<>Drive folder ID <span className="optional">optional, leave blank for recent files</span></>}
+                value={driveFolderId} onValue={setDriveFolderId}
+                placeholder="Folder ID from its Drive URL" autoFocus
+                hint="Google Docs, text, Markdown, CSV and JSON files are included."
+              />
               {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Drive files." : "Connect or reconnect Google before importing Drive files."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : provider === "calendar" ? (
             <div className="source-selection-fields">
-              <Field>
-                <FieldLabel htmlFor="source-calendar-id">Calendar ID</FieldLabel>
-                <Input id="source-calendar-id" value={calendarId} onChange={(event) => setCalendarId(event.target.value)} placeholder="primary" autoFocus />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="source-calendar-days">Upcoming days</FieldLabel>
-                <Input id="source-calendar-days" type="number" inputMode="numeric" min={1} max={365} value={calendarDays} onChange={(event) => setCalendarDays(event.target.value)} />
-              </Field>
+              <EditorInput id="source-calendar-id" label="Calendar ID"
+                value={calendarId} onValue={setCalendarId}
+                placeholder="primary" autoFocus
+              />
+              <EditorInput id="source-calendar-days" label="Upcoming days"
+                value={calendarDays} onValue={setCalendarDays}
+                type="number" inputMode="numeric" min={1} max={365}
+              />
               <p className="field-hint">Calendar access is read-only. Existing Google connections must reconnect to grant Calendar access.</p>
               {!googleImportReady && <div className="source-access-note"><p>{googleLiveBlocked ? "Live Google access failed. Reconnect Google before importing Calendar." : "Connect or reconnect Google before importing Calendar events."}</p><Button type="button" variant="outline" size="default" className="secondary-button" onClick={() => onNavigate("settings", "settings-connections")}>Open Google settings</Button></div>}
             </div>
           ) : (
             <>
-              <Field>
-<FieldLabel htmlFor="source-repo">{provider === "github" ? "Repository" : "Page link"}</FieldLabel>
-<Input
-                  id="source-repo"
-                  value={repo}
-                  required
-                  onChange={(event) => setRepo(event.target.value)}
-                  placeholder={
-                    provider === "github"
-                      ? "owner/repository"
-                      : "Notion page URL or page ID"
-                  }
-                  autoFocus
-                />
-              </Field>
+              <EditorInput id="source-repo" label={provider === "github" ? "Repository" : "Page link"}
+                value={repo} onValue={setRepo}
+                required placeholder={provider === "github" ? "owner/repository" : "Notion page URL or page ID"} autoFocus
+              />
               {provider === "github" && <div className="source-selection-fields">
                 <fieldset className="source-option-group">
                   <legend>Include from this repository</legend>
@@ -303,28 +268,23 @@ export default function Sources({
                   <label><Checkbox checked={githubPulls} onCheckedChange={(checked) => setGithubPulls(checked === true)} /> Pull requests</label>
                   <label><Checkbox checked={githubReleases} onCheckedChange={(checked) => setGithubReleases(checked === true)} /> Releases</label>
                 </fieldset>
-                <Field>
-                  <FieldLabel htmlFor="source-github-query">Code search <span className="optional">optional</span></FieldLabel>
-                  <Input id="source-github-query" value={githubCodeQuery} onChange={(event) => setGithubCodeQuery(event.target.value)} placeholder="Search terms" />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="source-github-paths">Files to include <span className="optional">optional, comma-separated</span></FieldLabel>
-                  <Input id="source-github-paths" value={githubPaths} onChange={(event) => setGithubPaths(event.target.value)} placeholder="README.md, docs/guide.md" />
-                  <small className="field-hint">Select text files in the repository. Folders and binary files are skipped.</small>
-                </Field>
+                <EditorInput id="source-github-query" label={<>Code search <span className="optional">optional</span></>}
+                  value={githubCodeQuery} onValue={setGithubCodeQuery}
+                  placeholder="Search terms"
+                />
+                <EditorInput id="source-github-paths" label={<>Files to include <span className="optional">optional, comma-separated</span></>}
+                  value={githubPaths} onValue={setGithubPaths}
+                  placeholder="README.md, docs/guide.md"
+                  hint="Select text files in the repository. Folders and binary files are skipped."
+                />
               </div>}
               {provider === "notion" && <p className="field-hint">Oron reads this page and its nested pages where access permits. Share the page with your Notion integration first.</p>}
-              {(provider === "github" || provider === "notion") && <Field>
-<FieldLabel htmlFor="source-token">Access token <span className="optional">optional</span></FieldLabel>
-<Input
-                  id="source-token"
-                  type="password"
-                  value={token}
-                  onChange={(event) => setToken(event.target.value)}
-                  placeholder="Only used to connect this source"
-                  autoComplete="off"
+              {(provider === "github" || provider === "notion") && (
+                <EditorInput id="source-token" label={<>Access token <span className="optional">optional</span></>}
+                  value={token} onValue={setToken}
+                  type="password" placeholder="Only used to connect this source" autoComplete="off"
                 />
-              </Field>}
+              )}
             </>
           )}
           <Button variant="default" size="default"

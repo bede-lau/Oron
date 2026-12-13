@@ -1126,3 +1126,7 @@ The exact student JSON POST dispatcher accepts a lookup descriptor for operation
 The Tube and rail panels share the request generation and abort lifecycle in `useStudentRead`. Tube opts out of caching. Rail owns follow-up approval and checks the request generation before reporting an uncertain save. The hook neither retries a request nor interprets a receipt.
 
 Appointment reviews use a separate synchronous lock through error handling and reconciliation. The selected action supplies the review identity and revision. Cancellation and reschedule actions each require their own version and track unacknowledged approvals separately. Recovery retains its snapshot sequence check.
+
+## Owner editor controls
+
+The owner editors compose `EditorInput`, `EditorTextarea` and `EditorHeading` from `site/app/oron-editor-fields.tsx`. Each field binds one controlled string to a labeled Base UI control and forwards native settings and refs. With no explicit ID, Base UI owns label association. Each page owns validation, busy state, review and requests. New text fields compose these controls locally. File selection and other controls with different event contracts keep their original primitives.

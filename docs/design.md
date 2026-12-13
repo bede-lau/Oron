@@ -1482,3 +1482,14 @@ The automated roster cases live in site/tests/student-access-list.property.test.
 | Lose a booking, reschedule or cancellation response | Reconcile the matching review before allowing another approval. A cancellation receipt check must never repeat deletion. |
 
 Run the Tube fare, rail journey and three student appointment browser suites with synthetic providers alongside their endpoint tests.
+
+## Owner editor verification
+
+Mount each editor with synthetic data, edit through its visible labels, then exercise its close and save actions. Compare request data at the simulated transport.
+
+| Flow | Observable result |
+| --- | --- |
+| Switch among the six source types | Each selection retains the matching labels, input types, required flags, number bounds and provider payload. |
+| Enter a draft manually or from a URL | Preserve the field format, URL help, and saving lock. Closing the editor sends no request. |
+| Save a personal memory or edit a wiki note | Focus the title on opening. Preserve the details, reset review on edits and keep the note description associated. |
+| Configure Google with pending source tokens | Keep Google setup and token changes separate. Password controls retain their autocomplete settings. |
