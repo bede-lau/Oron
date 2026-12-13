@@ -1498,3 +1498,9 @@ Use one sparse action index for both active-sibling checks and replacement histo
 ## Share Settings controls without combining saves
 
 Reuse the Google editor inline during setup and inside Change credentials afterwards. Use the same eligibility check for keyboard and button submission. Keep provider credentials, pending source tokens and refresh state separate. Private controls accept labels, values and actions, with no change to provider or consent dispatch.
+
+## Keep first-match Calendar reads in chronological order
+
+A single ordered query can favor the owner-wide index over the sparse identity index. Sorting every result after checking eligibility would read malformed data beyond a valid first match. Instead, merge two ordered ranges for the exact identity and the compatibility bucket. Check the same action status and verified-removal rule as admission, after the merge. Keep the first eligible row in update and row ID order. This leaves draft admission, execution, provider APIs and the schema unchanged.
+
+The local Worker also evaluated a removal lookup on an unsent draft. An unrelated malformed action could therefore hide a valid earlier draft. Use an explicit status branch so cancellation evidence is consulted only for successful bookings. Preserve the complete removal proof for successes. Unknown, failed and cancelled actions remain ineligible. This changes no permission to dispatch.

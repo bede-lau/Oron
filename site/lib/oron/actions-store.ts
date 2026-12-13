@@ -13,7 +13,7 @@ import {isNoLocationWord} from './calendar-location';
 import {eventIdentity as canonicalEventIdentity} from './calendar-evidence.ts';
 import {calendarCancellationEventId,calendarCancellationTag,cancellationInterval} from './calendar-cancellation-provider';
 import {validTimeZone} from './schedule-time';
-import {activeCalendarSibling,CALENDAR_RESERVATION_HELD_MESSAGE,calendarReservationGuard,releaseUnclaimedCalendarIdentity,reservationRecordId,reserveCalendarIdentity,verifiedCalendarRemoval} from './calendar-reservations';
+import {activeCalendarSibling,firstCalendarSibling,CALENDAR_RESERVATION_HELD_MESSAGE,calendarReservationGuard,releaseUnclaimedCalendarIdentity,reservationRecordId,reserveCalendarIdentity,verifiedCalendarRemoval} from './calendar-reservations';
 
 type EvidenceSnapshot={memoryId:string;kind:string;id:string;raw:string};
 /** Durable, content-free evidence refs persisted on a draft (no raw source snapshot). */
@@ -135,7 +135,6 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
  async function row(owner:string,id:string){const r=await findRow(owner,id);if(!r)throw new ActionError(404,'Action not found.');return r;}
  const record=(r:Row):ActionRecord=>({...JSON.parse(r.data),id:r.id,createdAt:r.created_at,updatedAt:r.updated_at});
  const siblingPolicy=activeCalendarSibling('sibling');
- const calendarSiblingRow=(owner:string,key:string,except='')=>database.prepare(`SELECT sibling.* FROM records sibling WHERE ${siblingPolicy} ORDER BY sibling.updated_at,sibling.rowid LIMIT 1`).bind(owner,except,key,key).first<Row>();
  /** Durable recalled-message lineage of a draft (validated, never trusted blindly). */
  const lineageOf=(a:ActionRecord):ContextMessageRef[]=>{const value=(a as ActionRecord&{contextMessageRefs?:unknown}).contextMessageRefs;return Array.isArray(value)?value.flatMap(ref=>ref&&typeof ref==='object'&&typeof (ref as ContextMessageRef).id==='string'&&typeof (ref as ContextMessageRef).conversationId==='string'?[{id:(ref as ContextMessageRef).id,conversationId:(ref as ContextMessageRef).conversationId}]:[]):[];};
  const guards=(a:ActionRecord,owner:string)=>[JSON.stringify(a.sourceRevisions||[]),owner,now(),now(),JSON.stringify(a.memoryRevisions||[]),owner,JSON.stringify(a.wikiRevisions||[]),owner];
@@ -283,7 +282,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   // A same-key retry replays its own matching draft first; only a distinct active sibling is a duplicate.
   const existing=key===undefined?null:await database.prepare("SELECT * FROM records WHERE owner=? AND kind='action' AND id=?").bind(owner,id).first<Row>();
   if(!existing&&eventIdentity){
-   const sibling=await calendarSiblingRow(owner,eventIdentity.key,id);
+   const sibling=await firstCalendarSibling(database,owner,eventIdentity.key,id);
    // An unattempted sibling whose own provenance no longer holds can never be approved; it is superseded
    // (cancelled with the reason, same conditional-write discipline) and the fresh draft is inserted once more.
    if(sibling&&await supersedeStale(owner,sibling)){const retried=await insert();if(retried.meta.changes)return record({id,data:JSON.stringify(data),created_at:t,updated_at:t});}
@@ -365,7 +364,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
    }
   }else{delete data.eventIdentity;delete data.evidenceRefs;}
   try{return await update(owner,old,{...data,payload:next,status:'draft',revision:a.revision+1},undefined,false,true,turn,extra);}
-  catch(error){if(extra&&error instanceof ActionError&&await calendarSiblingRow(owner,String(extra.bindings[2]),id))throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);throw error;}
+  catch(error){if(extra&&error instanceof ActionError&&await firstCalendarSibling(database,owner,String(extra.bindings[2]),id))throw new ActionError(409,DUPLICATE_IDENTITY_MESSAGE);throw error;}
  }
  /**
   * Verify the destination for review. Passive re-inspection of an unchanged draft
@@ -557,7 +556,7 @@ export function actionsStore(database:D1Database,deps:ActionDependencies){
   return update(owner,old,{...JSON.parse(old.data),status:'cancelled',approval:undefined,revision:a.revision+1},undefined,false,false,turn);
  }
  async function findActiveCalendarSibling(owner:string,key:string){
-  const sibling=await calendarSiblingRow(owner,key);
+  const sibling=await firstCalendarSibling(database,owner,key);
   if(!sibling)return null;
   try{return await get(owner,sibling.id);}
   catch(error){if(error instanceof ActionError&&[404,409,503].includes(error.status))return null;throw error;}

@@ -1434,3 +1434,12 @@ Select a reviewed plan outside the active chat. Keep a second plan in that chat 
 | Settings | Require both Google fields for setup and either field for a change. Failure retains the fields for retry. Success clears sent credentials. Pending source tokens stay separate until their own save. | Historical workspace controls browser test verifies labels, masking, keyboard submission, retry, selective payloads and cleanup against an isolated API. |
 
 Extensions stay at the existing registration points. These changes neither add a provider nor change the tool contract. The Calendar store alone interprets reservation evidence. Private UI controls have no access to provider execution or approval.
+
+## First active Calendar copy
+
+| Operation | Preserved contract | Check |
+| --- | --- | --- |
+| Read, edit or reuse | Match the exact owner and event, exclude the current action, then choose the first eligible copy in update and row ID order. Avoid evaluating later malformed candidates before the first match. | Calendar identity index tests cover both bucket orders, ties, wrong owner, excluded and unreadable rows. Require two index searches without an intermediate sort. |
+| Review and cancellation | A draft, approval or executing action remains active. Only a successful booking needs a verified matching removal. | Local D1 covers all three pending states, then crosses wrong event, premature removal, unverified receipt, wrong account and an exact verified removal. |
+
+The action store calls the reservation module for reads. One shared predicate governs status and removal for admission and retrieval. Adding a provider does not require changing this read strategy. The adapter interface, model loop and execution authority stay unchanged.

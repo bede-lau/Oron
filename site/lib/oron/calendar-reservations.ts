@@ -27,10 +27,24 @@ export function verifiedCalendarRemoval(booking:BookingAlias){
 const matchesIdentity=(alias:'sibling'|'booked')=>
  `${calendarIdentityKey(alias+'.data')} IN ('',?) AND json_extract(${alias}.data,'$.eventIdentity.key')=?`;
 
+// D1 may evaluate the removal subquery eagerly inside a boolean expression.
+const activeCopy=`CASE json_extract(sibling.data,'$.status')
+ WHEN 'draft' THEN 1 WHEN 'approved' THEN 1 WHEN 'executing' THEN 1
+ WHEN 'succeeded' THEN NOT ${verifiedCalendarRemoval('sibling')} ELSE 0 END`;
+
 export const activeCalendarSibling=(alias:'sibling')=>`${alias}.owner=? AND ${alias}.kind='action' AND ${alias}.id<>?
- AND ${matchesIdentity(alias)}
- AND json_extract(${alias}.data,'$.status') IN ('draft','approved','executing','succeeded')
- AND NOT ${verifiedCalendarRemoval(alias)}`;
+ AND ${matchesIdentity(alias)} AND ${activeCopy}`;
+
+// Merge the two ordered ranges before checking JSON. A malformed row after the first
+// eligible match must never prevent that match. LIMIT -1 keeps the subquery ordered.
+const range=`SELECT *,rowid AS position FROM records WHERE owner=? AND kind='action' AND ${calendarIdentityKey()}=`;
+export function firstCalendarSibling(database:D1Database,owner:string,key:string,except=''){
+ return database.prepare(`SELECT id,data,created_at,updated_at FROM (
+   ${range}? UNION ALL ${range}'' ORDER BY updated_at,position LIMIT -1
+  ) sibling WHERE sibling.id<>? AND json_extract(sibling.data,'$.eventIdentity.key')=?
+  AND ${activeCopy} LIMIT 1`).bind(owner,key,owner,except,key)
+  .first<{id:string;data:string;created_at:number;updated_at:number}>();
+}
 // This exact pre-claim disposition is also present in legacy stranded rows.
 export const CALENDAR_RESERVATION_HELD_MESSAGE='Another approved copy of this event was already being added to your calendar, so this one was not sent. Check that event before trying again.';
 

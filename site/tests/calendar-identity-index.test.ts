@@ -48,3 +48,100 @@ test('Calendar identity lookup preserves active copies across migration, changes
   db.exec("DELETE FROM records WHERE id='row-2'");
   compare();
 });
+
+test('the first Calendar sibling uses both identity seeks and stops before later malformed rows', async t => {
+  const {actionsStore} = await import('../lib/oron/actions-store.ts');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const dir = new URL('../drizzle/', import.meta.url);
+  for (const file of readdirSync(dir).filter(file => file.endsWith('.sql')).sort())
+    db.exec(readFileSync(new URL(file, dir), 'utf8'));
+  const plans: string[] = [];
+  let selected: unknown;
+  const prepare = (query: string) => ({
+    bind: (...bindings: string[]) => ({
+      first: async () => {
+        if (query.includes('sibling')) plans.push(...db.prepare('EXPLAIN QUERY PLAN ' + query)
+          .all(...bindings).map(row => String(row.detail)));
+        const row = db.prepare(query).get(...bindings);
+        if (query.includes('sibling')) selected = row?.id;
+        return row ?? null;
+      },
+    }),
+  });
+  const store = actionsStore({prepare} as unknown as D1Database, {
+    connection: async () => {throw new Error('unexpected connection');},
+    execute: async () => {throw new Error('unexpected send');},
+    reconcile: async () => null,
+  });
+  assert.equal(await store.findActiveCalendarSibling('owner','event'), null);
+  const seeks = plans.filter(detail => detail.includes('records_calendar_identity') && detail.includes('<expr>='));
+  const add = db.prepare("INSERT INTO records VALUES (?,?,'action',?,1,?)");
+  const matching = JSON.stringify({eventIdentity:{key:'event'},status:'approved',payload:{kind:'calendar'}});
+  const legacy = "{eventIdentity:{key:'event'},status:'draft',payload:{kind:'calendar'}}";
+  async function expectFirst(id: string, data: string) {
+    const result = store.findActiveCalendarSibling('owner','event');
+    // SQLite can read JSON5. The store still rejects it during ordinary JSON hydration.
+    if (data === legacy) await assert.rejects(result, SyntaxError);
+    else assert.equal((await result)?.id, id);
+    assert.equal(selected, id);
+  }
+  for (const first of [matching,legacy]) for (const gap of [0,1]) {
+    db.exec('DELETE FROM records');
+    add.run('foreign','other','{broken',0);
+    add.run('unrelated','owner',matching.replace('event"', 'different"'),0);
+    add.run('first','owner',first,1);
+    add.run('second','owner',first===legacy?matching:legacy,1+gap);
+    add.run('invalid','owner','{broken',1+gap);
+    await expectFirst('first', first);
+    db.exec("DELETE FROM records WHERE id='first'");
+    await expectFirst('second', first===legacy?matching:legacy);
+    db.exec("DELETE FROM records WHERE id='second'");
+    await assert.rejects(store.findActiveCalendarSibling('owner','event'),/malformed JSON/i);
+  }
+  assert.equal(seeks.length, 2, plans.join('\n'));
+  assert.ok(!plans.some(detail => detail.includes('TEMP B-TREE')));
+});
+
+test('D1 reads unattempted Calendar copies without inspecting unrelated removal records', async t => {
+  const {Miniflare} = await import('miniflare');
+  const {actionsStore} = await import('../lib/oron/actions-store.ts');
+  const worker = new Miniflare({modules:true, script:'export default {fetch(){throw Error("no outbound")}}', d1Databases:['DB']});
+  t.after(() => worker.dispose());
+  const db = await worker.getD1Database('DB');
+  const dir = new URL('../drizzle/', import.meta.url);
+  for (const file of readdirSync(dir).filter(file => file.endsWith('.sql')).sort()) {
+    const sql = readFileSync(new URL(file, dir), 'utf8').split('--> statement-breakpoint');
+    await db.batch(sql.map(s => s.trim()).filter(Boolean).map(s => db.prepare(s)));
+  }
+  const store = actionsStore(db as unknown as D1Database, {
+    connection: async () => {throw new Error('unexpected connection');},
+    execute: async () => {throw new Error('unexpected send');},
+    reconcile: async () => null,
+  });
+  const add = db.prepare("INSERT INTO records VALUES (?,'owner','action',?,1,?)");
+  const action = {eventIdentity:{key:'event'}, payload:{kind:'calendar',calendarId:'primary'}};
+  const find = () => store.findActiveCalendarSibling('owner','event');
+  await db.batch([add.bind('active',JSON.stringify({...action,status:'draft'}),1),add.bind('invalid','{bad',2)]);
+  for (const status of ['draft','approved','executing']) {
+    await db.prepare("UPDATE records SET data=? WHERE id='active'").bind(JSON.stringify({...action,status})).run();
+    assert.equal((await find())?.status,status);
+  }
+  await db.prepare("DELETE FROM records WHERE id='invalid'").run();
+  const approval = {accountId:'calendar@example.test'};
+  const receipt = {provider:'calendar', verified:true, externalId:'verified'};
+  const booked = {...action,status:'succeeded',approval,receipt,executionStartedAt:3};
+  await db.prepare("UPDATE records SET data=? WHERE id='active'").bind(JSON.stringify(booked)).run();
+  assert.equal((await find())?.id,'active');
+  for (const [eventId,started,verified,account] of [
+    ['different',4,true,approval.accountId],['verified',2,true,approval.accountId],
+    ['verified',4,false,approval.accountId],['verified',4,true,'wrong'],['verified',4,true,approval.accountId],
+  ] as const) {
+    const removal = {payload:{kind:'calendar-cancel',eventId},status:'succeeded',executionStartedAt:started,
+      receipt:{...receipt,verified},approval:{accountId:account}};
+    await add.bind('removal',JSON.stringify(removal),5).run();
+    const removed = eventId===receipt.externalId && started>=3 && verified && account===approval.accountId;
+    assert.equal((await find())?.id,removed?undefined:'active');
+    await db.prepare("DELETE FROM records WHERE id='removal'").run();
+  }
+});
