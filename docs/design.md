@@ -1443,3 +1443,21 @@ Extensions stay at the existing registration points. These changes neither add a
 | Review and cancellation | A draft, approval or executing action remains active. Only a successful booking needs a verified matching removal. | Local D1 covers all three pending states, then crosses wrong event, premature removal, unverified receipt, wrong account and an exact verified removal. |
 
 The action store calls the reservation module for reads. One shared predicate governs status and removal for admission and retrieval. Adding a provider does not require changing this read strategy. The adapter interface, model loop and execution authority stay unchanged.
+
+## Personal reply review after queue admission
+
+| Stage | Observable result in the bridge fixture |
+| --- | --- |
+| WhatsApp image admitted with generation paused | Background work is registered and the bridge receives its response. No review or contact message has been sent. |
+| Processing settles before inspection | Exactly one review is bound to the draft. A duplicate event creates no second review. Only the matching approval makes the reply claimable. |
+| Restart, rejection or edit | An uncertain receipt cannot repeat the send. A rejected or superseded draft never sends. Wait for outstanding work before resetting the fixture. |
+
+## Calendar removal evidence
+
+| Stored evidence | Expected outcome |
+| --- | --- |
+| Missing booking start with an otherwise verified receipt | Compare the removal start with the original update time, including equality. |
+| Missing removal start, invalid timestamp or numeric verification flag | Keep the original action active and refuse another create or transfer. |
+| Wrong event or account, or matching identifiers with invalid types | Preserve the hold even if the two stored representations compare equal in SQLite. |
+
+The store suite mutates one proof condition at a time after a simulated successful booking. Local D1 crosses five booking starts with ten removal starts. Both use the same action store as the user-facing workflow.

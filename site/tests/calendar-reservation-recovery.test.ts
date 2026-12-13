@@ -417,3 +417,33 @@ test('a cancellation committed just before acquisition prevents reuse of the rem
   assert.deepEqual(result, {status:'claimed', executionId:booked.executionId + ':replacement:next'});
   assert.equal(f.sent.length, 1);
 });
+
+for (const [label, changes] of [
+  ['text time', [['removal','$.executionStartedAt','yesterday']]],
+  ['array time', [['removal','$.executionStartedAt',[]]]],
+  ['object time', [['removal','$.executionStartedAt',{}]]],
+  ['unsafe time', [['removal','$.executionStartedAt',Number.MAX_SAFE_INTEGER + 1]]],
+  ['boolean start', [['booking','$.executionStartedAt',true]]],
+  ['numeric removal flag', [['removal','$.receipt.verified',1]]],
+  ['numeric booking flag', [['booking','$.receipt.verified',1]]],
+  ['array account', [['booking','$.approval.accountId',[]],['removal','$.approval.accountId',[]]]],
+  ['numeric provider ID', [['booking','$.receipt.externalId',42],['removal','$.receipt.externalId',42],['removal','$.payload.eventId',42]]],
+] as const) {
+  test(`invalid Calendar cancellation proof preserves duplicate protection: ${label}`, async t => {
+    const f = fixture(t);
+    const original = await f.review();
+    const booked = await f.store.execute(owner, original.id, original.revision);
+    seedVerifiedRemoval(f.sqlite, booked);
+    const change = f.sqlite.prepare("UPDATE records SET data=json_set(data,?,json(?)) WHERE id=?");
+    for (const [which,path,value] of changes) {
+      assert.equal(change.run(path, JSON.stringify(value), which === 'booking' ? booked.id : 'verified-removal').changes, 1);
+    }
+    const hold = f.reservation();
+    const key = booked.eventIdentity!.key;
+    assert.equal((await f.store.findActiveCalendarSibling(owner, key))?.id, booked.id);
+    await assert.rejects(f.store.create(owner,calendar), /booked copy of this event already exists/);
+    assert.equal((await reserveCalendarIdentity(f.database, owner, {...hold, actionId:'replacement'})).status,'held');
+    assert.deepEqual(f.reservation(),hold);
+    assert.deepEqual(f.sent,[booked.executionId]);
+  });
+}

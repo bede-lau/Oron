@@ -1504,3 +1504,11 @@ Reuse the Google editor inline during setup and inside Change credentials afterw
 A single ordered query can favor the owner-wide index over the sparse identity index. Sorting every result after checking eligibility would read malformed data beyond a valid first match. Instead, merge two ordered ranges for the exact identity and the compatibility bucket. Check the same action status and verified-removal rule as admission, after the merge. Keep the first eligible row in update and row ID order. This leaves draft admission, execution, provider APIs and the schema unchanged.
 
 The local Worker also evaluated a removal lookup on an unsent draft. An unrelated malformed action could therefore hide a valid earlier draft. Use an explicit status branch so cancellation evidence is consulted only for successful bookings. Preserve the complete removal proof for successes. Unknown, failed and cancelled actions remain ineligible. This changes no permission to dispatch.
+
+## Observe personal inbox reviews after background processing
+
+The bridge can finish an upsert between draft persistence and the simulated review call. Delaying the fixture's review by 50, 150 or 300 ms reproduced a count of zero at the first assertion. Retain the service's asynchronous acknowledgement and register the test's observer through the existing Worker callback. Hold generation through acknowledgement, then wait for registered processing before inspecting the draft or counting duplicate reviews. This makes the ordering explicit without choosing a sleep duration or changing runtime delivery.
+
+## Require typed proof before releasing a Calendar booking
+
+SQLite can compare a JSON string or container as later than a numeric start, and JSON number 1 can pass a test intended for boolean true. On synthetic persisted rows, all nine malformed proofs hid an existing booking. Eight allowed another explicitly reviewed create to reach a simulated provider. Require a boolean verification flag and nonempty text for event and account identifiers on both receipts. Compare safe integer millisecond times. Only a booking with no stored start may use the legacy row update time. Keep the shared rule in Calendar reservations so retrieval, draft admission and reservation transfer agree.

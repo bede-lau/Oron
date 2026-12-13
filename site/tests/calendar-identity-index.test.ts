@@ -144,4 +144,19 @@ test('D1 reads unattempted Calendar copies without inspecting unrelated removal 
     assert.equal((await find())?.id,removed?undefined:'active');
     await db.prepare("DELETE FROM records WHERE id='removal'").run();
   }
+
+  // Legacy bookings without a start use updated_at. An invalid start cannot
+  // fall back to that timestamp, and no removal can omit its start.
+  for (const original of [undefined, null, true, 3, '3'] as const) {
+    await db.prepare("UPDATE records SET data=?,updated_at=3 WHERE id='active'")
+      .bind(JSON.stringify({...booked,executionStartedAt:original})).run();
+    for (const started of [undefined, null, false, 2, 3, 4, '4', [], {}, Number.MAX_SAFE_INTEGER+1]) {
+      const removal = {payload:{kind:'calendar-cancel',eventId:receipt.externalId},status:'succeeded',
+        executionStartedAt:started,receipt,approval};
+      await add.bind('removal',JSON.stringify(removal),5).run();
+      const valid = (original === undefined || original === 3) && (started === 3 || started === 4);
+      assert.equal((await find())?.id,valid?undefined:'active',JSON.stringify({original,started}));
+      await db.prepare("DELETE FROM records WHERE id='removal'").run();
+    }
+  }
 });

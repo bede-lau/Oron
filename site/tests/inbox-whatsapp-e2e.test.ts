@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { after, beforeEach } from 'node:test';
+import test, { after, afterEach, beforeEach } from 'node:test';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import os from 'node:os';
@@ -77,12 +77,20 @@ runtimeEnv.BUCKET = {
   delete: async (key: string) => { blobs.delete(key); },
 };
 const inbox = ownerInbox();
+const scheduled: Promise<unknown>[] = [];
+let generationGate: Promise<void> | undefined;
+async function settleInbox() { await Promise.all(scheduled.splice(0)); }
+afterEach(settleInbox);
 
 beforeEach(async () => {
   sqlite.exec('DELETE FROM records; DELETE FROM keys;');
   runtimeEnv.DB = database; blobs = new Map(); telegramCalls = []; whatsappSends = []; nextTelegramMessageId = 500;
   throwOnWhatsAppSend = false; failNextAck = false;
-  (globalThis as Record<string, unknown>).__oronGenerateInboxE2EDraft = async (_owner: string, event: { text: string }) => ({ text: `Approved response to: ${event.text}`, needsInput: null, citations: [], evidence: [], connectionGuards: [], expiresAt: Date.now() + 60_000 });
+  generationGate = undefined;
+  (globalThis as Record<string, unknown>).__oronGenerateInboxE2EDraft = async (_owner: string, event: { text: string }) => {
+    await generationGate;
+    return { text: `Approved response to: ${event.text}`, needsInput: null, citations: [], evidence: [], connectionGuards: [], expiresAt: Date.now() + 60_000 };
+  };
   await saveSettings(OWNER, { telegramToken: await seal(TOKEN, OWNER), telegramChatId: OWNER_CHAT, telegramUserId: OWNER_USER });
   await inbox.configure(OWNER, true);
   await handleInboxTelegramUpdate(OWNER, { business_connection: { id: BUSINESS_ID, user: { id: Number(OWNER_USER) }, user_chat_id: Number(OWNER_CHAT), is_enabled: true, rights: { can_reply: true } } });
@@ -97,7 +105,7 @@ function runtime(spool: InstanceType<typeof LocalSpool>, sessionId: string) {
     spool, sessionId,
     request: async (endpoint: string, body: Record<string, unknown>) => {
       if (endpoint === 'ack' && failNextAck) { failNextAck = false; throw new Error('temporary service outage before receipt reached backend'); }
-      return await inboxServiceRequest(OWNER, new Request(`https://oron.test/api/service/inbox/${endpoint}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), endpoint) as Record<string, unknown>;
+      return await inboxServiceRequest(OWNER, new Request(`https://oron.test/api/service/inbox/${endpoint}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), endpoint, { waitUntil: work => scheduled.push(work) }) as Record<string, unknown>;
     },
     sendMessage: async (chatId: string, message: Record<string, unknown>) => {
       whatsappSends.push({ chatId, message });
@@ -115,6 +123,7 @@ async function connectBridge(spool: InstanceType<typeof LocalSpool>, sessionId: 
   const bridge = runtime(spool, sessionId); bridge.setIdentity(WA_ACCOUNT); await bridge.connected(); return bridge;
 }
 async function getDraft(messageId: string) {
+  await settleInbox();
   const drafts = await inbox.list(OWNER); const draft = drafts.find(value => value.event.messageId === messageId);
   assert.ok(draft, `draft for ${messageId} should exist`); return draft;
 }
@@ -128,12 +137,21 @@ test('WhatsApp notify with image waits for exact Telegram approval, then sends a
   const bridge = await connectBridge(spool, sessionId);
   const event = incoming('wa-in-1', 'Please review this image', true);
   (bridge as unknown as { imageFor: (message: unknown) => Promise<{ mimeType: string; data: Buffer }> }).imageFor = async () => ({ mimeType: 'image/jpeg', data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) });
-  await bridge.onUpsert('notify', [event]);
+  // Queue admission can finish while the review is still waiting on generation.
+  const gate = Promise.withResolvers<void>();
+  generationGate = gate.promise;
+  try {
+    await bridge.onUpsert('notify', [event]);
+    assert.ok(scheduled.length > 0, 'background work is registered before acknowledgement');
+    assert.equal(telegramCalls.filter(call => call.method === 'sendMessage').length, 0);
+    assert.equal(whatsappSends.length, 0);
+  } finally { gate.resolve(); }
   let draft = await getDraft('wa-in-1');
   assert.equal(draft.status, 'draft'); assert.ok(draft.event.image); assert.equal(draft.event.image.data, '');
   assert.equal(whatsappSends.length, 0, 'the contact receives nothing before the owner decision');
   assert.equal(telegramCalls.filter(call => call.method === 'sendMessage' && !call.body.business_connection_id).length, 1, 'one Telegram review is shown');
   await bridge.onUpsert('notify', [event]);
+  await settleInbox();
   assert.equal(telegramCalls.filter(call => call.method === 'sendMessage' && !call.body.business_connection_id).length, 1, 'duplicate WhatsApp notification does not create a second review');
   await bridge.pump(); assert.equal(whatsappSends.length, 0);
 

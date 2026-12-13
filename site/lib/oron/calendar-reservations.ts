@@ -3,24 +3,34 @@ import type { ActionRecord } from './action-types';
 
 /** Duplicate protection for one owner-scoped Calendar identity, including verified replacements. */
 type BookingAlias='booked'|'sibling';
+// SQLite equates JSON true with 1 and sorts text after numbers. Check the
+// stored JSON types before accepting a receipt or comparing execution times.
+const verifiedEvent=(row:BookingAlias|'removal')=>`
+  json_extract(${row}.data,'$.status')='succeeded'
+  AND json_extract(${row}.data,'$.receipt.provider')='calendar'
+  AND json_type(${row}.data,'$.receipt.verified')='true'
+  AND json_type(${row}.data,'$.approval.accountId')='text'
+  AND trim(json_extract(${row}.data,'$.approval.accountId'))<>''
+  AND json_type(${row}.data,'$.receipt.externalId')='text'
+  AND trim(json_extract(${row}.data,'$.receipt.externalId'))<>''`;
+const startTime=(row:BookingAlias|'removal')=>`(CASE
+  ${row==='removal'?'':`WHEN json_type(${row}.data,'$.executionStartedAt') IS NULL THEN ${row}.updated_at`}
+  WHEN json_type(${row}.data,'$.executionStartedAt')='integer' THEN json_extract(${row}.data,'$.executionStartedAt') END)`;
+
 export function verifiedCalendarRemoval(booking:BookingAlias){
  return `COALESCE((
   json_extract(${booking}.data,'$.payload.kind')='calendar'
   AND json_extract(${booking}.data,'$.payload.calendarId')='primary'
-  AND json_extract(${booking}.data,'$.status')='succeeded'
-  AND json_extract(${booking}.data,'$.receipt.provider')='calendar'
-  AND json_extract(${booking}.data,'$.receipt.verified')=1
-  AND COALESCE(json_extract(${booking}.data,'$.approval.accountId'),'')<>''
-  AND COALESCE(json_extract(${booking}.data,'$.receipt.externalId'),'')<>''
+  AND ${verifiedEvent(booking)}
+  AND ${startTime(booking)} BETWEEN 0 AND 9007199254740991
   AND EXISTS (SELECT 1 FROM records removal WHERE removal.owner=${booking}.owner AND removal.kind='action'
     AND json_extract(removal.data,'$.payload.kind')='calendar-cancel'
-    AND json_extract(removal.data,'$.status')='succeeded'
-    AND json_extract(removal.data,'$.receipt.provider')='calendar'
-    AND json_extract(removal.data,'$.receipt.verified')=1
+    AND ${verifiedEvent('removal')}
     AND json_extract(removal.data,'$.receipt.externalId')=json_extract(${booking}.data,'$.receipt.externalId')
+    AND json_type(removal.data,'$.payload.eventId')='text'
     AND json_extract(removal.data,'$.payload.eventId')=json_extract(${booking}.data,'$.receipt.externalId')
     AND json_extract(removal.data,'$.approval.accountId')=json_extract(${booking}.data,'$.approval.accountId')
-    AND json_extract(removal.data,'$.executionStartedAt')>=COALESCE(json_extract(${booking}.data,'$.executionStartedAt'),${booking}.updated_at))
+    AND ${startTime('removal')} BETWEEN ${startTime(booking)} AND 9007199254740991)
  ),0)`;
 }
 
