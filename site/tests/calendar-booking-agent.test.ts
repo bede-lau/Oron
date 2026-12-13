@@ -755,11 +755,23 @@ test('R14 payload invalidated: source revoke + memory forget after the draft loa
  const db=environment.DB as {prepare:(sql:string)=>Statement};const prepare=db.prepare;let fired=0,loadedPayload=false;
  db.prepare=(sql:string)=>{const statement=prepare(sql);
   if(/^SELECT \* FROM records a WHERE a\.owner=\? AND a\.kind='action'/.test(sql)){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const all=bound.all;bound.all=async()=>{const result=await all();if(result.results.some(row=>String(row.id)===f.actionId&&String(row.data).includes(SECRET_NOTES)))loadedPayload=true;return result;};return bound;};}
-  if(sql==='SELECT * FROM records WHERE owner=? AND kind=? AND id=?'){const bind=statement.bind;statement.bind=(...values)=>{const bound=bind(...values);const first=bound.first;bound.first=async()=>{
-   if(loadedPayload&&!fired&&values[1]==='source'&&values[2]==='team-source'){fired++;
-    f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='team-source'").run();
-    f.sqlite.prepare("DELETE FROM records WHERE id='mem-1'").run();}
-   return first();};return bound;};}
+  const grouped=sql.startsWith('WITH requested_groups');
+  if(grouped||sql==='SELECT * FROM records WHERE owner=? AND kind=? AND id=?'){
+   const bind=statement.bind;
+   statement.bind=(...values)=>{
+    const bound=bind(...values);
+    const beforeRead=()=>{
+     const source=grouped?values.some((v,i)=>i%2===0&&v==='source'&&values[i+1]==='team-source'):values[1]==='source'&&values[2]==='team-source';
+     if(!loadedPayload||fired||!source)return;
+     fired++;
+     f.sqlite.prepare("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='team-source'").run();
+     f.sqlite.prepare("DELETE FROM records WHERE id='mem-1'").run();
+    };
+    if(grouped){const all=bound.all;bound.all=async()=>{beforeRead();return all();};}
+    else{const first=bound.first;bound.first=async()=>{beforeRead();return first();};}
+    return bound;
+   };
+  }
   return statement;};
  t.after(()=>{db.prepare=prepare;});
  const reply=await ask('owner',OMIT,false,undefined,f.conversationId).catch((error:Error)=>error);

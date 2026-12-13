@@ -1907,3 +1907,40 @@ test('encoded public-watch IDs work in the watch control routes', async t => {
   assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(watchId),undefined);
   assert.equal(sqlite.prepare('SELECT id FROM records WHERE id=?').get(sourceId),undefined);
 });
+
+for(const change of ['none','revoked','revised','forgotten','reparented','removed conversation'] as const)
+ test('grouped receipt reads recheck evidence at disclosure: '+change,async t=>{
+  const {insert,sqlite,onceBeforeRead}=fixture(t);
+  const input={owner:'owner',conversationId:'live-chat',key:'group-read',requestHash:'h',channel:'web'} as const;
+  for(const id of ['live-chat','recalled'])insert(id,'conversation',{title:id,messageCount:0});
+  insert('earlier','message',{role:'user',conversationId:'recalled',content:'Synthetic context'});
+  const sourceRevisions=['first','last'].map(id=>({id,revision:1}));
+  for(const {id} of sourceRevisions)insert(id,'source',{provider:'notion',status:'ready',revision:1});
+  const result=await executeTurn(input,async fence=>{
+   const saved=await conversationStore(db()).append('owner',input.conversationId,'Use both sources',savedReply,
+    {sourceRevisions,contextMessageRefs:[{id:'earlier',conversationId:'recalled'}]},[],undefined,fence);
+   assert.ok(saved);
+   return {...saved,reply:savedReply};
+  });
+  assert.equal(result.kind,'completed');
+  const record=await readTurn('owner','agent-run:owner:group-read');
+  assert.ok(record);
+  assert.ok(await turnReceipt('owner',record));
+  const prepare=db().prepare.bind(db());
+  let reads=0,closed=false;
+  t.mock.method(db(),'prepare',(sql:string)=>{
+   if(sql.startsWith('WITH requested_groups'))reads++;
+   return prepare(sql);
+  });
+  onceBeforeRead(sql=>sql.includes('AS privacyRevision FROM records c'),()=>{
+   closed=true;
+   if(change==='revoked')sqlite.exec("UPDATE records SET data=json_set(data,'$.accessStatus','revoked') WHERE id='last'");
+   if(change==='revised')sqlite.exec("UPDATE records SET data=json_set(data,'$.revision',2) WHERE id='first'");
+   if(change==='forgotten')sqlite.exec("DELETE FROM records WHERE id='earlier'");
+   if(change==='reparented')sqlite.exec("UPDATE records SET data=json_set(data,'$.conversationId','live-chat') WHERE id='earlier'");
+   if(change==='removed conversation')sqlite.exec("DELETE FROM records WHERE id='recalled'");
+  });
+  assert.equal(Boolean(await turnReceipt('owner',record)),change==='none');
+  assert.ok(closed);
+  assert.equal(reads,3,'receipt pair, source dependencies, and recalled context each use one read');
+ });

@@ -1090,3 +1090,7 @@ The private goal writer combines its scope, version, capacity, channel and origi
 ## Draft from a selected commitment
 
 The router offers prepare_commitment_task only for a current owner selection. The adapter resolves its confirmation, title, date and original evidence in storage. Both draft creation and the chat acknowledgement check the source and ownership. Execution requires a persisted review, the same open commitment and the original source and account. The existing Google Tasks action handles destination inspection, approval and reconciliation. An optional completion watch binds to the stored normalized payload and exact provider task. A review-only link can reopen the draft across chats and grants no background read. A fresh request can replace an unexecuted, cancelled task.
+
+### Mixed record groups for verified turns
+
+The store resolves submitted groups of kinds and IDs under one owner, returning the original group shape with nulls for missing or foreign records. Separate duplicate slots have independent decoded objects. Groups of 2 through 48 valid references share one indexed read with at most 97 parameters. Singletons, larger requests and legacy untyped IDs retain point reads. No data passes between requests. The agent and receipt reader remain responsible for eligibility and exact revision checks. The closing SQL snapshot still checks every dependency.

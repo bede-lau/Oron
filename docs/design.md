@@ -1413,3 +1413,7 @@ Review → confirm → check the version and the current database time at insert
 ## From a promise to a reviewed Google Task
 
 After confirmation or an explicit status lookup, ask to put that commitment in Google Tasks. Show a single review for the default list, with the saved title and due date and no private notes. Only start tracking when asked. Task creation leaves the promise open until a separate read proves completion. Exercise signed web requests with simulated Gmail, Notion, Drive and Tasks, including changed access, stale selections, missing reviews, repeat approvals, cross-chat duplicates, revoked tracking and expired credentials. Check all four tracking choices across cancellation and redrafting. Interrupt review storage and retry with one draft.
+
+### Verify mixed record reads
+
+After model work, check sources, memories and wiki references together, preserving their order. On replay, resolve the conversation and both messages before reading dependencies, then check recalled messages and their conversations together. Preserve the single final read that guards disclosure. Compare results with point reads in local D1 for foreign owners, mixed kinds, missing and duplicate rows, malformed text, empty groups and the binding limit. Mutate the caller array during the read, inject an aggregate size failure and verify other failures propagate. Compare signed compiled replies and durable outcomes before evaluating latency.

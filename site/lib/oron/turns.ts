@@ -17,7 +17,7 @@ import {sourceExpiryIsCurrent,sourceExpiryIsCurrentSql} from './source-expiry';
  *   process-local timers for durability; an abandoned queued turn expires.
  */
 import {HttpError} from './auth';
-import {db,get,put,type RecordItem} from './store';
+import {db,get,getRecordGroups,put,type RecordItem} from './store';
 import {normalizeAssistantReply} from './format';
 import {isSourceEligible} from './knowledge';
 import {readContextMessageRefs,type Conversation} from './conversations';
@@ -277,24 +277,20 @@ function revisions(value:unknown):SourceRevisionRef[]{
   return value.flatMap(item=>isRecord(item)&&typeof item.id==='string'?[item as SourceRevisionRef]:[]);
 }
 
+export function readTurnEvidence(owner:string,sourceIds:string[],memoryIds:string[],wikiIds:string[]){
+  return getRecordGroups(owner,['source',sourceIds],['memory',memoryIds],['wiki-page',wikiIds]);
+}
+
 /** Reconstruct a terminal receipt from current owner-scoped records. Replay is
  * subject to the same deletion, forget and source-revocation boundaries as chat. */
 export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnReceipt|null>{
   if(record.status!=='succeeded'||!record.messageId||!record.userMessageId)return null;
-  const [conversation,user,assistant]=await Promise.all([
-    get(owner,'conversation',record.conversationId),
-    get(owner,'message',record.userMessageId),
-    get(owner,'message',record.messageId),
-  ]);
+  const [[conversation],[user,assistant]]=await getRecordGroups(owner,['conversation',[record.conversationId]],['message',[record.userMessageId,record.messageId]]);
   if(!conversation||!user||!assistant||user.role!=='user'||assistant.role!=='assistant'||user.conversationId!==record.conversationId||assistant.conversationId!==record.conversationId)return null;
   const sourceRevisions=revisions(assistant.sourceRevisions);
   const sourceIds=[...new Set([...stringArray(assistant.sourceIds),...sourceRevisions.map(ref=>ref.id)])];
   const memoryIds=stringArray(assistant.memoryIds),wikiIds=stringArray(assistant.wikiIds);
-  const [sources,memories,wiki]=await Promise.all([
-    Promise.all(sourceIds.map(id=>get(owner,'source',id))),
-    Promise.all(memoryIds.map(id=>get(owner,'memory',id))),
-    Promise.all(wikiIds.map(id=>get(owner,'wiki-page',id))),
-  ]);
+  const [sources,memories,wiki]=await readTurnEvidence(owner,sourceIds,memoryIds,wikiIds);
   if(sources.some((source,index)=>!source||!isSourceEligible(source)||(()=>{
     const saved=sourceRevisions.find(ref=>ref.id===sourceIds[index]);
     return saved&&(!sourceRevisionMatches(source,saved)||!sourceExpiryIsCurrent(saved.expiresAt));
@@ -311,9 +307,8 @@ export async function turnReceipt(owner:string,record:TurnRecord):Promise<TurnRe
   try{evidenceSnapshots=await autoMemorySnapshots(owner,presentMemories);}catch{return null;}
   // Every recalled message the answer drew on must still exist in its own conversation.
   const contextMessages=readContextMessageRefs(assistant.contextMessageRefs);
-  const lineage=await Promise.all(contextMessages.map(ref=>get(owner,'message',ref.id)));
+  const [lineage,lineageConversations]=await getRecordGroups(owner,['message',contextMessages.map(ref=>ref.id)],['conversation',[...new Set(contextMessages.map(ref=>ref.conversationId))]]);
   if(lineage.some((message,index)=>!message||message.conversationId!==contextMessages[index].conversationId))return null;
-  const lineageConversations=await Promise.all([...new Set(contextMessages.map(ref=>ref.conversationId))].map(id=>get(owner,'conversation',id)));
   if(lineageConversations.some(item=>!item))return null;
   // The reads above are separate statements; a forget/deletion can land between
   // them. Re-check every dependency in ONE statement (a consistent snapshot) after

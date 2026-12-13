@@ -137,3 +137,69 @@ test('learning batches exact raw source snapshots and rejects a concurrent revis
  await assert.rejects(ledger.recordOutcome('owner',{...input,sourceIds:['missing',...ids,'late-malformed']}),error=>error instanceof OutcomeRecordError&&error.code==='dependency_changed');
  assert.equal(f.trace.filter(entry=>entry.op==='all').length,1,'a failed initial group prevents later reads');
 });
+
+test('mixed D1 groups agree with individual reads across scopes, kinds, duplicate positions and limits',async t=>{
+ const f=await fixture(t);
+ const {getRecordGroups}=await import('../lib/oron/store.ts');
+ const awkward="owner's snowman ☃",invalid='\ud800';
+ await f.database.batch([f.source('s'),f.source(awkward),f.source('1'),f.source('�'),f.insert('msg','{"role":"assistant"}','owner','message'),f.insert('peer','{}','peer')]);
+ for(let start=0;start<300;start+=100)await f.database.batch(Array.from({length:100},(_,index)=>f.source('unrequested-'+(start+index))));
+ const pool=['s','msg','missing','peer',awkward,invalid,'1','s'];
+ for(const n of [0,1,2,3,6,7,8,9,19,47,48,49]){
+  const ids=Array.from({length:n},(_,i)=>pool[i%pool.length]);
+  const groups:[string,string[]][]=[['source',ids.slice(0,8)],['conversation',[]],['message',ids.slice(8)]];
+  f.trace.length=0;
+  const actual=await getRecordGroups('owner',...groups);
+  const calls=f.trace.slice();
+  assert.deepEqual(actual,await Promise.all(groups.map(([kind,keys])=>Promise.all(keys.map(id=>get('owner',kind,id))))));
+  assert.equal(calls.length,n>=2&&n<=48?1:n);
+  if(n>=2&&n<=48){
+   assert.equal(calls[0].bindings.length,n*2+1);
+   assert.ok((calls[0].rowsRead??Infinity)<=n,'read only requested rows');
+  }
+  if(n>=8){
+   actual[0][0]!.nested.number=-1;
+   assert.equal(actual[0][7]!.nested.number,2);
+  }
+ }
+});
+
+test('mixed D1 reads retain submitted positions and retry only aggregate size errors',async t=>{
+ const f=await fixture(t);
+ const {getRecordGroups}=await import('../lib/oron/store.ts');
+ await f.database.batch([f.source('a'),f.source('b'),f.insert('c','{}','owner','message')]);
+ const ids=['a','b'];
+ const pending=getRecordGroups('owner',['source',ids],['message',['c']]);
+ ids.pop();
+ assert.deepEqual((await pending).map(rows=>rows.map(r=>r?.id)),[['a','b'],['c']]);
+ const prepare=f.adapter.prepare.bind(f.adapter);
+ let reason='D1 query result exceeded the maximum response size limit';
+ t.mock.method(f.adapter,'prepare',(sql:string)=>{
+  if(sql.startsWith('WITH requested_groups'))throw new Error(reason);
+  return prepare(sql);
+ });
+ f.trace.length=0;
+ const recovered=await getRecordGroups('owner',['source',['b']],['message',['c']]);
+ assert.deepEqual(recovered.map(group=>group[0]?.id),['b','c']);
+ assert.deepEqual(f.trace.map(e=>e.op),['first','first']);
+ reason='network failure';
+ await assert.rejects(getRecordGroups('owner',['source',['b']],['message',['c']]),/network failure/);
+ assert.equal(f.trace.length,2);
+});
+
+for(const mode of ['over limit','legacy ID'] as const)
+ test('an individual size error does not retry the entire request: '+mode,async t=>{
+  const f=await fixture(t);
+  const {getRecordGroups}=await import('../lib/oron/store.ts');
+  const ids=mode==='over limit'?Array.from({length:49},(_,i)=>String(i)):[1,'2'] as unknown as string[];
+  let points=0,batches=0;
+  const prepare=f.adapter.prepare.bind(f.adapter);
+  t.mock.method(f.adapter,'prepare',(sql:string)=>{
+   if(sql.startsWith('WITH requested_groups'))batches++;
+   else if(++points===1)throw new Error('D1 query result exceeded the maximum response size limit');
+   return prepare(sql);
+  });
+  await assert.rejects(getRecordGroups('owner',['source',ids]),/maximum response size/);
+  assert.equal(batches,0);
+  assert.equal(points,ids.length);
+ });

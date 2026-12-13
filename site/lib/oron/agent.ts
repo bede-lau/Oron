@@ -78,7 +78,7 @@ import {directSourceTitleKey,resolveDirectSourceEvidence} from './direct-source-
 import {searchLiveDrive,assertLiveDriveConnection,liveDriveConnectionGuard,type LiveDriveResult} from './live-drive';
 import {readLiveNotionPage,assertLiveNotionConnection,liveNotionConnectionGuard,requestedNotionSectionTitle,type LiveNotionResult} from './live-notion';
 import {configurationEvidence,selectAssociatedRepositories} from './evidence-adequacy';
-import {putUnderTurn,turnActionKey} from './turns';
+import {putUnderTurn,turnActionKey,readTurnEvidence} from './turns';
 import type {TurnFence} from './turn-guard';
 import {filterEligibleAutoMemories,autoMemorySnapshots} from './auto-memory';
 import {bindMemoryEvidenceCitations} from './memory-citations';
@@ -2175,7 +2175,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   if(readsExactCalendar&&originAnswer&&!contextMessageRefs.some(ref=>ref.id===originAnswer.id))
    contextMessageRefs.push({id:originAnswer.id,conversationId:conversation.id});
   const originalProof=readsExactCalendar?originalCalendarProof:undefined;
-  const [sources,memories,wikis]=await Promise.all([Promise.all(sourceRevisions.map(ref=>get(owner,'source',ref.id))),Promise.all(memoryRevisions.map(ref=>get(owner,'memory',ref.id))),Promise.all(wikiRevisions.map(ref=>get(owner,'wiki-page',ref.id)))]);
+  const [sources,memories,wikis]=await readTurnEvidence(owner,sourceRevisions.map(ref=>ref.id),memoryRevisions.map(ref=>ref.id),wikiRevisions.map(ref=>ref.id));
   const current=originalProof!==null&&sources.every((source,index)=>!!source&&isSourceEligible(source)&&(source.revision||source.syncedAt||source.updatedAt)===sourceRevisions[index].revision)
    &&memories.every((memory,index)=>!!memory&&memory.updatedAt===memoryRevisions[index].updatedAt)
    &&wikis.every((wiki,index)=>!!wiki&&wikiRevisionMatches(wiki,wikiRevisions[index])&&(!readsExactCalendar||calendarOriginWikiMatches(wiki)));
@@ -2518,7 +2518,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const originalProof=originalCalendarProof;
   if(originalProof===null)throw new HttpError(409,'The original evidence for this calendar action changed. Ask again using the current source.');
   const sourceRefs=[...new Map((activeContinuation?.sourceTurn.sourceRevisions||[]).map(ref=>[ref.id,ref])).values()];
-  const [sourceRows,memoryRows,wikiRows]=await Promise.all([Promise.all(sourceRefs.map(ref=>get(owner,'source',ref.id))),Promise.all((activeContinuation?.sourceTurn.memoryIds||[]).map(id=>get(owner,'memory',id))),Promise.all((activeContinuation?.sourceTurn.wikiIds||[]).map(id=>get(owner,'wiki-page',id)))]);
+  const [sourceRows,memoryRows,wikiRows]=await readTurnEvidence(owner,sourceRefs.map(ref=>ref.id),activeContinuation?.sourceTurn.memoryIds||[],activeContinuation?.sourceTurn.wikiIds||[]);
   if(sourceRows.some((source,index)=>!source||!isSourceEligible(source)||(source.revision||source.syncedAt||source.updatedAt)!==sourceRefs[index].revision))throw new HttpError(409,'The source linked to this action changed or access was revoked. Ask again using the current source.');
   if(memoryRows.some(row=>!row)||wikiRows.some(row=>!row))throw new HttpError(409,'Memory or wiki context linked to this action was removed. Ask again using current context.');
   const validRefs=sourceRows.flatMap((source,index)=>source&&isSourceEligible(source)&&(source.revision||source.syncedAt||source.updatedAt)===sourceRefs[index].revision?[{id:source.id,revision:source.revision||source.syncedAt||source.updatedAt}]:[]);
@@ -3017,7 +3017,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
  // Never attach arbitrary web citations to an unsupported answer.
  // Revalidate access after asynchronous model work, so deletion/revocation cannot race a late answer.
  reportStage(options.onStage,enteredStages,'validate_and_persist');
- const [latest,latestMemories,latestWiki]=await latency.measure('validation',()=>Promise.all([Promise.all(contextSourceIds.map(id=>get(owner,'source',id))),Promise.all(memoryIds.map(id=>get(owner,'memory',id))),Promise.all(wikiIds.map(id=>get(owner,'wiki-page',id))),assertGmailHistoryConnection(owner,gmailSearch),liveDrive.status==='resolved'?assertLiveDriveConnection(owner,liveDrive):Promise.resolve()]));
+ const [[latest,latestMemories,latestWiki]]=await latency.measure('validation',()=>Promise.all([readTurnEvidence(owner,contextSourceIds,memoryIds,wikiIds),assertGmailHistoryConnection(owner,gmailSearch),liveDrive.status==='resolved'?assertLiveDriveConnection(owner,liveDrive):Promise.resolve()]));
  const wikiChanged=latestWiki.some((page,i)=>{
   const original=wiki.find(candidate=>candidate.id===wikiIds[i]);
   return !page||!!original&&(page.updatedAt!==original.updatedAt||wikiVersion(page.version)!==wikiVersion(original.version));

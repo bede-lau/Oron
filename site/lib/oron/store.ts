@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import {splitRead} from './split-read';
 import { wrapD1, d1DiagnosticActive } from './d1-diagnostic';
 export type OronEnv = Cloudflare.Env & {
   ORON_AGENT_RUNTIME_URL?:string;ORON_AGENT_RUNTIME_SECRET?:string;ORON_AGENT_RUNTIME_WEBSITE_ORIGINS?:string;
@@ -51,6 +52,26 @@ export function getRecordRow(database:D1Database,owner:string,kind:string,id:str
 export async function get(owner:string,kind:string,id:string):Promise<RecordItem|null>{
  const row=await getRecordRow(db(),owner,kind,id);
  return row?decodeRecord(row):null;
+}
+/** Snapshot group boundaries before any await, including when a large response must split. */
+export async function getRecordGroups(owner:string,...groups:[string,readonly string[]][]):Promise<(RecordItem|null)[][]>{
+ const keys=groups.map(([kind,ids])=>ids.map(id=>[kind,id] as const));
+ const requested=keys.flat();
+ // Only a combined response can split. Never retry a failed individual record.
+ if(requested.length>48||requested.some(([,id])=>typeof id!=='string'))
+  return Promise.all(keys.map(group=>Promise.all(group.map(([kind,id])=>get(owner,kind,id)))));
+ const rows=await splitRead(requested,async refs=>{
+  if(refs.length===1)return [await get(owner,...refs[0])];
+  const slots=refs.map((_,i)=>'('+i+',?,?)').join(',');
+  const {results}=await db().prepare(`WITH requested_groups(pos,kind,id) AS (VALUES ${slots})
+   SELECT wanted.pos,r.id,r.data,r.created_at,r.updated_at FROM requested_groups wanted
+   CROSS JOIN records r ON r.id=wanted.id WHERE r.owner=? AND r.kind=wanted.kind`)
+   .bind(...refs.flat(),owner).all<StoredRecordRow&{pos:number}>();
+  const bySlot=new Map(results.map(row=>[row.pos,decodeRecord(row)]));
+  return refs.map((_,i)=>bySlot.get(i)??null);
+ });
+ let offset=0;
+ return keys.map(group=>group.map(()=>rows[offset++]));
 }
 /** Load positional row snapshots for one owner and kind, including exact stored JSON for guards. */
 export async function getManyRecordRows(database:D1Database,owner:string,kind:string,ids:readonly string[]):Promise<(StoredRecordRow|null)[]>{
