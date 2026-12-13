@@ -615,3 +615,17 @@ The first language pass exposed a Unicode word-boundary issue with “Aïsha”.
 ### 12 December · Private Contacts verification on the v420 base
 
 The combined [#305](https://github.com/bede-lau/Oron/pull/305) candidate used the same app tree before and after joining v420. Its 4,436 backend checks, 39 evaluations, 34 WebKit cases and four focused compiled checks passed. Twenty optional checks were skipped. Four additional local browser scenarios passed with the launcher switched to headless WebKit in memory. The extra scenarios cover a private day view, contact confirmation, independent accounts with cross-tab disconnect and retrying task approval after a lost response. The compiled contact test checked names-only and explicit email fields on separate provider reads. This is fixture evidence. A real student’s independent connection and receipt are still outstanding.
+
+### 12 December · v421 private Contacts release verified
+
+[Oron](https://oron-assistant-260929.bedelau59.chatgpt.site/) is running [#305](https://github.com/bede-lau/Oron/pull/305) on top of #304 and v419. GitHub main `6dcb473026e2ed780a6be55474137c06afa16e87`, Sites v421 source `fdf4e6291f198a9d636ef90b529ebb11f30e5b18`, identical app tree `7e0d8bf3d497b470f3f899a9aecdc661d2bb5ebe`. Both Desktop checkouts were clean. [Hosted CI](https://github.com/bede-lau/Oron/actions/runs/49040238803) passed. Deployment succeeded at 23:47:53 UTC. Production configuration reported Google, GitHub, Notion and Telegram connected, the webhook confirmed and a later scheduler tick at 23:47:55 UTC. The signed-out student chat, day and contacts endpoints returned 401.
+
+On the released app tree, 4,436 backend tests passed with 20 optional skips, 39 evaluations passed, four focused compiled checks passed and 102 WebKit checks passed across the main and extended fixture suites (34 + 4 + 21 + 43). The extended suites switched legacy launchers to headless WebKit in memory. No Chrome, real student messages or account writes were used. The independent Google Tasks proposal #306 was tested separately for compatibility and excluded from this release.
+
+The independent student pilot, student Google readback, real Telegram delivery and device replies, booking provider confirmations, bank sandbox and group acceptance remain unverified. Apple Watch is deferred.
+
+### 12 December · Start a watch in student web chat
+
+The candidate routes a supported request directly to a private review in chat. Students can review a supported page, Google News, TechCrunch, public topics when enabled and other supported sources without copying their request into the watch form. “Every hour”, “daily”, a specified stop date and explicit private Telegram delivery are supported. Existing watch controls remain available after confirmation.
+
+Four focused signed tests passed. The 375 px WebKit case verified editing, cancellation, preserving unsaved task edits, a lost reply after save, a mismatched receipt, retrying the same token and recovering exactly one watch. A compiled signed scenario demonstrated a silent first read, one simulated Telegram alert for a changed public page and no duplicate on a repeated check. These are isolated fixtures. Real student delivery, source coverage and post-release verification are tracked separately.

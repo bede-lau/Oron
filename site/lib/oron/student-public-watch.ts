@@ -242,6 +242,9 @@ export async function purgeStudentWatchTombstones(now=Date.now()){
   .bind(DELETE_KIND,now,DELETE_KIND,now).run();
 }
 export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentDeliveryBinding,now=Date.now()):Promise<StudentWatchReview>{
+ return (await reviewWatchInput(g,input,via,now,!!via)).review;
+}
+async function reviewWatchInput(g:StudentGrant,input:Data,via:StudentDeliveryBinding|undefined,now:number,namedTeam:boolean):Promise<{review:StudentWatchReview;watchId:string;expiresAt:number}>{
  await access(g);
  const topic=input.source==='public-topic',googleNews=input.source==='google-news',football=footballSource(input.source);
  if(topic&&(!studentTopicWatchesEnabled()||Object.keys(input).some(k=>!['operation','source','query','hours','telegram','endDate','endZone'].includes(k))))throw new HttpError(404,'Public topic watches unavailable.');
@@ -250,9 +253,9 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  if(googleNews&&!safePublicQuery(input.query))throw new HttpError(400,'Choose a short Google News query without links, email addresses or credentials.');
  if(input.source===fixtureSource&&(!intervals(input.source).includes(input.hours)||typeof input.telegram!=='boolean'))throw new HttpError(400,'Choose every 6 or 24 hours and a notification destination.');
  if(football){
-  const teamField=via?'teamName':'teamId';
+  const teamField=namedTeam?'teamName':'teamId';
   if(Object.keys(input).some(key=>!['operation','source',teamField,'hours','telegram','endDate','endZone'].includes(key))||
-   (via?!safePublicQuery(input.teamName):!Number.isSafeInteger(input.teamId)||input.teamId<=0))
+   (namedTeam?!safePublicQuery(input.teamName):!Number.isSafeInteger(input.teamId)||input.teamId<=0))
    throw new HttpError(400,'Choose one exact Premier League team.');
  }
  const concert=concertSource(input.source);
@@ -275,7 +278,7 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  if(topic)url='';
  else if(googleNews){const verified=studentFeedUrl('google-news',input.query);if(!verified)throw new HttpError(400,'Choose a valid Google News query.');url=verified;}
  else if(football){
-  try{team=await premierLeagueTeam(g,via?{phrase:input.teamName}:{id:input.teamId},now);}
+  try{team=await premierLeagueTeam(g,namedTeam?{phrase:input.teamName}:{id:input.teamId},now);}
   catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,'OpenLigaDB could not verify this Premier League team. Try again shortly.');}
   if(!validFootballTeam(team))throw new HttpError(400,'Choose one team from the current Premier League roster.');
   url=premierLeagueRoster(team.season);
@@ -327,7 +330,8 @@ export async function reviewStudentWatch(g:StudentGrant,input:Data,via?:StudentD
  }
  const cfg:Settings={url,...(topic||googleNews?{query:input.query.trim()}:{}),...(phrase?{phrase}:{}),...(end?{end}:{}),...(terms?{terms}:{}),...(blog?{blog}:{}),...(lemmy?{lemmy}:{}),...(team?{football:team}:{}),...(youtubeVideo?{youtubeApiOnly:true as const}:{}),...(youtube?{youtubeMode:runtime().YOUTUBE_DATA_API_KEY?'data-api':'push' as const}:{}),hours:Number(input.hours),channel:channel?.version??null,...(input.source?{source:input.source}:{})};
  const proposal:Proposal={...cfg,...(sec?{secBinding:sec.binding}:{}),id:crypto.randomUUID(),generation:g.generation,via:via?.version??null,expires:now+600_000};
- return {...cfg,...(youtubeVideo?{youtubeVideo}:{}),coverage:terms?priceMerchantName(url)+'. '+studentFeedCoverage['retail-price']+priceAtReview:youtubeVideo?'Recent public uploads from this channel through YouTube Data API. Alerts include the original upload date and video link.':youtube&&cfg.youtubeMode==='push'?youtubePushCoverage:cfg.source?studentFeedCoverage[cfg.source]:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
+ const review:StudentWatchReview={...cfg,...(youtubeVideo?{youtubeVideo}:{}),coverage:terms?priceMerchantName(url)+'. '+studentFeedCoverage['retail-price']+priceAtReview:youtubeVideo?'Recent public uploads from this channel through YouTube Data API. Alerts include the original upload date and video link.':youtube&&cfg.youtubeMode==='push'?youtubePushCoverage:cfg.source?studentFeedCoverage[cfg.source]:studentWatchCoverage,chatSuffix:channel?.chatId.slice(-4)??null,token:await seal(JSON.stringify(proposal),aad(g)+':review')};
+ return {review,watchId:proposal.id,expiresAt:proposal.expires};
 }
 export async function confirmStudentWatch(g:StudentGrant,token:unknown,via?:StudentDeliveryBinding,now=Date.now(),reviewFence?:Gate){
  await access(g);let p:Proposal;
@@ -787,9 +791,10 @@ export const tickStudentTopicWatches=(owner:string,now=Date.now())=>tickStudentW
 
 export const studentTopicWatchIntent=(text:string)=>/^(?:please\s+)?(?:watch|monitor)\s+public\s+topic:/i.test(text.trim());
 
-/** A one-turn watch proposal remains bound to the reviewed source and this individual chat. */
-export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string,forwarded=false):Promise<string|null>{
- const input=text.trim();
+// Share the source grammar only. Telegram codes and web approvals have
+// independent authorities and must never be interchangeable.
+type WatchCommand={decision:RegExpExecArray}|{settings:Data}|string|null;
+function watchCommand(input:string,forwarded:boolean,enabled:boolean,validUpdate:boolean):WatchCommand{
  const through=/\s+through (\d{4}-\d{2}-\d{2}) (UTC|[A-Za-z][A-Za-z0-9_+./-]*)$/i.exec(input);
  const message=through?input.slice(0,through.index):input;
  const topicPrefix=studentTopicWatchIntent(message);
@@ -810,8 +815,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  const capture=/^(?:please )?(?:watch|monitor) (Terence Tao['’]s blog|Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel \S+|UC[A-Za-z0-9_-]{22}|https?:\/\/\S+)(?: for new (?:public )?uploads)?(?: every (1|6|24) hours?)?(?: (and (?:alert|notify) me (?:here|on Telegram)))?$/i.exec(message);
  const hopeAnchorHome=!!capture&&/^https:\/\/hopeandanchor\.info\/?$/.test(capture[1]);
  if(!decision&&!capture&&!tube&&!deal&&!topicPrefix&&!hopeAnchorIntent&&!googleIntent&&!govukIntent&&!footballIntent&&!/^(?:please )?(?:watch|monitor) (?:Student Loans Company news|GOV\.UK apprenticeship news|TechCrunch(?: news)?|YouTube channel|https?:\/\/)/i.test(message))return null;
- if(!studentWatchGrantEnabled(g))return 'Public page watches are not enabled in your student workspace.';
- if(!Number.isSafeInteger(updateId))return null;
+ if(!enabled)return 'Public page watches are not enabled in your student workspace.';
+ if(!validUpdate)return null;
  if(topicPrefix&&forwarded)return 'Type your public topic request directly in this chat.';
  if((hopeAnchorIntent||hopeAnchorHome)&&forwarded)return 'Type your Hope & Anchor watch request directly in this chat.';
  if(hopeAnchorIntent&&!hopeAnchor)return 'Use “watch Hope & Anchor gigs every 6 hours and alert me here” to review a venue watch.';
@@ -822,9 +827,51 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
  if(googleIntent&&!google)return 'Use “watch Google News for Blackpink concert London every 6 hours and alert me here” to review a query watch.';
  if(govukIntent&&!capture)return 'Use “watch GOV.UK apprenticeship news every 6 hours and alert me here” to review the fixed feed.';
  if(footballIntent&&!football)return /\bfixtures\b/i.test(message)?'Use “watch Premier League fixtures for Chelsea every 6 hours and alert me here” to review a fixture watch.':'Use “watch Premier League results for Chelsea every 6 hours and alert me here” to review a team watch.';
+ if(decision)return {decision};
+ if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/hoopsfix\.store\//i.test(message))return 'Use the Hoopsfix product link with the size selected, for example “watch [Hoopsfix link] size XL at or below £25 every 6 hours and alert me here”.';
+ if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
+ if(!capture&&!tube&&!deal&&!topic&&!google&&!football&&!hopeAnchor)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
+ const target=hopeAnchor?studentFeedUrl(hopeAnchorSource,undefined)!:topic?topic[1]:google?google[1]:football?football[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
+ const youtubeVideo=capture?youtubeWatchVideoUrl(target):null;
+ if(youtubeVideo&&forwarded)return 'Type the YouTube watch request directly in this chat.';
+ if(youtubeVideo&&!/^YouTube channel\s+/i.test(capture?.[1]??'')&&!/\sfor new (?:public )?uploads(?:\s|$)/i.test(message))
+  return 'To follow the channel that posted this video, send “watch [YouTube video link] for new uploads every 6 hours”. Add “and alert me here” for Telegram alerts.';
+ const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target),lemmy=studentLemmyUrl(target);
+ const source=hopeAnchor||hopeAnchorHome?{source:hopeAnchorSource,...(hopeAnchor?.[1]?{phrase:hopeAnchor[1]}:{})}:topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2].toUpperCase(),target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:/^GOV\.UK apprenticeship news$/i.test(capture![1])?{source:'govuk-apprenticeships'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
+  /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)||youtubeVideo?{source:'youtube-uploads',url:target}:{url:target};
+ const named=google??football;
+ const hopePeriod=hopeAnchor?.[2]?.toLowerCase();
+ const hours=hopeAnchor?(hopePeriod==='day'?24:hopePeriod==='hour'?1:parseInt(hopePeriod||'6',10)):topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
+ return {settings:{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:hopeAnchor?!!hopeAnchor[3]:topic?/\band (?:alert|notify) me here$/i.test(message):named?!!named[3]:deal?!!deal[5]:!!(tube??capture)![3]}};
+}
+
+export type ChatWatchReview=Omit<StudentWatchReview,'channel'>&{telegram:boolean;expiresAt:number;watchId:string};
+export async function reviewChatWatch(g:StudentGrant,command:string,telegram:boolean):Promise<ChatWatchReview>{
+ const parsed=watchCommand(command,false,studentWatchGrantEnabled(g),true);
+ if(!parsed||typeof parsed==='string'||'decision' in parsed){
+  const hint=typeof parsed==='string'?parsed.replaceAll('and alert me here','and alert me on Telegram'):
+   'Choose a supported page or a source. Try “Watch Google News for London gigs every 6 hours”.';
+  throw new HttpError(400,hint);
+ }
+ // An alert here means the workspace. Only an explicit Telegram request
+ // may ask the existing reader to resolve a private destination.
+ if(parsed.settings.source==='public-topic'&&!studentTopicWatchesEnabled())
+  throw new HttpError(400,'Public topic search isn’t enabled. Try “Watch Google News for London gigs daily” to check news coverage instead.');
+ if(parsed.settings.telegram)throw new HttpError(400,'Choose one destination for this watch.');
+ const {review:{channel,...review},watchId,expiresAt}=await reviewWatchInput(g,{...parsed.settings,telegram},undefined,Date.now(),true);
+ await access(g);
+ return {...review,telegram:!!channel,watchId,expiresAt};
+}
+
+/** A one-turn watch proposal remains bound to the reviewed source and this individual chat. */
+export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBinding,updateId:number,text:string,forwarded=false):Promise<string|null>{
+ const input=text.trim();
+ const parsed=watchCommand(input,forwarded,studentWatchGrantEnabled(g),Number.isSafeInteger(updateId));
+ if(!parsed||typeof parsed==='string')return parsed;
  const key='student-public-watch-review:'+g.scope;
  const guard=gate(g,binding),at=Date.now();
- if(decision){
+ if('decision' in parsed){
+  const {decision}=parsed;
   if(forwarded)return 'Type the watch confirmation or cancellation code directly in this chat.';
   const raw=await keyGet(key);
   if(!raw)return 'That watch review is unavailable. Send the page again.';
@@ -852,22 +899,8 @@ export async function studentWatchChat(g:StudentGrant,binding:StudentDeliveryBin
    throw error;
   }
  }
- if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/hoopsfix\.store\//i.test(message))return 'Use the Hoopsfix product link with the size selected, for example “watch [Hoopsfix link] size XL at or below £25 every 6 hours and alert me here”.';
- if(!deal&&/^(?:please )?(?:watch|monitor) https:\/\/swishbasketball\.co\.uk\//i.test(message))return 'Include the selected variant URL, UK size and GBP target, for example “watch [SwiSh variant URL] UK size 9 at or below £55 every 6 hours and alert me here”.';
- if(!capture&&!tube&&!deal&&!topic&&!google&&!football&&!hopeAnchor)return studentWatchCoverage+' Try “watch https://www.gov.uk/student-finance every 6 hours and alert me here”.';
  let review:StudentWatchReview;
- const target=hopeAnchor?studentFeedUrl(hopeAnchorSource,undefined)!:topic?topic[1]:google?google[1]:football?football[1]:deal?deal[1]:tube?tube[1]:capture![1].replace(/^YouTube channel\s+/i,'');
- const youtubeVideo=capture?youtubeWatchVideoUrl(target):null;
- if(youtubeVideo&&forwarded)return 'Type the YouTube watch request directly in this chat.';
- if(youtubeVideo&&!/^YouTube channel\s+/i.test(capture?.[1]??'')&&!/\sfor new (?:public )?uploads(?:\s|$)/i.test(message))
-  return 'To follow the channel that posted this video, send “watch [YouTube video link] for new uploads every 6 hours”. Add “and alert me here” for Telegram alerts.';
- const wordpress=studentFeedUrl('wordpress-posts',target),techcrunch=studentFeedUrl('techcrunch-news',target),lemmy=studentLemmyUrl(target);
- const source=hopeAnchor||hopeAnchorHome?{source:hopeAnchorSource,...(hopeAnchor?.[1]?{phrase:hopeAnchor[1]}:{})}:topic?{source:'public-topic',query:topic[1]}:google?{source:'google-news',query:google[1]}:football?{source:fixtures?fixtureSource:'premier-league-results',teamName:football[1]}:deal?{source:'retail-price',url:deal[1],size:deal[2].toUpperCase(),target:deal[3],region:'GB',currency:'GBP'}:tube?{source:'tfl-line',url:target}:lemmy?{source:'lemmy-community',url:lemmy}:techcrunch||/^TechCrunch(?: news)?$/i.test(capture![1])?{source:'techcrunch-news'}:/^GOV\.UK apprenticeship news$/i.test(capture![1])?{source:'govuk-apprenticeships'}:wordpress||/^Terence Tao['’]s blog$/i.test(target)?{source:'wordpress-posts',...(wordpress?{url:wordpress}:{})}:/^Student Loans Company news$/i.test(capture![1])?{source:'slc-news'}:
-  /^YouTube channel\s+/i.test(capture![1])||studentChannelId(target)||youtubeVideo?{source:'youtube-uploads',url:target}:{url:target};
- const named=google??football;
- const hopePeriod=hopeAnchor?.[2]?.toLowerCase();
- const hours=hopeAnchor?(hopePeriod==='day'?24:hopePeriod==='hour'?1:parseInt(hopePeriod||'6',10)):topic?(topic[3]?24:/^(?:one|1)$/i.test(topic[2])?1:/^(?:six|6)$/i.test(topic[2])?6:24):named?Number(named[2]):deal?Number(deal[4]||6):tube?(tube[2]?.toLowerCase()==='1 hour'?1:parseInt(tube[2]||'15',10)/60):Number(capture![2]||6);
- try{review=await reviewStudentWatch(g,{...source,hours,...(through?{endDate:through[1],endZone:through[2]}:{}),telegram:hopeAnchor?!!hopeAnchor[3]:topic?/\band (?:alert|notify) me here$/i.test(message):named?!!named[3]:deal?!!deal[5]:!!(tube??capture)![3]},binding,at);}
+ try{review=await reviewStudentWatch(g,parsed.settings,binding,at);}
  catch(e){if(e instanceof HttpError)return e.message;throw e;}
  const code=crypto.randomUUID().slice(0,8);
  const stored=JSON.stringify({code,token:review.token,binding:binding.version,expires:at+600_000,update:updateId});

@@ -2107,3 +2107,54 @@ test('compiled Lemmy watch captures a silent baseline from the real public provi
  assert.deepEqual(f.unexpected,[]);
  assert.deepEqual(f.sends,[]);
 });
+
+test('compiled signed student chat reviews and confirms one private Telegram public watch',{timeout:45_000},async t=>{
+ const page='https://www.gov.uk/student-finance',robots='https://www.gov.uk/robots.txt';
+ let phase=0;const reads=[],modelCalls=[];
+ const f=await openWorker(t,async address=>{
+  reads.push(address);
+  if(address===robots)return new Response('User-agent: *\nAllow: /',{headers:{'content-type':'text/plain'}});
+  if(address===page)return new Response('<main>Student finance guidance '+phase+'</main>',{headers:{'content-type':'text/html'}});
+  throw new Error('Unexpected public watch source '+address);
+ },[robots,page],async body=>{
+  modelCalls.push(body);
+  return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({intent:'conversation',message:'Unexpected model reply.'})}]}]});
+ });
+ const chat='/api/student-workspace/chat';
+ const send=(actor,text)=>f.api(actor,chat,{operation:'send',requestId:crypto.randomUUID(),text,timeZone:'UTC'});
+ await f.link(a,101);
+
+ const proposal=await send(a,'Keep an eye on '+page+' every 6 hours and alert me on Telegram');
+ assert.deepEqual(proposal.messages,[]);assert.equal(proposal.review,null);
+ assert.equal(proposal.watchReview.url,page);assert.equal(proposal.watchReview.hours,6);
+ assert.equal(proposal.watchReview.telegram,true);assert.equal(proposal.watchReview.chatSuffix,'101');
+ assert.equal(typeof proposal.watchReview.token,'string');assert.ok(proposal.watchReview.token);
+ assert.equal(Object.hasOwn(proposal.watchReview,'channel'),false);
+ assert.deepEqual(await f.api(a,chat),{messages:[],review:null},'watch prompt and review stay out of durable chat history');
+ await f.api(b,watchPath,{operation:'confirm',token:proposal.watchReview.token},409);
+ const saved=await f.api(a,watchPath,{operation:'confirm',token:proposal.watchReview.token});
+ assert.equal(saved.status,'active');assert.equal(saved.telegram,true);
+ assert.deepEqual((await f.api(b,watchPath)).watches,[]);
+
+ async function wake(label){
+  const watch=await f.result(a);
+  const due=await f.db.prepare("UPDATE records SET data=json_set(data,'$.nextAt',?) WHERE kind=? AND id=?")
+   .bind(Date.now()-1,watchKind,watch.id).run();
+  assert.equal(due.meta.changes,1);
+  await f.db.prepare("UPDATE keys SET value=json_set(value,'$.minute',-1) WHERE key='monitor-rate:gov' OR key GLOB 'monitor-rate-owner:gov:*'").run();
+  const tick=await f.worker.dispatchFetch(origin+TICK_PATH,{method:'POST',headers:tickHeaders(schedulerSecret,Date.now(),{automationId:label}),body:'{}'});
+  assert.equal(tick.status,200,await tick.text());
+  return f.result(a);
+ }
+
+ const before=f.sends.length;
+ const baseline=await wake('student-chat-watch-baseline');
+ assert.equal(baseline.outcome,'Baseline saved');assert.equal(f.sends.length,before,'the first check is silent');
+ phase=1;
+ const changed=await wake('student-chat-watch-change');
+ assert.equal(changed.outcome,'Visible text changed');assert.equal(f.sends.length,before+1);
+ assert.equal(f.sends.at(-1).chatId,'101');assert.match(f.sends.at(-1).text,/Visible text changed on your watched page\. https:\/\/www\.gov\.uk\/student-finance/);
+ const repeated=await wake('student-chat-watch-repeat');
+ assert.equal(repeated.outcome,'No change');assert.equal(f.sends.length,before+1,'a repeated check sends no duplicate alert');
+ assert.deepEqual(modelCalls,[]);assert.deepEqual(f.unexpected,[]);
+});

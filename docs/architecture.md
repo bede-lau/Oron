@@ -1073,6 +1073,12 @@ The signed chat handler routes explicit contact questions before conversational 
 
 Use local signals for immediate invalidation in the current browser. An open task view clears when other tabs signal a change. A Google result clears on page hide, connection change signals, the next submission or one minute, whichever comes first. Local-only day briefs expire in five minutes. A change on another device cannot recall an already displayed answer immediately. No background provider reads are scheduled.
 
+### F01 · One setup path for chat and watch controls
+
+The signed student web chat handler passes a dedicated watch request through cadence, destination and date normalization, then through the shared source parser. Reminders keep priority. Source-specific readers can verify identities and current product terms during review. A public page or search topic is scheduled only after confirmation. The response carries a temporary watchReview with reviewed terms, the masked destination, an expiry, watch ID and a sealed token. Neither the request nor the result enters model input or the transcript.
+
+The existing signed watches route verifies the sealed token, current workspace generation, private channel version, time limits and duplicate-source rules. The chat card verifies the receipt against the proposed identity and settings and signals the existing watch list to reload. All ongoing checks, notification policy, deduplication and reply controls stay with the original worker. No schema or credentials change.
+
 ### Scheduler rotation
 
 The signed wake handler keeps the fixed work prefix and registers optional work at stable offsets after it. The numeric cursor identifies the next eligible slot. A missing slot resumes at the first enabled successor and wraps to the start when necessary. The scheduler alone owns the cursor. Registration order is ascending and offsets must remain stable. A provider adapter never changes the rotation mechanism. A stored position is never evidence of consent.

@@ -6,6 +6,9 @@ import {Card} from '@/components/ui/card';
 import StudentSocialRead,{type Review as SocialReview} from './student-social-read';
 import OpenCommitmentResults,{parseCommitments} from './student-open-commitments';
 import type {OpenCommitments} from '@/lib/oron/student-open-commitments';
+import {startsWatchRequest} from '@/lib/oron/student-chat-watch';
+import ChatWatch,{parseChatWatch} from './student-chat-watch';
+import type {ChatWatchReview} from '@/lib/oron/student-public-watch';
 import StudentChatContact,{parseChatContact} from './student-chat-contact';
 import type {ChatContact} from '@/lib/oron/student-chat-contacts';
 import StudentAttentionBrief,{parseAttentionBrief} from './student-attention-brief';
@@ -17,7 +20,7 @@ type PersonState='named'|'none'|'unresolved';
 type CommitmentFields={task:string;person:string;personState:PersonState;date:string;time:string;timeZone:string};
 type ChatMessage={id:string;role:'user'|'assistant';text:string};
 type ChatReview={id:string;stage:'draft'|'ready';expiresAt:number;fields:CommitmentFields};
-type ChatEnvelope={contactLookup?:ChatContact;attentionBrief?:AttentionBrief;openCommitments?:OpenCommitments;socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
+type ChatEnvelope={watchReview?:ChatWatchReview;contactLookup?:ChatContact;attentionBrief?:AttentionBrief;openCommitments?:OpenCommitments;socialReview?:SocialReview;messages:ChatMessage[];review:ChatReview|null;message?:string};
 
 class ChatRequestError extends Error {constructor(readonly status:number,message:string){super(message);}}
 
@@ -43,7 +46,7 @@ function parseEnvelope(value:unknown):ChatEnvelope{
   typeof post.url!=='string'||!post.url.startsWith('https://')||typeof post.platform!=='string'||
   typeof post.prompt!=='string'||typeof post.expires!=='number'||!Number.isFinite(new Date(post.expires).getTime())))
   throw new Error('The post review could not be verified. Paste the link again.');
- return {messages,review,...(row.contactLookup!==undefined?{contactLookup:parseChatContact(row.contactLookup)}:{}),...(row.attentionBrief!==undefined?{attentionBrief:parseAttentionBrief(row.attentionBrief)}:{}),...(row.openCommitments!==undefined?{openCommitments:parseCommitments(row.openCommitments)}:{}),...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
+ return {messages,review,...(row.watchReview!==undefined?{watchReview:parseChatWatch(row.watchReview)}:{}),...(row.contactLookup!==undefined?{contactLookup:parseChatContact(row.contactLookup)}:{}),...(row.attentionBrief!==undefined?{attentionBrief:parseAttentionBrief(row.attentionBrief)}:{}),...(row.openCommitments!==undefined?{openCommitments:parseCommitments(row.openCommitments)}:{}),...(post?{socialReview:post as SocialReview}:{}),...(typeof row.message==='string'?{message:row.message}:{})};
 }
 
 async function chatRequest(body?:object):Promise<ChatEnvelope>{
@@ -57,7 +60,8 @@ function emptyFields():CommitmentFields{return {task:'',person:'',personState:'n
 function timeZone(){try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'Europe/London';}catch{return 'Europe/London';}}
 function fieldLabel(value:string){return value.trim()||'Not set';}
 
-export default function StudentWebChat({calendarCapture=false,googleEvent=false,socialRead=false}:{calendarCapture?:boolean;googleEvent?:boolean;socialRead?:boolean}={}){
+export default function StudentWebChat({watches=false,calendarCapture=false,googleEvent=false,socialRead=false}:{watches?:boolean;calendarCapture?:boolean;googleEvent?:boolean;socialRead?:boolean}={}){
+ const [watch,setWatch]=useState<{review:ChatWatchReview;message:string}|null>(null);
  const [contact,setContact]=useState<ChatContact|null>(null);
  const [brief,setBrief]=useState<AttentionBrief|null>(null);
  const [lookup,setLookup]=useState<{result:OpenCommitments;key:string}|null>(null);
@@ -78,7 +82,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   setUnavailable(false);
  },[]);
  const clearPrivateState=useCallback(()=>{
-  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setLookup(null);setBrief(null);setContact(null);setUnavailable(true);
+  setEnvelope({messages:[],review:null});setFields(emptyFields());setText('');pendingSend.current=null;setShowCapture(false);setPostReview(null);setLookup(null);setBrief(null);setContact(null);setWatch(null);setUnavailable(true);
  },[]);
  const refresh=useCallback(async()=>{
   const sequence=++loadSequence.current;
@@ -112,14 +116,15 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   };
   window.addEventListener('storage',changedElsewhere);
   window.addEventListener('oron-student-contacts-changed',clearBrief);
-  const hidden=()=>{if(document.visibilityState!=='visible')clearBrief();};
+  const hidePrivate=()=>{clearBrief();setWatch(null);};
+  const hidden=()=>{if(document.visibilityState!=='visible')hidePrivate();};
   const channels=typeof BroadcastChannel==='function'?['google-calendar','gmail','contacts'].map(name=>{
    const channel=new BroadcastChannel('oron-student-google-changed:/api/student-workspace/'+name);
    channel.onmessage=clearBrief;return channel;
   }):[];
   window.addEventListener('oron-student-calendar-changed',clearBrief);
   window.addEventListener('oron-student-gmail-changed',clearBrief);
-  window.addEventListener('pagehide',clearBrief);
+  window.addEventListener('pagehide',hidePrivate);
   document.addEventListener('visibilitychange',hidden);
   window.addEventListener('oron-student-goal-changed',invalidate);
   window.addEventListener('oron-day-commitment-changed',invalidate);
@@ -129,7 +134,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
    channels.forEach(channel=>channel.close());
    window.removeEventListener('oron-student-calendar-changed',clearBrief);
    window.removeEventListener('oron-student-gmail-changed',clearBrief);
-   window.removeEventListener('pagehide',clearBrief);
+   window.removeEventListener('pagehide',hidePrivate);
    document.removeEventListener('visibilitychange',hidden);
    window.removeEventListener('oron-student-goal-changed',invalidate);window.removeEventListener('oron-day-commitment-changed',invalidate);};
  },[refresh]);
@@ -148,7 +153,12 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
    const revision=lookupRevision.current,briefRequest=briefRevision.current;
    const next=await chatRequest(body);
    if(!mounted.current)return;
-   if(next.contactLookup){
+   if(next.watchReview){
+    if(briefRequest!==briefRevision.current||document.visibilityState!=='visible'||!('text' in body)||typeof body.text!=='string'){
+     setError('Your workspace changed. Ask for a fresh watch review.');return;
+    }
+    setWatch({review:next.watchReview,message:body.text});
+   }else if(next.contactLookup){
     if(briefRequest!==briefRevision.current||document.visibilityState!=='visible'){
      setError('Your contact lookup changed while loading. Please ask again.');return;
     }
@@ -176,6 +186,9 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
   }catch(reason){
    if(reason instanceof ChatRequestError&&[401,403,404].includes(reason.status)){clearPrivateState();setError('This student conversation is no longer available.');}
    else if(reason instanceof ChatRequestError&&reason.status===409){
+    if('operation' in body&&body.operation==='send'&&'text' in body&&typeof body.text==='string'&&startsWatchRequest(body.text)){
+     setError(reason.message);return;
+    }
     if('operation' in body&&body.operation==='refresh-brief'){
      setError('The selected day changed. Ask again for a fresh brief.');return;
     }
@@ -186,6 +199,7 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
  }
  function send(event:React.FormEvent<HTMLFormElement>){
   event.preventDefault();
+  if(watch){setComposerError('Finish or close the watch review first.');return;}
   if(!text.trim()){setComposerError('Write a message before sending.');composer.current?.focus();return;}
   setError('');setComposerError('');
   const message=text.trim(),pending=pendingSend.current?.text===message?pendingSend.current:{requestId:crypto.randomUUID(),text:message};
@@ -237,16 +251,20 @@ export default function StudentWebChat({calendarCapture=false,googleEvent=false,
     </div>
    </section>}
    {socialRead&&<p className="text-sm text-muted-foreground">Paste an Instagram, Facebook, X or YouTube post here. You’ll review the link before Oron reads it.</p>}
+   {watches&&<p className="text-sm text-muted-foreground">Try “Watch Google News for London gigs daily”. Add “and alert me on Telegram” for private alerts. You’ll review the details before it starts.</p>}
    <form className="space-y-2" onSubmit={send}>
     <label htmlFor="student-chat-message" className="font-medium">Message</label>
     <textarea ref={composer} id="student-chat-message" value={text} onChange={event=>{setText(event.target.value);setComposerError('');}} maxLength={600} rows={3} disabled={busy||review?.stage==='ready'} aria-describedby={`student-chat-message-help${composerError?' student-chat-message-error':''}`} aria-invalid={!!composerError} className="w-full resize-y rounded-lg border border-input bg-background px-3 py-2 text-base shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-64" placeholder={review?.stage==='ready'?'Save or cancel the reviewed task before continuing':'What would you like help with?'}/>
     <div className="flex flex-wrap items-center justify-between gap-2">
      <p id="student-chat-message-help" className="text-xs text-muted-foreground">{review?.stage==='draft'?'You can ask a follow-up before reviewing the exact task.':review?.stage==='ready'?'Save or cancel the reviewed task before continuing.':`${text.length}/600 characters`}</p>
      {calendarCapture&&<Button type="button" variant="outline" aria-expanded={showCapture} aria-controls="student-chat-capture" disabled={busy} onClick={()=>setShowCapture(open=>!open)}>{showCapture?'Hide notice':'Attach a notice'}</Button>}
-     <Button type="submit" disabled={busy||loading||review?.stage==='ready'||unavailable}>{busy?'Working…':'Send message'}</Button>
+     <Button type="submit" disabled={busy||loading||!!watch||review?.stage==='ready'||unavailable}>{busy?'Working…':'Send message'}</Button>
     </div>
     {composerError&&<p id="student-chat-message-error" role="alert">{composerError}</p>}
    </form>
+   {watch&&<ChatWatch key={watch.review.token} review={watch.review}
+    edit={text?null:()=>{setText(watch.message);setWatch(null);composer.current?.focus();}}
+    close={()=>{setWatch(null);setComposerError('');composer.current?.focus();}}/>}
    {contact&&<StudentChatContact result={contact} close={()=>{setContact(null);composer.current?.focus();}}/>}
    {brief&&<StudentAttentionBrief brief={brief}
     close={()=>{setBrief(null);composer.current?.focus();}}
