@@ -415,25 +415,30 @@ export function conversationStore(database: D1Database) {
     const rideOutcomeGuard=rideOutcomeHead?` AND (SELECT id ${latestRideOutcomeQuery})=?`:'';
     // Keep the SQL expression depth bounded when all transactional guards
     // are present. Separate conjunctions retain the same bind order.
-    const provenanceGuard = `AND (NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
+    // json_each('[]') is empty independently of the database. Drop the entire
+    // vacuous NOT EXISTS guard and its bindings together, keeping all other checks.
+    const lists = ([
+      [sourceRevisions,`NOT EXISTS (SELECT 1 FROM json_each(?) ref LEFT JOIN records s
       ON s.owner=? AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
       WHERE s.id IS NULL OR json_extract(s.data,'$.status') NOT IN ('ready','stale')
       OR COALESCE(json_extract(s.data,'$.accessStatus'),'') IN ('revoked','denied','disconnected','forgotten')
       OR NOT ${sourceExpiryIsCurrentSql("json_extract(s.data,'$.expiresAt')",'?')}
       OR NOT ${sourceExpiryIsCurrentSql("json_extract(ref.value,'$.expiresAt')",'?')}
-      OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a','?')}))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND ${wikiRevisionSql('w','ref.value')}))
-      AND NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status'))))
+      OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})`,now,now],
+      [memoryIds,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=ref.value))`],
+      [memoryRevisions,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records m WHERE m.owner=? AND m.kind='memory' AND m.id=json_extract(ref.value,'$.id') AND m.updated_at=json_extract(ref.value,'$.updatedAt')))`],
+      [autoMemoryGuards,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind=json_extract(ref.value,'$.kind') AND a.id=json_extract(ref.value,'$.id') AND a.data=json_extract(ref.value,'$.raw') AND ${evidenceAnchorScopeSql('a','?')}))`,now],
+      [wikiIds,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=ref.value))`],
+      [wikiRevisions,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.owner=? AND w.kind='wiki-page' AND w.id=json_extract(ref.value,'$.id') AND ${wikiRevisionSql('w','ref.value')}))`],
+      [actionGuards,`NOT EXISTS (SELECT 1 FROM json_each(?) ref WHERE NOT EXISTS (SELECT 1 FROM records a WHERE a.owner=? AND a.kind='action' AND a.id=json_extract(ref.value,'$.id') AND json_extract(a.data,'$.revision')=json_extract(ref.value,'$.revision') AND json_extract(a.data,'$.status')=json_extract(ref.value,'$.status')))`],
+    ] as const).filter(([raw])=>raw!=='[]');
+    const provenanceGuard = `AND (${lists.map(([,predicate])=>predicate).join(' AND ')||'1=1'})
       AND (1=1 ${forgetGuard.sql} ${sourceGuard.sql}${connectionClause}${fence.sql}${messageGuard.sql})
       AND (1=1 ${runGuard}${pairGuard}${captureGuard.sql}${commitmentGuard.sql}${proofClaimSql}${lumaGuard?.sql??''}${rideOutcomeGuard}${inheritedClaimSql})`;
     // Both guard families hold together: learned-memory revisions/raw evidence anchors
     // AND turn fence + recalled-message lineage, all in the same statement.
     // Every write in the pair shares the same bound expiry cutoff.
-    const provenanceBindings=[sourceRevisions,owner,now,now,memoryIds,owner,memoryRevisions,owner,autoMemoryGuards,owner,now,wikiIds,owner,wikiRevisions,owner,actionGuards,owner,...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,runConversation,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[]),...(rideOutcomeHead?[owner,id,rideOutcomeHead]:[]),...inheritedClaimBindings];
+    const provenanceBindings=[...lists.flatMap(([raw,,...times])=>[raw,owner,...times]),...forgetGuard.bindings,...sourceGuard.bindings,...(connectionGuard?[`settings:${owner}`,'$.'+connectionGuard.field,connectionGuard.value,...(contactsId?[contactsId]:[])]:[]),...fence.bindings,...messageGuard.bindings,...(run?[owner,run.id,run.updatedAt,runConversation,run.status,run.privacyRevision]:[]),...(telegramPair?[`settings:${owner}`,telegramPair.chatId,telegramPair.userId]:[]),...captureGuard.bindings,...commitmentGuard.bindings,...(proofClaimId?[owner,proofClaimId]:[]),...(lumaGuard?.bindings??[]),...(rideOutcomeHead?[owner,id,rideOutcomeHead]:[]),...inheritedClaimBindings];
     const commitId=commit?`wfcommit-${commit.requestId}`:'',nonce=commit?crypto.randomUUID():'';
     const claimSql=commit?` AND EXISTS (SELECT 1 FROM records wc WHERE wc.owner=? AND wc.kind='workflow-commit' AND wc.id=? AND json_extract(wc.data,'$.nonce')=?)`:'';
     const claimBindings=commit?[owner,commitId,nonce]:[];

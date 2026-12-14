@@ -105,21 +105,24 @@ const openConversationTurns=(alias:string)=>`${sameConversation(alias)} AND json
  * fenced from committing later, so it is a definite failure. Legacy pending
  * records without a fence predate the atomic commit and become `unknown`. */
 async function reconcile(owner:string,conversationId:string,now=Date.now()){
-  const database=db();
-  await database.batch([
-    database.prepare(`UPDATE records SET data=json_set(json_remove(data,'$.leaseUntil'),'$.status','failed','$.errorCode','interrupted','$.finishedAt',?),updated_at=?
-      WHERE ${openConversationTurns('records')} AND json_extract(data,'$.status')='pending' AND json_type(data,'$.fence') IS NOT NULL AND COALESCE(json_extract(data,'$.leaseUntil'),0)<?`).bind(now,now,owner,conversationId,now),
-    database.prepare(`UPDATE records SET data=json_set(data,'$.status','unknown','$.errorCode','legacy_unconfirmed','$.finishedAt',?),updated_at=?
-      WHERE ${openConversationTurns('records')} AND json_extract(data,'$.status')='pending' AND json_type(data,'$.fence') IS NULL AND json_extract(data,'$.startedAt')<?`).bind(now,now,owner,conversationId,now-TURN_LIMITS.leaseMs),
-    database.prepare(`UPDATE records SET data=json_set(data,'$.status','failed','$.errorCode','abandoned','$.finishedAt',?),updated_at=?
-      WHERE ${openConversationTurns('records')} AND json_extract(data,'$.status')='queued' AND COALESCE(json_extract(data,'$.channel'),'') NOT IN ${DURABLE_RETRY_CHANNELS} AND COALESCE(json_extract(data,'$.touchedAt'),json_extract(data,'$.startedAt'))<?`).bind(now,now,owner,conversationId,now-TURN_LIMITS.abandonMs),
-    // Every new turn snapshots the privacy revision at admission. A queued turn whose
-    // snapshot is older than a later deletion/forget (any channel) is cancelled, never run.
-    database.prepare(`UPDATE records SET data=json_set(data,'$.status','cancelled','$.errorCode','privacy_changed','$.finishedAt',?),updated_at=?
-      WHERE ${openConversationTurns('records')} AND json_extract(data,'$.status')='queued' AND json_extract(data,'$.privacyRevision') IS NOT NULL AND json_extract(data,'$.privacyRevision')<>${currentPrivacyRevisionSql('records.owner')}`).bind(now,now,owner,conversationId),
-    database.prepare(`UPDATE records SET data=json_set(data,'$.status','failed','$.errorCode','queue_expired','$.finishedAt',?),updated_at=?
-      WHERE ${openConversationTurns('records')} AND json_extract(data,'$.status')='queued' AND json_extract(data,'$.channel') IN ${DURABLE_RETRY_CHANNELS} AND COALESCE(json_extract(data,'$.touchedAt'),json_extract(data,'$.startedAt'))<?`).bind(now,now,owner,conversationId,now-TURN_LIMITS.durableAbandonMs),
-  ]);
+  // Preserve first-match precedence. A stale browser waiter is abandoned before
+  // the privacy check, but a stale durable waiter is checked for privacy first.
+  await db().prepare(`WITH expired AS MATERIALIZED (
+    SELECT id,CASE json_extract(data,'$.status')
+      WHEN 'pending' THEN CASE
+        WHEN json_type(data,'$.fence') IS NOT NULL AND COALESCE(json_extract(data,'$.leaseUntil'),0)<? THEN 'interrupted'
+        WHEN json_type(data,'$.fence') IS NULL AND json_extract(data,'$.startedAt')<? THEN 'legacy_unconfirmed' END
+      WHEN 'queued' THEN CASE
+        WHEN COALESCE(json_extract(data,'$.channel'),'') NOT IN ${DURABLE_RETRY_CHANNELS} AND COALESCE(json_extract(data,'$.touchedAt'),json_extract(data,'$.startedAt'))<? THEN 'abandoned'
+        WHEN json_extract(data,'$.privacyRevision')<>${currentPrivacyRevisionSql('records.owner')} THEN 'privacy_changed'
+        WHEN json_extract(data,'$.channel') IN ${DURABLE_RETRY_CHANNELS} AND COALESCE(json_extract(data,'$.touchedAt'),json_extract(data,'$.startedAt'))<? THEN 'queue_expired' END
+      END AS reason
+    FROM records WHERE ${openConversationTurns('records')}
+  ) UPDATE records SET data=json_set(CASE WHEN reason='interrupted' THEN json_remove(data,'$.leaseUntil') ELSE data END,
+    '$.status',CASE reason WHEN 'privacy_changed' THEN 'cancelled' WHEN 'legacy_unconfirmed' THEN 'unknown' ELSE 'failed' END,
+    '$.errorCode',reason,'$.finishedAt',?),updated_at=?
+    FROM expired WHERE records.id=expired.id AND reason IS NOT NULL`)
+    .bind(now,now-TURN_LIMITS.leaseMs,now-TURN_LIMITS.abandonMs,now-TURN_LIMITS.durableAbandonMs,owner,conversationId,now,now).run();
 }
 
 export type AdmitInput={owner:string;conversationId:string;key:string;requestHash:string;channel:TurnChannel;

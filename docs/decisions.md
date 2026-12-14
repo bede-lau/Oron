@@ -1536,3 +1536,17 @@ A schema-driven form would also have to represent wiki review state, connection 
 A saved outcome identifies the answer, but that identity alone cannot establish that the supplied prompt still belongs to the recorded conversation. A second read of the answer while assembling evidence also allowed a newer message to replace the original bytes. Synthetic tests on 1fc05e613 triggered the observer on seven invalid replays and recorded five observations after changes to the pair.
 
 Expose the raw rows underlying the positional store reader so the learning store can validate both messages and keep their exact text and creation times through the insert. Retain owner and kind filters, positional ordering, the binding limit and response-size fallback. Apply the same pair checks to an existing outcome before allowing observation. Preserve valid outcomes after the short-lived task capture expires. Creating a new outcome still requires that capture and the existing evidence checks. The alternative of reloading every dependency for an already recorded answer would make recovery of valid historical observations depend on the capture lifetime. No change to model routing, receipt format, ledger schema or provider execution is required.
+
+## Reconcile the open turn set once
+
+Admission and acquisition each evaluated five updates on the same indexed set of open turns in transactional batches. Only one update can close a row. Preserve the previous precedence in one SQL CASE over the same owner, conversation, statuses and time cutoffs. A pending row with an explicit JSON null fence still counts as fenced. Only interruption removes a lease. Keep both reconciliation points because the queue can change after admission. This reduces repeated SQL preparation without changing stored data, provider policy or retry authority.
+
+When assembling the per-pair provenance query, skip only an explicitly serialized empty list in array-local NOT EXISTS checks. SQLite json_each('[]') yields no rows for any database state. Retain every other list, including malformed or unexpected legacy types, along with independent recursive provenance, forget, permission, turn and commitment checks. Keep each clause with its positional bindings so adding a list only requires adding one tuple.
+
+## Share common retrieval words and scan the task topic once
+
+Task planning previously extracted identical terms twice. The 16 search terms are always a prefix of the 24 topic terms, so one ordered distinct scan serves both. Document ranking and task planning share 36 ignored words. A single universal vocabulary would change the handling of provider names, timing and source references. Keep separate exclusions and token grammars, with a common pure selection function. Adding another query policy does not require changes to the selection loop, tool admission or provider dispatch.
+
+## Represent missing correction and publication evidence explicitly
+
+Synthetic deletions can make a previously valid correction lookup return null. The store already rejects that case. Keep the nullable type until the existing guard. A publisher may also omit a date. Use an explicit invalid numeric timestamp in that case. Avoid coercing null to a date string or skipping deduplication. Retain the existing rule that an undated publication is seen but never triggers an alert.

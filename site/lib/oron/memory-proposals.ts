@@ -117,7 +117,7 @@ export function memoryProposalStore(database: D1Database) {
     const messages = await Promise.all(evidence.map(item => get(owner, 'message', item.messageId)));
     const conversations = await Promise.all([...conversationIds].map(id => get(owner, 'conversation', id)));
     for (let index = 0; index < evidence.length; index++) {
-      const item = evidence[index]!, message = messages[index]!;
+      const item = evidence[index]!, message = messages[index];
       if (!message || message.role !== 'user' || message.conversationId !== item.conversationId || typeof message.content !== 'string' || message.createdAt !== item.observedAt || message.generatedPrompt === true || message.memoryPendingDelivery === true || (Array.isArray(message.attachments) && message.attachments.length > 0) || (Array.isArray(message.attachmentIds) && message.attachmentIds.length > 0)) throw new TypeError('Behavior evidence was removed or does not match its owner message.');
       const observed = observeBehaviorCorrection({ messageId: item.messageId, conversationId: item.conversationId, content: message.content, observedAt: message.createdAt });
       // Exact habits need the identical key; semantic paraphrases need each original quote

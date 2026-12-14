@@ -144,7 +144,8 @@ function publicationChanges(items:readonly (GovApprenticeshipNewsItem|PublisherF
  const seen=new Set(previous.seen),urls=mode==='techcrunch'||mode==='google-news'?new Set(previous.urls??[]):null,changes:Publication[]=[];
  const push=mode==='push',kind=push||mode==='youtube'?'Uploaded':'Posted';
  for(const item of items){
-  const published=Date.parse('publishedAt' in item?item.publishedAt!:item.updatedAt);
+  const date='publishedAt' in item?item.publishedAt:item.updatedAt;
+  const published=date===null?Number.NaN:Date.parse(date);
   if(mode==='govuk'&&published>now)continue;
   if((raw||push)&&published<=now&&(push||published>previous.asOf)&&!seen.has(item.id)&&!urls?.has(item.url)){
    const sourceName=mode==='google-news'&&'sourceName' in item?item.sourceName:null;

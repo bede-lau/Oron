@@ -1134,3 +1134,13 @@ The owner editors compose `EditorInput`, `EditorTextarea` and `EditorHeading` fr
 ## Outcome observation
 
 The store owns positional, owner-scoped row reads and bounded fallback. Learning owns message identity, role, conversation, capture and timestamp validation. It retains the original dependency text through the guarded write. A matching recorded outcome can resume observation after capture expiry. Only a successful first insert reports creation. The replay caller keeps its own terminal-state checks. Adding a provider or channel requires no new branch in the store, learning or replay code.
+
+## Turn maintenance and append preconditions
+
+The turn store owns expiry. At each reconciliation point one statement classifies the open rows in the current owner and conversation, then updates only rows with a terminal reason. The conversation store owns provenance checks on each write. It may omit an array check only when the exact input to SQLite would be `[]`. Independent lineage, authority and lease checks still guard the writes in the same batch. No adapter, model loop, permission contract, channel registration or storage format changes.
+
+## Retrieval term ownership
+
+The pure query-terms module deduplicates in first-mention order. Document queries use locale-lowercased Unicode letter and number spans. Task planning uses lowercase ASCII words with optional internal or trailing hyphens and apostrophes. Each policy extends the shared ignored words on its own. Knowledge keeps its existing public export. Neither policy obtains evidence or chooses a provider.
+
+Correction validation and publication eligibility own their nullable input checks. Neither depends on the caller or a provider-specific exception. New feeds and memory correction sources keep the existing contracts.

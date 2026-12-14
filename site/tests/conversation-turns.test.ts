@@ -1944,3 +1944,85 @@ for(const change of ['none','revoked','revised','forgotten','reparented','remove
   assert.ok(closed);
   assert.equal(reads,3,'receipt pair, source dependencies, and recalled context each use one read');
  });
+
+test('admission reconciles open rows once with stable precedence at each cutoff', async t => {
+  const { insert, turn, sqlite } = fixture(t);
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const conversationId = 'expiry';
+  insert(conversationId, 'conversation', {}, now);
+  insert('privacy-revision:owner', 'privacy-revision', { revision: 7 }, now);
+  const expected: [string, Data][] = [];
+  const seed = (data: Data, errorCode?: string, owner = 'owner') => {
+    const key = 'case-' + expected.length;
+    const before = { conversationId, requestHash: key, startedAt: now, ...data };
+    const id = 'agent-run:owner:' + key;
+    insert(id, 'agent-run', before, now - 1);
+    if (owner !== 'owner') sqlite.prepare('UPDATE records SET owner=? WHERE id=?').run(owner, id);
+    const after: Data = { ...before };
+    if (errorCode) {
+      after.status = errorCode === 'legacy_unconfirmed' ? 'unknown' : errorCode === 'privacy_changed' ? 'cancelled' : 'failed';
+      after.errorCode = errorCode;
+      after.finishedAt = now;
+      if (errorCode === 'interrupted') delete after.leaseUntil;
+    }
+    expected.push([key, after]);
+  };
+  for (const delta of [-1, 0, 1]) {
+    for (const fence of [undefined, null, 0, 1]) {
+      seed({ status: 'pending', fence, leaseUntil: now + delta, startedAt: now - TURN_LIMITS.leaseMs + delta },
+        delta < 0 ? fence === undefined ? 'legacy_unconfirmed' : 'interrupted' : undefined);
+    }
+    for (const channel of [undefined, 'web', 'scheduled-job', 'telegram', 'scheduled-brief']) {
+      const durable = channel === 'telegram' || channel === 'scheduled-brief';
+      const cutoff = now - (durable ? TURN_LIMITS.durableAbandonMs : TURN_LIMITS.abandonMs);
+      for (const privacyRevision of [undefined, null, 6, 7]) {
+        const stale = privacyRevision === 6;
+        const reason = delta < 0 && !durable ? 'abandoned' : stale ? 'privacy_changed' : delta < 0 ? 'queue_expired' : undefined;
+        seed({ status: 'queued', channel, privacyRevision, startedAt: cutoff + delta }, reason);
+        seed({ status: 'queued', channel, privacyRevision, startedAt: cutoff - 100, touchedAt: cutoff + delta }, reason);
+      }
+    }
+  }
+  for (const status of ['succeeded', 'cancelled', 'failed', 'unknown']) seed({ status, startedAt: 1 });
+  seed({ status: 'pending', fence: 1 }, 'interrupted');
+  seed({ status: 'pending', fence: 1, conversationId: 'elsewhere' });
+  seed({ status: 'pending', fence: 1 }, undefined, 'other');
+  insert('agent-run:owner:retired', 'agent-run', { conversationId, startedAt: now, requestHash: 'same', status: 'cancelled' }, now);
+  await admitTurn({ owner: 'owner', conversationId, key: 'retired', requestHash: 'same', channel: 'web' });
+  for (const [key, data] of expected) {
+    assert.deepEqual(turn(key), JSON.parse(JSON.stringify(data)), key);
+    const row = sqlite.prepare('SELECT updated_at FROM records WHERE id=?').get('agent-run:owner:' + key);
+    assert.equal(row?.updated_at, data.errorCode ? now : now - 1, key);
+  }
+});
+
+test('append enforces each nonempty provenance list independently in every combination', async t => {
+  const { insert, count } = fixture(t);
+  const store = conversationStore(db());
+  const anchor = { role: 'user', conversationId: 'proofs' };
+  insert('proofs', 'conversation', { messageCount: 0 });
+  insert('src', 'source', { status: 'ready', revision: 5 });
+  insert('mem', 'memory', {});
+  insert('page', 'wiki-page', { version: 3 });
+  insert('prompt', 'message', anchor);
+  insert('act', 'action', { revision: 2, status: 'pending' });
+  const cases = [
+    ['sourceRevisions', { id: 'src', revision: 5 }, { id: 'src', revision: 6 }],
+    ['memoryIds', 'mem', 'missing'],
+    ['memoryRevisions', { id: 'mem', updatedAt: 1 }, { id: 'mem', updatedAt: 2 }],
+    ['autoMemoryGuards', { id: 'prompt', kind: 'message', raw: JSON.stringify(anchor) }, { id: 'prompt', kind: 'message', raw: '{}' }],
+    ['wikiIds', 'page', 'missing'],
+    ['wikiRevisions', { id: 'page', updatedAt: 1, version: 3 }, { id: 'page', updatedAt: 1, version: 4 }],
+    ['actionGuards', { id: 'act', revision: 2, status: 'pending' }, { id: 'act', revision: 2, status: 'sent' }],
+  ] as const;
+  for (let mask = 0; mask < 1 << cases.length; mask++) {
+    const details = Object.fromEntries(cases.map(([name, valid], i) => [name, mask & (1 << i) ? [valid] : []]));
+    assert.ok(await store.append('owner', 'proofs', 'prompt', savedReply, details), 'valid mask ' + mask);
+    for (const [i, [name, , invalid]] of cases.entries()) {
+      if (!(mask & (1 << i))) continue;
+      assert.equal(await store.append('owner', 'proofs', 'prompt', savedReply, { ...details, [name]: [invalid] }), null, name + ' in ' + mask);
+    }
+    assert.equal(count('message'), 1 + 2 * (mask + 1));
+  }
+});

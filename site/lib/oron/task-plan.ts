@@ -1,3 +1,5 @@
+import { taskTopicTerms } from './query-terms';
+
 /** Pure, bounded interpretation of a user request and its immediate context. */
 
 export type TaskTurn = {
@@ -43,13 +45,6 @@ export type TaskPlan = {
 /** Ten eligible messages (one user or assistant turn each), not ten pairs. */
 export const DEFAULT_RECENT_TURNS = 10;
 export const MAX_RECENT_TURNS = 12;
-const STOP_WORDS = new Set([
-  'a', 'about', 'access', 'an', 'and', 'are', 'as', 'at', 'be', 'can', 'do',
-  'for', 'from', 'get', 'give', 'how', 'i', 'in', 'is', 'it', 'know', 'me',
-  'my', 'of', 'on', 'or', 'please', 'recent', 'tell', 'that', 'the', 'their',
-  'this', 'to', 'tomorrow', 'use', 'what', 'which', 'with', 'would', 'you',
-]);
-
 const clean = (value: string) => value.replace(/[\r\n\0]/g, ' ').trim();
 const unique = <T>(items: readonly T[]) => [...new Set(items)];
 
@@ -101,11 +96,6 @@ function findInheritedMailboxTurn(priorUserTurns: readonly TaskTurn[]): TaskTurn
     if (!isReferentialFollowup(content)) return undefined;
   }
   return undefined;
-}
-
-function extractTerms(text: string): string[] {
-  return unique(text.toLowerCase().match(/[a-z0-9][a-z0-9'-]*/g) ?? [])
-    .filter((term) => term.length > 1 && !STOP_WORDS.has(term));
 }
 
 function correctionLabels(text: string): string[] {
@@ -163,8 +153,8 @@ export function resolveTaskPlan(input: TaskPlanInput): TaskPlan {
   const useGmail = explicitGmailScope || (referential && inheritedGmailScope);
   const mode: TaskPlan['sourceStrategy']['mode'] = useGmail ? 'requery' : 'none';
   const contextForTerms = stripContradictedLabels(combinedText, corrections);
-  const queryTerms = extractTerms(contextForTerms).slice(0, 16);
-  const topic = extractTerms(contextForTerms).slice(0, 24);
+  const topic = taskTopicTerms(contextForTerms);
+  const queryTerms = topic.slice(0, 16);
   const constraints = unique([
     ...combinedText.match(/\b(?:today|tomorrow|yesterday|this week|next week|hackathon|conference|event|deadline)\b/gi) ?? [],
     ...combinedText.match(/\b(?:NVIDIA|physical AI|robotics|model)\b/gi) ?? [],

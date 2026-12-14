@@ -1,3 +1,5 @@
+import { knowledgeQueryTerms } from './query-terms';
+export { knowledgeQueryTerms };
 import {sourceExpiryIsCurrent} from './source-expiry';
 import {sourceRevisionMatches,type SourceRevisionRef} from './source-revision-proof';
 type KnowledgeRecord = {
@@ -25,92 +27,6 @@ export const CHAT_CONTEXT_MAX_CHARS =
     CHAT_CONTEXT_LIMITS.wiki.maxCharsPerRecord;
 export type KnowledgeContext<T> = { record: T; content: string };
 
-const STOP_WORDS = new Set([
-  "a",
-  "about",
-  "after",
-  "all",
-  "an",
-  "and",
-  "any",
-  "are",
-  "as",
-  "at",
-  "be",
-  "because",
-  "been",
-  "before",
-  "being",
-  "between",
-  "both",
-  "but",
-  "by",
-  "can",
-  "could",
-  "did",
-  "do",
-  "does",
-  "for",
-  "from",
-  "get",
-  "give",
-  "had",
-  "has",
-  "have",
-  "how",
-  "i",
-  "if",
-  "in",
-  "into",
-  "is",
-  "it",
-  "its",
-  "just",
-  "me",
-  "more",
-  "my",
-  "of",
-  "on",
-  "or",
-  "our",
-  "please",
-  "show",
-  "some",
-  "tell",
-  "than",
-  "that",
-  "the",
-  "their",
-  "them",
-  "then",
-  "there",
-  "these",
-  "they",
-  "this",
-  "those",
-  "to",
-  "up",
-  "us",
-  "was",
-  "we",
-  "were",
-  "what",
-  "when",
-  "where",
-  "which",
-  "who",
-  "why",
-  "will",
-  "with",
-  "would",
-  "you",
-  "your",
-  "keep", "under", "words", "word", "cite", "citing", "link", "sources", "source",
-  "specific", "original", "document", "page", "file", "gmail", "notion", "drive",
-]);
-function tokens(value: string): string[] {
-  return value.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? [];
-}
 function time(value: number | string | undefined): number {
   if (typeof value === "number") return value;
   if (typeof value === "string") {
@@ -123,10 +39,6 @@ function time(value: number | string | undefined): number {
 }
 
 type QueryMatcher = { terms: string[]; expression: RegExp };
-/** Shared content terms for document retrieval and excerpt ranking. */
-export function knowledgeQueryTerms(query: string): string[] {
-  return [...new Set(tokens(query).filter((token) => !STOP_WORDS.has(token)))];
-}
 function matcher(query: string): QueryMatcher | null {
   const terms = knowledgeQueryTerms(query);
   if (!terms.length) return null;

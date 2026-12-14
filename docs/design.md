@@ -1505,3 +1505,21 @@ Read the message pair and the optional existing outcome together. Validate the p
 | D1 persistence | Four simultaneous recoveries produce one creator and a single outcome, mixed evidence stays batched | Existing database adapter |
 
 The generated cases live in calendar-routing-review.test.ts and store-get-many.test.ts. Provider selection, approval policy and the model loop have no dependency on these storage details.
+
+## Queue maintenance and provenance
+
+Admission and acquisition each reconcile the indexed open set. Pending rows check the fence first. Queued rows check ordinary abandonment, privacy revision and durable expiry in that order. A match closes the row once. Append builds each optional predicate and its positional bindings from the same tuple before committing the pair.
+
+| Boundary | Observable check in conversation-turns.test.ts | Extension review |
+| --- | --- | --- |
+| Turn store | At and around each cutoff, verify reason, lease, status, timestamp, other owners and other chats | Existing open statuses and channel policy drive expiry. New providers use the existing turn contract. |
+| Conversation store | All 128 array combinations commit with valid references. Changing any one supplied reference blocks the pair. | Independent predicates can supply their own tuple. Callers keep the same append contract. |
+
+## Retrieval vocabulary verification
+
+| Entry point | Contract | Check |
+| --- | --- | --- |
+| knowledgeQueryTerms | Preserve Unicode terms in order, including supplementary characters. Drop source labels and filler. | Compare generated strings with an independent token and vocabulary oracle. |
+| resolveTaskPlan | Apply corrections before extraction. Keep unique topic and search prefixes of 24 and 16 in independent arrays. | Generate mixed words around both bounds and cover explicit corrections and inherited context with the existing planner suite. |
+
+A correction can disappear before approval or during classification. Reject it before dereferencing the row and retain the stale status on approval. An undated feed item advances the seen list without sending a notification. Exercise both transitions through semantic behavior, memory proposal and student watch tests. No routing or provider behavior changes.
