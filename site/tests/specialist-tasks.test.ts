@@ -8,10 +8,10 @@ registerHooks({resolve(specifier,context,next){if(specifier==='cloudflare:worker
 
 
 type TestStatement={bind:(...values:SQLInputValue[])=>TestStatement;first:()=>Promise<Data|null>;all:()=>Promise<{results:Data[]}>;run:()=>Promise<{meta:{changes:number}}>};
-function fixture(t:{after:(fn:()=>void)=>void}){
+function fixture(t:{after:(fn:()=>void)=>void},beforeWrite?:(values:SQLInputValue[])=>void){
  const sqlite=new DatabaseSync(':memory:');t.after(()=>sqlite.close());
  sqlite.exec('CREATE TABLE records(id TEXT PRIMARY KEY,owner TEXT,kind TEXT,data TEXT,created_at INTEGER,updated_at INTEGER);CREATE TABLE keys(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);CREATE TABLE telegram_updates (id INTEGER PRIMARY KEY, status TEXT, attempts INTEGER DEFAULT 0, payload TEXT, created_at INTEGER, updated_at INTEGER)');
- const prepare=(sql:string,values:SQLInputValue[]=[]):TestStatement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}})});
+ const prepare=(sql:string,values:SQLInputValue[]=[]):TestStatement=>({bind:(...bound:SQLInputValue[])=>prepare(sql,bound),first:async()=>sqlite.prepare(sql).get(...values)||null,all:async()=>({results:sqlite.prepare(sql).all(...values)}),run:async()=>{if(sql.startsWith("UPDATE records SET data=?"))beforeWrite?.(values);return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}};}});
  environment.DB={prepare,batch:async(statements:TestStatement[])=>{const results=[];for(const stmt of statements)results.push(await stmt.run());return results;}};
  const insert=(id:string,kind:string,data:unknown,at=1)=>sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)').run(id,'owner',kind,JSON.stringify(data),at,at);
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
@@ -168,4 +168,117 @@ test('the chat commands run through ask(): specialists need a slice, tool calls 
  const tool=await ask('owner','tool: echo {"text":"hi"}',false,[]);
  assert.match(String(tool.reply.summary),/not approved/);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM records WHERE kind='action'").get()!.n,0,'no action draft was created');
+});
+
+const agenda={profileId:'calendar-analyst',date:'2028-02-29'};
+const selected={profileId:'document-analyst',sourceIds:['src-a']};
+
+test('both endpoints must be actual civil dates before dispatch',async t=>{
+ const {sqlite}=fixture(t),calls:string[]=[];
+ for(const date of ['2027-02-29','2028-02-30','2028-00-14','2028-04-31','2028-13-01','2028-03-00']){
+  for(const specialist of [{...agenda,date},{...agenda,endDate:date}]){
+   await assert.rejects(runJoinedTask('owner',{requestText:'Agenda',specialists:[specialist]},{adapters:adapters({},calls)}),/YYYY-MM-DD/);
+  }
+ }
+ assert.deepEqual(calls,[]);
+ assert.equal(sqlite.prepare('SELECT count(*) AS n FROM records').get()?.n,0);
+ assert.equal((await planSlices('owner','Agenda',[{...agenda,endDate:'2028-03-06'}],'UTC')).length,1);
+});
+
+test('a late adapter cannot commit evidence before the timer gets CPU',async t=>{
+ fixture(t);
+ let clock=T0;
+ t.mock.method(Date,'now',()=>clock);
+ for(const budget of [1000,60000])for(const offset of [-1,0,1]){
+  const task=await runJoinedTask('owner',{requestText:'Agenda',specialists:[agenda],budgetMs:budget},{adapters:adapters({
+   calendar:async(...args)=>{clock+=Math.min(budget,15000)+offset;return adapters().calendar(...args);}
+  })});
+  assert.equal(task.synthesis?.perSpecialist[0].status,offset<0?'done':'expired');
+  assert.equal(task.synthesis?.evidence.length,offset<0?1:0);
+ }
+});
+
+test('missing child rows stay in their original slots and never make a join complete',async t=>{
+ const {sqlite,insert}=fixture(t);seedSources(insert);
+ for(const mask of [1,2,3]){
+  const task=await runJoinedTask('owner',{requestText:'Read '+mask,specialists:[agenda,selected]},{adapters:adapters({
+   calendar:async(...args)=>{
+    sqlite.prepare("DELETE FROM records WHERE kind='specialist-child' AND ((1 << CAST(substr(id,instr(id,':')+1,1) AS INTEGER)) & ?) != 0").run(mask);
+    return adapters().calendar(...args);
+   }
+  })});
+  assert.equal(task.status,mask===3?'failed':'partial');
+  assert.deepEqual(task.synthesis?.perSpecialist.map(p=>p.childId),task.childIds);
+  assert.deepEqual(task.synthesis?.perSpecialist.map(p=>p.status),[1,2].map(bit=>bit&mask?'failed':'done'));
+  assert.equal(task.synthesis?.evidence.length,mask===3?0:1);
+ }
+});
+
+test('a declined final write cannot emit a completion receipt',async t=>{
+ const {sqlite}=fixture(t);
+ sqlite.exec("CREATE TRIGGER decline BEFORE UPDATE ON records WHEN OLD.kind='specialist-task' BEGIN SELECT RAISE(ABORT,'write failed'); END");
+ await assert.rejects(runJoinedTask('owner',{requestText:'Agenda',specialists:[agenda]},{adapters:adapters()}),/write failed/);
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event'").get()?.n,0);
+});
+
+test('source expiry also fences raw fallback, planning and reads in flight',async t=>{
+ const {insert,sqlite}=fixture(t);
+ let clock=T0;
+ t.mock.method(Date,'now',()=>clock);
+ const {defaultAdapters}=await import('../lib/oron/specialist-tasks.ts');
+ insert('src-a','source',{status:'ready',content:'Expired test content',expiresAt:T0+1});
+ const task=await runJoinedTask('owner',{requestText:'Read',specialists:[selected]},{adapters:adapters({
+  sources:async(...args)=>{clock++;return adapters().sources(...args);}
+ })});
+ assert.equal(task.status,'cancelled');
+ assert.deepEqual(task.synthesis?.evidence,[]);
+ for(const expiry of [clock,new Date(clock).toISOString(),String(clock-1),'invalid']){
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.expiresAt',?) WHERE id='src-a'").run(expiry);
+  await assert.rejects(planSlices('owner','Read',[selected],'UTC'),/not available/);
+  assert.deepEqual(await (await defaultAdapters()).sources('owner',['src-a'],'read',new AbortController().signal),[]);
+ }
+});
+
+
+for(const kind of ['specialist-task','specialist-child'])test('same-tick cancellation wins the final '+kind+' write',async t=>{
+ t.mock.method(Date,'now',()=>T0);
+ let raced=false;
+ const {sqlite}=fixture(t,values=>{
+  if(values[3]!==kind||!['complete','done'].includes(JSON.parse(String(values[0])).status))return;
+  raced=true;
+  sqlite.prepare("UPDATE records SET data=json_set(data,'$.status','cancelled') WHERE kind=?").run(kind);
+ });
+ const task=await runJoinedTask('owner',{requestText:'Agenda',specialists:[agenda]},{adapters:adapters()});
+ assert.ok(raced);
+ assert.equal(task.status,'cancelled');
+ assert.equal((await getTask('owner',task.id))?.status,'cancelled');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='event' AND id LIKE '%:cancelled'").get()?.n,1);
+ if(kind==='specialist-child')assert.deepEqual(task.synthesis?.evidence,[]);
+});
+
+test('owner abort releases a stalled adapter even when it ignores its signal',{timeout:2500},async t=>{
+ fixture(t);
+ const controller=new AbortController();
+ const stalled=Promise.withResolvers<never[]>();
+ t.after(()=>stalled.resolve([]));
+ const task=await runJoinedTask('owner',{requestText:'Agenda',specialists:[agenda]},{signal:controller.signal,adapters:adapters({
+  calendar:async()=>{queueMicrotask(()=>controller.abort());return stalled.promise;}
+ })});
+ assert.equal(task.status,'cancelled');
+ assert.deepEqual(task.synthesis?.evidence,[]);
+});
+
+test('joining a slow sibling rechecks previously completed source evidence',async t=>{
+ const {insert,sqlite}=fixture(t);seedSources(insert);
+ const task=await runJoinedTask('owner',{requestText:'Compare',specialists:[selected,agenda]},{adapters:adapters({
+  calendar:async(...args)=>{
+   await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind='specialist-child' AND json_extract(data,'$.status')='done'").get()?.n,1);
+   sqlite.exec("UPDATE records SET data=json_set(data,'$.status','revoked') WHERE id='src-a'");
+   return adapters().calendar(...args);
+  }
+ })});
+ assert.equal(task.status,'partial');
+ assert.deepEqual(task.synthesis?.perSpecialist.map(p=>p.status),['cancelled','done']);
+ assert.deepEqual(task.synthesis?.evidence.map(e=>e.kind),['calendar']);
 });

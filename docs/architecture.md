@@ -1144,3 +1144,7 @@ The turn store owns expiry. At each reconciliation point one statement classifie
 The pure query-terms module deduplicates in first-mention order. Document queries use locale-lowercased Unicode letter and number spans. Task planning uses lowercase ASCII words with optional internal or trailing hyphens and apostrophes. Each policy extends the shared ignored words on its own. Knowledge keeps its existing public export. Neither policy obtains evidence or chooses a provider.
 
 Correction validation and publication eligibility own their nullable input checks. Neither depends on the caller or a provider-specific exception. New feeds and memory correction sources keep the existing contracts.
+
+## Joined specialist reads
+
+The planner checks civil dates and source eligibility before creating work. Child execution owns read deadlines and listens for cancellation even if an adapter ignores its signal. A state transition compares both the observed status and the version timestamp. The parent joins by requested child ID, rechecks privacy and document availability, and emits the stored outcome. An unavailable result occupies its original slot with no evidence. The read adapters retain their existing interfaces and have no approval authority.

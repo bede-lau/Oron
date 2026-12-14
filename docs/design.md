@@ -1523,3 +1523,7 @@ Admission and acquisition each reconcile the indexed open set. Pending rows chec
 | resolveTaskPlan | Apply corrections before extraction. Keep unique topic and search prefixes of 24 and 16 in independent arrays. | Generate mixed words around both bounds and cover explicit corrections and inherited context with the existing planner suite. |
 
 A correction can disappear before approval or during classification. Reject it before dereferencing the row and retain the stale status on approval. An undated feed item advances the seen list without sending a notification. Exercise both transitions through semantic behavior, memory proposal and student watch tests. No routing or provider behavior changes.
+
+## Joined read verification
+
+The specialist tests inject calendar dates on both sides of leap years, control the clock at both budget boundaries and delete each subset of two child records. They race cancellation against the final parent and child writes with a fixed clock. An aborted adapter can remain pending while the owner receives a cancelled response. A rejected parent write must produce no completion event. A source revoked while a sibling finishes contributes no evidence to the join.

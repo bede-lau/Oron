@@ -1550,3 +1550,7 @@ Task planning previously extracted identical terms twice. The 16 search terms ar
 ## Represent missing correction and publication evidence explicitly
 
 Synthetic deletions can make a previously valid correction lookup return null. The store already rejects that case. Keep the nullable type until the existing guard. A publisher may also omit a date. Use an explicit invalid numeric timestamp in that case. Avoid coercing null to a date string or skipping deduplication. Retain the existing rule that an undated publication is seen but never triggers an alert.
+
+## Check specialist results at the join
+
+A timer alone can fire after an adapter resolves, and a timestamp alone can remain unchanged across a cancellation. Check the clock on return and compare the stored status on writes. Waiting for each provider to cooperate with cancellation could hold the parent open indefinitely. Release the wait on abort, keep late provider results outside the state transition and discard documents that lose access before synthesis. Grouped positional reads reduce database calls and preserve missing slots. Reuse the shared source expiry rules and retain the existing evidence-only response format.
