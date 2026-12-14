@@ -1550,3 +1550,15 @@ Exercise the editor with controlled responses and the form-handoff route fixture
 | `Notes: "meeting room", call it "Renamed meeting"` | Mask the note alone. An explicit title clause still applies. | One update has both the description and title. |
 | `end at 7` / `at 3 and end at 7` | Suppress only the generic hour embedded in the explicit end clause. | The first asks only for end am/pm. The second asks independently for start and end am/pm. |
 | Contractions, nested locations and a note at the 8,000 character limit | Preserve the whole description. Never interpret its contents as a new day, location or Meet request. | Compare every merged field across 2,016 generated notes and 96 ambiguous-hour cases. Exercise nested quotes in both directions and check Calendar continuation through chat. |
+
+## Commitment reference verification
+
+| Input | Observable result |
+| --- | --- |
+| Explicit numbered status or review | Accept only the supplied matching position. Reject a model-selected previous reference for the same text. |
+| Short reference to the commitment just shown | Require unchanged ownership, the correct confirmation, a valid presentation turn and the original expiry. |
+| First item awaiting approval, user asks for item two, router selects previous item | Return no action ID. Preserve the first draft and perform no external write. |
+
+Use the inventory parser and simulated web chat cases in calendar-evidence-preflight.test.ts. They verify deterministic handling of supplied model outputs.
+
+For named and numbered commitments, replay indirect follow-ups across interrupted chats, changed evidence, expiry, titles and negation. Cross owner, item, confirmation and operation independently. Check that a reviewed item stays a draft. For a plan selected by name from another chat, replay the legacy latest selector with both indirect and explicit phrases immediately before, at and after 15 minutes. Only an explicit recency request may use the competing local plan. These reads leave both provider calls and persisted actions unchanged.

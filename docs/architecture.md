@@ -1158,3 +1158,7 @@ The editor owns a single pending request. Its helper acquires the guard before t
 ## Pending Calendar correction grammar
 
 The pending-event parser separates a quoted note from event instructions before reading fields or ambiguities. The note is bound to the description only. The remaining text goes through the existing title, time, venue and omission grammar. Matching delimiters preserve apostrophes within words. A qualified hour belongs to its explicit clause. An independent hour can still need clarification. Parsing grants no new authority. Availability checks, draft review, approval and provider readback retain their existing contracts.
+
+## Commitment references in a follow-up
+
+The read-only inventory validates each explicit position using one grammar for digits, ordinals and the supported cardinal forms. A request for a previous selection must contain no explicit position. Only a valid selection can reach the existing owner, confirmation, revision and expiry checks. This changes no action execution or approval contract.

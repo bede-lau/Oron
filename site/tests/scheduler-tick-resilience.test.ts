@@ -33,6 +33,38 @@ async function signedTick(){
  return {status:response.status,headers:response.headers,body:await response.json() as Record<string,unknown>};
 }
 
+// Historical property for 179fa1e69.  The optional watch lane is entered only
+// when a configured, enrolled non-owner can have a watch.  It exercises both
+// the signed scheduler ingress and the legacy service tick, which deliberately
+// has no scheduler credential.  No watch row or provider is required.
+test('student watch scheduler eligibility skips no-watch workspaces on signed and legacy ticks',async t=>{
+ const originals=Object.getOwnPropertyDescriptors(environment);
+ t.after(()=>{for(const key of ['STUDENT_JOURNAL_PARTICIPANTS','STUDENT_PUBLIC_WATCH_PARTICIPANTS']){if(originals[key])Object.defineProperty(environment,key,originals[key]);else delete environment[key];}});
+ const signedSegments:string[]=[];
+ t.mock.method(console,'info',(...args:unknown[])=>{if(args[0]==='Oron scheduler segment timing'&&typeof args[1]==='string')signedSegments.push(args[1]);});
+ const scenarios=[
+  {name:'missing watch configuration',journal:'[]',watch:undefined,eligible:false},
+  {name:'empty configuration',journal:'[]',watch:'[]',eligible:false},
+  {name:'owner-only configuration',journal:'["owner"]',watch:'["owner"]',eligible:false},
+  {name:'unenrolled configuration',journal:'[]',watch:'["learner"]',eligible:false},
+  {name:'enrolled learner',journal:'["learner"]',watch:'["learner"]',eligible:true},
+ ] as const;
+ for(const scenario of scenarios){
+  fixture(t);
+  environment.STUDENT_JOURNAL_PARTICIPANTS=scenario.journal;
+  if(scenario.watch===undefined)delete environment.STUDENT_PUBLIC_WATCH_PARTICIPANTS;
+  else environment.STUDENT_PUBLIC_WATCH_PARTICIPANTS=scenario.watch;
+  signedSegments.length=0;
+  const signed=await signedTick();
+  const legacy=await ROUTE_POST(new Request('http://localhost/api/service/tick',{method:'POST'}));
+  assert.equal(signed.status,200,scenario.name);
+  assert.equal(legacy.status,200,scenario.name);
+  const legacyBody=await legacy.json() as Record<string,unknown>;
+  assert.equal(signedSegments.includes('student-watches'),scenario.eligible,`signed: ${scenario.name}; ${JSON.stringify(signed.body)}`);
+  assert.equal('studentWatches' in legacyBody,scenario.eligible,`legacy: ${scenario.name}; ${JSON.stringify(legacyBody)}`);
+ }
+});
+
 test('an unreadable follow-up cannot block other reminders or due goal check-ins',async t=>{
  const {sqlite,telegram,errors}=fixture(t);
  await saveSettings('owner',{telegramChatId:'1',telegramUserId:'1',timeZone:'Europe/London'});

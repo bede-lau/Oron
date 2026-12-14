@@ -2270,7 +2270,13 @@ const namedPlanConditions=[
 ] as const;
 const planReferences=['this','that'].flatMap(ref=>['Second Expo','Example Expo'].flatMap(title=>
  ['current','expired','changed'].map(state=>({mode:'link mixed '+ref+' '+title+' '+state,ref,title,state}))));
-for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named prefix',...planReferences.map(row=>row.mode),...namedPlanConditions.map(([text])=>'link condition '+JSON.stringify(text))] as const)
+// Earlier routers also used latest for indirect follow-ups. Only literal
+// recency can move the review away from a plan selected in a different chat.
+const planFollowUps=[10,1_000,300_000,899_999,900_000,900_001,960_000].flatMap(delay=>
+ ['Show its next approval','Can I review that plan?','Show the draft for that one','Show my latest plan','Review the most recent plan'].map(phrase=>({
+  mode:'indirect review '+delay+' '+phrase,phrase,delay,latest:/latest|most recent/.test(phrase)
+ })));
+for(const mode of ['review','legacy latest','refresh','older run','expired','conflict','interrupted','other chat','removed anchor','changed draft','fixed expiry','explicit latest','revoked','legacy expired','changed plan','cancelled','negated','receipt check','receipt refreshed','same revision','replaced receipt','expired status','expired review in origin','link selected','link expired','link changed','link missing','link named','link conflicting','link negated','link extra condition','link named prefix',...planFollowUps.map(row=>row.mode),...planReferences.map(row=>row.mode),...namedPlanConditions.map(([text])=>'link condition '+JSON.stringify(text))] as const)
 test('owner web plan selection: '+mode,async t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2026,11,12,10)});
  const f=await captureFixture(t);
@@ -2327,6 +2333,17 @@ test('owner web plan selection: '+mode,async t=>{
  const first=await say('How’s my plan “Example Expo” going?','named','status',mode==='expired review in origin'?'source-chat':'current');
  assert.match(first.reply.summary,/waiting for your approval/);
  assert.deepEqual(first.actionIds,[]);
+ const follow=planFollowUps.find(row=>row.mode===mode);
+ if(follow){
+  // say() advances the fixture by ten milliseconds before each turn.
+  t.mock.timers.tick(follow.delay-10);
+  const actions=f.rows('action');
+  const result=await say(follow.phrase,'latest','review');
+  assert.deepEqual(counters,before);
+  assert.deepEqual(f.rows('action'),actions);
+  assert.deepEqual(result.actionIds,follow.latest?other.actionIds:follow.delay<900_000?original.actionIds:[]);
+  return;
+ }
  if(mode.startsWith('link ')){
   if(mode==='link expired'||mixed?.state==='expired')t.mock.timers.tick(16*60000);
   if(mode==='link missing')f.sqlite.prepare('DELETE FROM records WHERE id=?').run(original.userId);

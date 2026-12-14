@@ -39,12 +39,21 @@ function literalCommitmentTitle(message:string, value:unknown) {
   return new RegExp(String.raw`(?<![\p{L}\p{N}])(${escaped})(?![\p{L}\p{N}])`,'iu').exec(message.normalize('NFC'))?.[1]??null;
 }
 
+function explicitPositions(message:string) {
+  const text=message.toLowerCase();
+  return new Set([
+    ...Array.from(text.matchAll(/\b(\d+)(?:st|nd|rd|th)?\b/g),match=>Number(match[1])),
+    ...Array.from(text.matchAll(/\b(first|second|third|fourth|fifth|sixth)\b/g),match=>ordinalPositions[match[1]]),
+    ...Array.from(text.matchAll(/\b(?:number|item|commitment)\s+(one|two|three|four|five|six)\b/g),match=>cardinalPositions[match[1]]),
+  ]);
+}
+
 export function commitmentInventoryRequest(message:string, args:Record<string,unknown>):Request|null {
   const {operation,position}=args;
   if(operation==='selected_status'||operation==='selected_review'){
     // A model-selected reference cannot override a literal target or a negation.
-    if(position!==null||args.title!==null||/["“”‘\d]|\b(?:first|second|third|fourth|fifth|sixth|other|instead|never|not|don['’]t|unless|if)\b/i.test(message)
-      ||stripQuotedData(message)!==message)return null;
+    if(position!==null||args.title!==null||/["“”‘\d]|\b(?:other|instead|never|not|don['’]t|unless|if)\b/i.test(message)
+      ||explicitPositions(message).size>0||stripQuotedData(message)!==message)return null;
     return {operation};
   }
   if(operation==='named_status'||operation==='named_review'){
@@ -58,12 +67,7 @@ export function commitmentInventoryRequest(message:string, args:Record<string,un
   if (operation==='list'||operation==='more') return position===null?{operation}:null;
   if ((operation!=='status'&&operation!=='review')||typeof position!=='number'
     ||!Number.isInteger(position)||position<1||position>pageSize) return null;
-  const text=message.toLowerCase();
-  const matches=new Set([
-    ...Array.from(text.matchAll(/\b(\d+)(?:st|nd|rd|th)?\b/g),match=>Number(match[1])),
-    ...Array.from(text.matchAll(/\b(first|second|third|fourth|fifth|sixth)\b/g),match=>ordinalPositions[match[1]]),
-    ...Array.from(text.matchAll(/\b(?:number|item|commitment)\s+(one|two|three|four|five|six)\b/g),match=>cardinalPositions[match[1]]),
-  ]);
+  const matches=explicitPositions(message);
   return matches.size===1&&matches.has(position)?{operation,position}:null;
 }
 

@@ -3363,3 +3363,187 @@ test('web commitment readback updates the next chat reply without replaying the 
  while(deferred.length)await Promise.allSettled(deferred.splice(0));
  assert.equal(f.inserted.length,1);assert.equal(f.telegram.length,0);
 });
+
+test('a model-selected commitment cannot override an explicit numbered entry', async () => {
+ const {commitmentInventoryRequest:parse}=await import('../lib/oron/commitment-inventory.ts');
+ const cardinals=['one','two','three','four','five','six'];
+ const ordinals=['first','second','third','fourth','fifth','sixth'];
+ for(const operation of ['status','review'] as const){
+  const selection={operation:'selected_'+operation,position:null,title:null};
+  const verb=operation==='status'?'Check the status of':'Show the draft for';
+  assert.deepEqual(parse(verb+' that one',selection),{operation:selection.operation});
+  for(const [index,word] of cardinals.entries()){
+   const position=index+1;
+   const explicit={operation,position,title:null};
+   for(const phrase of ['item '+word,'number '+word,'commitment '+word,'item '+position,'the '+ordinals[index]+' one']){
+    const message=verb+' '+phrase.toUpperCase();
+    assert.deepEqual(parse(message,explicit),{operation,position},message);
+    assert.equal(parse(message,selection),null,message);
+   }
+  }
+ }
+});
+
+test('a short web follow-up naming item two cannot reopen the first approval',async t=>{
+ const {f,chat,switchChat,action,deferred}=await signedWebCommitment(t);
+ const add=f.sqlite.prepare('INSERT INTO records VALUES (?,?,?,?,?,?)');
+ const insert=(id:string,kind:string,data:Data)=>add.run(id,'owner',kind,JSON.stringify(data),NOW-1,NOW-1);
+ insert('second-chat','conversation',{title:'Separate task list'});
+ insert('second-item','followup',{title:'Check stage lighting',status:'active',commitment:{
+  conversationId:'second-chat',confirmationMessageId:'second-receipt',deadline:'2026-11-01',timeZone:'UTC',
+ }});
+ insert('second-receipt','message',{role:'assistant',conversationId:'second-chat',commitmentId:'second-item',content:'Saved'});
+ await switchChat('separate-review');
+ const choose=(message:string,operation:string,position:number|null=null)=>chat(message,'read_owner_commitments',{operation,position,title:null});
+ const listed=await choose('What commitments are open?','list');
+ assert.match(listed.reply.summary,/1\. Send the rehearsal slides[\s\S]*2\. Check stage lighting/);
+ const shown=await choose('Show me the first one','status',1);
+ assert.match(shown.reply.summary,/waiting for your approval/);
+ // Simulate an incorrect selector choice. Explicit user references take precedence over the model.
+ const result=await choose('Open the draft for item two','selected_review');
+ while(deferred.length)await Promise.allSettled(deferred.splice(0));
+ assert.equal((await ownerActions().get('owner',action.id)).status,'draft');
+ assert.equal(f.inserted.length,0);
+ assert.equal(f.telegram.length,0);
+ assert.deepEqual(result.actionIds,[],result.reply.summary);
+ assert.doesNotMatch(result.reply.summary,/linked review/i);
+});
+// A prior answer should support a read-only follow-up without repeating a title or list number.
+// The router fixture chooses only operations advertised by this revision. For an older schema,
+// use its existing named or numbered selector with the exact target supplied by the prior turn.
+for (const via of ['named','numbered'] as const)
+for (const mode of ['explicit','exact','new earlier entry','foreign namesake','other chat','interruption','confirmation moved','revised','negated','different title','ambiguous','expiry edge','last instant','status chain'] as const)
+test('commitment turn binding: '+via+' / '+mode,async t=>{
+ const {f,post,chat,switchChat,status,action,task,deferred}=await signedWebCommitment(t);
+ const sqlite=f.sqlite;
+ const original=sqlite.prepare("SELECT id, data FROM records WHERE kind='followup' AND owner='owner'").get()!;
+ const commitmentId=String(original.id), confirmationId=JSON.parse(String(original.data)).commitment.confirmationMessageId;
+ assert.equal(typeof confirmationId,'string');
+ const addSibling=(title:string,owner='owner')=>{
+  const add=sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');
+  const row=(id:string,kind:string,data:Data)=>add.run(id,owner,kind,JSON.stringify(data),NOW-200,NOW-200);
+  row('sibling-chat','conversation',{title:'Synthetic task context'});
+  row('sibling-id','followup',{title,status:'active',commitment:{conversationId:'sibling-chat',confirmationMessageId:'sibling-confirmation',deadline:'2026-10-30',timeZone:'UTC'}});
+  row('sibling-confirmation','message',{role:'assistant',conversationId:'sibling-chat',commitmentId:'sibling-id',content:'Synthetic sibling confirmation'});
+ };
+ const conversation='synthetic-readback';
+ const last=()=>{
+  const record=sqlite.prepare("SELECT id,data FROM records WHERE owner='owner' AND kind='message' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,rowid DESC LIMIT 1").get(conversation)!;
+  return {id:String(record.id),data:JSON.parse(String(record.data))};
+ };
+ const choose=(message:string,operation:string,position:number|null=null)=>chat(message,'read_owner_commitments',{operation,position,title:null});
+ await switchChat(conversation);
+ if(mode==='ambiguous')addSibling(task);
+ if(mode==='foreign namesake')addSibling(task,'other-owner');
+ let shown:Data;
+ if(via==='named')shown=await status();
+ else{
+  const page=await choose('What commitments are open?','list');
+  assert.match(page.reply.summary,/Send the rehearsal slides/);
+  shown=await choose('Show me the first one','status',1);
+ }
+ const duplicateNamed=mode==='ambiguous'&&via==='named';
+ const selectedSibling=mode==='ambiguous'&&via==='numbered';
+ if(duplicateNamed)assert.match(shown.reply.summary,/more than one/i);
+ else if(!selectedSibling)assert.match(shown.reply.summary,/waiting for your approval/);
+ const presentation=last(),shownAt=Date.now();
+ if(mode==='new earlier entry')addSibling('Write example report');
+ if(mode==='other chat')await switchChat('unrelated-chat');
+ if(mode==='interruption')await chat('hello','reply_directly',{reply:'hello'});
+ if(mode==='confirmation moved')sqlite.prepare("UPDATE records SET owner='other-owner' WHERE id=?").run(confirmationId);
+ if(mode==='revised')sqlite.prepare('UPDATE records SET updated_at=updated_at+1 WHERE id=?').run(commitmentId);
+ if(mode==='expiry edge'||mode==='last instant'){
+  // post() advances by one millisecond. An ordinal inherits the previous list's expiry.
+  t.mock.timers.tick(15*60_000-1-(via==='numbered'?1:0)-(mode==='last instant'?1:0));
+ }
+ const wire=globalThis.fetch;
+ let selectedAvailable:boolean|undefined;
+ const requests:string[]=[];
+ const follow=async(message:string,operation:'status'|'review')=>{
+  globalThis.fetch=async(input,init)=>{
+   if(new URL(String(input)).hostname!=='api.openai.com')return wire(input,init);
+   const payload=JSON.parse(String(init?.body));
+   const tool=payload.tools?.find((candidate:Data)=>candidate.name==='read_owner_commitments');
+   assert.ok(tool,'the chat entry point must expose the read-only tool');
+   const allowed:string[]=tool.parameters.properties.operation.enum;
+   const context=JSON.parse(payload.input).commitmentInventory;
+   selectedAvailable=context.selectionAvailable;
+   const exact='selected_'+operation;
+   const args=mode==='explicit'||!allowed.includes(exact)
+    ?via==='named'||mode==='explicit'?{operation:'named_'+operation,title:task,position:null}:{operation,position:1,title:null}
+    :{operation:exact,title:null,position:null};
+   assert.ok(allowed.includes(args.operation));
+   requests.push(args.operation);
+   f.router.push({tool:'read_owner_commitments',args});
+   return wire(input,init);
+  };
+  const result=await post('chat',{message,conversationId:mode==='other chat'?'unrelated-chat':conversation,requestId:crypto.randomUUID()});
+  assert.equal(f.router.length,0);
+  return result;
+ };
+ let previous=presentation;
+ if(mode==='status chain'){
+  const statusReply=await follow('Is it still open?','status');
+  assert.deepEqual(statusReply.actionIds,[]);
+  assert.match(statusReply.reply.summary,/waiting for your approval/);
+  previous=last();
+  assert.ok(previous.data.contextMessageRefs.some((ref:Data)=>ref.id===presentation.id&&ref.conversationId===conversation));
+  assert.equal(previous.data.ownerCommitmentSelection.expiresAt,presentation.data.ownerCommitmentSelection.expiresAt);
+ }
+ const message=mode==='explicit'?'Open the approval for “'+task+'”':mode==='negated'?'Do not open its draft':
+  mode==='different title'?'Open the draft for “Write example report”':via==='named'?'Open its draft':'Show me that approval';
+ const answer=await follow(message,'review');
+ const allowed=['explicit','exact','new earlier entry','foreign namesake','last instant','status chain'].includes(mode);
+ console.log('COMMITMENT_TRACE',JSON.stringify({via,mode,selectedAvailable,requests,elapsed:Date.now()-shownAt,linked:answer.actionIds.includes(action.id),summary:answer.reply.summary}));
+ assert.equal(requests.length,mode==='status chain'?2:1);
+ while(deferred.length)await Promise.allSettled(deferred.splice(0));
+ assert.equal(f.actionCount(),1);
+ assert.equal((await ownerActions().get('owner',action.id)).status,'draft');
+ assert.equal(f.inserted.length,0);
+ assert.equal(f.telegram.length,0);
+ assert.deepEqual(answer.actionIds,allowed?[action.id]:[],answer.reply.summary);
+ if(allowed&&mode!=='explicit'){
+  const resulting=last().data;
+  assert.equal(selectedAvailable,true);
+  assert.equal(resulting.commitmentReviewRef.commitmentId,commitmentId);
+  assert.equal(resulting.commitmentReviewRef.confirmationId,confirmationId);
+  assert.equal(resulting.commitmentReviewRef.expiresAt,presentation.data.ownerCommitmentSelection.expiresAt);
+  assert.ok(resulting.contextMessageRefs.some((ref:Data)=>ref.id===previous.id&&ref.conversationId===conversation));
+ }else if(!allowed)assert.doesNotMatch(answer.reply.summary,/linked review|rehearsal handoff/i);
+});
+
+test('replaying a valid presentation with a different owner or confirmation cannot expose the linked draft',async t=>{
+ const {f,action,switchChat,status,deferred,task}=await signedWebCommitment(t);
+ const chat='synthetic-commitment-view';
+ await switchChat(chat);
+ const shown=await status();
+ assert.match(shown.reply.summary,/waiting for your approval/);
+ const message=f.sqlite.prepare("SELECT data FROM records WHERE kind='message' AND owner='owner' AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.role')='assistant' ORDER BY created_at DESC,rowid DESC LIMIT 1").get(chat)!;
+ const choice=JSON.parse(String(message.data)).ownerCommitmentSelection;
+ const insert=f.sqlite.prepare('INSERT INTO records VALUES(?,?,?,?,?,?)');
+ const row=(id:string,kind:string,data:Data)=>insert.run(id,'other-owner',kind,JSON.stringify(data),NOW-100,NOW-100);
+ row('foreign-chat','conversation',{title:'Synthetic foreign chat'});
+ row('foreign-item','followup',{title:task,status:'active',commitment:{conversationId:'foreign-chat',confirmationMessageId:'foreign-confirmation',timeZone:'UTC'}});
+ row('foreign-confirmation','message',{role:'assistant',conversationId:'foreign-chat',commitmentId:'foreign-item',content:'Synthetic foreign receipt'});
+ const {commitmentInventoryForTurn:read}=await import('../lib/oron/commitment-inventory.ts');
+ let count=0;
+ for(const owner of ['owner','other-owner'])for(const id of [choice.id,'foreign-item'])
+ for(const confirmationId of [choice.confirmationId,'foreign-confirmation'])for(const operation of ['selected_review','selected_status'] as const){
+  const own=owner==='owner',expected=own&&id===choice.id&&confirmationId===choice.confirmationId;
+  const entry=await read(owner,{operation},null,own?chat:'foreign-chat',{...choice,id,confirmationId});
+  assert.ok(!('view' in entry),'a selected read must not return the list view');
+   if(operation==='selected_review'){
+   const review='review' in entry?entry.review:undefined;
+   assert.equal(review?.actionId,expected?action.id:undefined);
+   assert.equal(review?.confirmationId,expected?choice.confirmationId:undefined);
+  }else{
+   assert.equal(entry.reply.summary.includes('waiting for your approval'),expected);
+   if(expected){assert.ok('selection' in entry);assert.equal(entry.selection?.id,choice.id);}
+  }
+  count++;
+ }
+ assert.equal(count,16);
+ assert.equal((await ownerActions().get('owner',action.id)).status,'draft');
+ assert.equal(f.inserted.length+f.telegram.length,0);
+ while(deferred.length)await Promise.allSettled(deferred.splice(0));
+});

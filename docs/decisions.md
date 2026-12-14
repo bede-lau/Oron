@@ -1566,3 +1566,7 @@ Each draft action acquired the same synchronous guard and released it separately
 ## Keep quoted Calendar notes distinct from event titles
 
 Mask the first quoted value after an explicit Notes, Note or Description label once at the parser boundary. Handling it in the title fallback alone left independent date, venue and Meet rules able to reinterpret a note as a command. The scan consumes whole quoted fields so a label inside a title stays literal. It preserves the stored description limit of 8,000 characters. The bare-hour rule ignores only matches inside a qualified start or end clause. These changes are local to pending-event parsing and preserve existing tool, model and provider contracts.
+
+## Keep explicit commitment numbers ahead of the previous selection
+
+The inventory recognized “item two” as a numbered target while also accepting a model request to reuse the commitment just shown. Two synthetic commitments reproduced a wrong review link. Use the existing numbered parser for both checks so accepted number words stay in sync. Keep the broader veto on digits and the existing quote and negation checks. An inconsistent selection asks for clarification. The model cannot redirect the user to a different approval.
