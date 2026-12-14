@@ -1540,3 +1540,13 @@ At both child and parent writes, inject revocation, expiry and privacy changes i
 | Every operation | Suppress overlapping calls, preserve the failure message, re-enable actions after success or failure. |
 
 Exercise the editor with controlled responses and the form-handoff route fixtures. Keep all external providers disabled.
+
+## Calendar correction grammar verification
+
+| Owner correction | Parser contract | Regression check |
+| --- | --- | --- |
+| `Notes: "meeting room"` | Save `meeting room` only as description and keep a previously supplied title. | Direct extraction and normal `ask()` continuation retain the title, create no action and make no provider write. |
+| `Notes: "as agreed"` or `Notes: "ask for a room called Cedar"` | Words inside the masked note never activate the title grammar. | Generated note variants produce only description updates. |
+| `Notes: "meeting room", call it "Renamed meeting"` | Mask the note alone. An explicit title clause still applies. | One update has both the description and title. |
+| `end at 7` / `at 3 and end at 7` | Suppress only the generic hour embedded in the explicit end clause. | The first asks only for end am/pm. The second asks independently for start and end am/pm. |
+| Contractions, nested locations and a note at the 8,000 character limit | Preserve the whole description. Never interpret its contents as a new day, location or Meet request. | Compare every merged field across 2,016 generated notes and 96 ambiguous-hour cases. Exercise nested quotes in both directions and check Calendar continuation through chat. |

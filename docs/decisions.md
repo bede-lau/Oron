@@ -1562,3 +1562,7 @@ An access check immediately before saving still leaves time for a change. Add th
 ## Share the draft editor request lifecycle
 
 Each draft action acquired the same synchronous guard and released it separately. Keep one typed request helper in the editor. Separate callbacks retain action-specific request bodies and receipt handling. Await only the request so applying its result and releasing the guard remain in the same continuation. Moving these actions into a global queue would couple independent editors and change their concurrency.
+
+## Keep quoted Calendar notes distinct from event titles
+
+Mask the first quoted value after an explicit Notes, Note or Description label once at the parser boundary. Handling it in the title fallback alone left independent date, venue and Meet rules able to reinterpret a note as a command. The scan consumes whole quoted fields so a label inside a title stays literal. It preserves the stored description limit of 8,000 characters. The bare-hour rule ignores only matches inside a qualified start or end clause. These changes are local to pending-event parsing and preserve existing tool, model and provider contracts.

@@ -241,6 +241,71 @@ test('a model-selected greeting pauses a booking and the next title and time rep
  assert.equal(action.payload.title,'Standup');assert.equal(action.payload.start,'2026-10-23T16:30:00.000Z');
 });
 
+test('a normal pending-event correction retains its title when notes are quoted',async t=>{
+ const f=fixture(t);await f.connect();
+ const previous=environment.MODEL_FIRST_ROUTER;delete environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const {emptyEventState}=await import('../lib/oron/calendar-event-state.ts');
+ f.insert('current','conversation',{title:'Calendar correction',preview:'',messageCount:0});
+ const request='Schedule the original meeting on 22 October at 6pm';
+ f.insert('event-request','message',{conversationId:'current',role:'user',content:request},NOW-8_000);
+ f.insert('event-pending','message',{conversationId:'current',role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{status:'needs_input',request,pendingEvent:{...emptyEventState('Europe/London'),title:'Original meeting',date:'2026-10-22',startTime:'18:00',sourceMessageIds:['event-request']}}},NOW-7_000);
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'continue_event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const reply=await ask('owner','Notes: "meeting room"',false,undefined,'current');
+ assert.equal(reply.completion.status,'needs_input');
+ const saved=await get('owner','message',reply.id);
+ assert.equal(saved?.actionIntent?.pendingEvent?.title,'Original meeting');
+ assert.equal(saved?.actionIntent?.pendingEvent?.description,'meeting room');
+ assert.equal(f.actionCount(),0);
+ assert.equal(f.inserted.length,0);
+});
+
+test('ask preserves quoted notes with contractions or location-like text as descriptions only',async t=>{
+ const f=fixture(t);await f.connect();
+ const previous=environment.MODEL_FIRST_ROUTER;delete environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const {emptyEventState}=await import('../lib/oron/calendar-event-state.ts');
+ for(const [label,message,description] of [
+  ['contraction','Notes: ‘don’t forget Friday’','don’t forget Friday'],
+  ['location-like',`Notes: "location: 'Bath'"`,`location: 'Bath'`],
+ ] as const){
+  const conversationId='quoted-note-'+label, title='Original '+label;
+  f.insert(conversationId,'conversation',{title,preview:'',messageCount:0});
+  f.insert('request-'+label,'message',{conversationId,role:'user',content:'Schedule the original meeting'},NOW-8_000);
+  f.insert('pending-'+label,'message',{conversationId,role:'assistant',content:{summary:'What time should it end?'},completion:{status:'needs_input'},actionIntent:{status:'needs_input',request:'Schedule the original meeting',pendingEvent:{...emptyEventState('Europe/London'),title,date:'2026-10-22',startTime:'18:00',sourceMessageIds:['request-'+label]}}},NOW-7_000);
+  f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'continue_event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+  const reply=await ask('owner',message,false,undefined,conversationId);
+  const saved=await get('owner','message',reply.id);
+  assert.equal(reply.completion.status,'needs_input',label);
+  assert.equal(saved?.actionIntent?.pendingEvent?.title,title,label);
+  assert.equal(saved?.actionIntent?.pendingEvent?.description,description,label);
+  assert.equal(saved?.actionIntent?.pendingEvent?.location,null,label);
+  assert.equal(saved?.actionIntent?.pendingEvent?.date,'2026-10-22',label);
+  assert.equal(saved?.actionIntent?.pendingEvent?.startTime,'18:00',label);
+ }
+ assert.equal(f.actionCount(),0);assert.equal(f.inserted.length,0);
+});
+
+test('a quoted correction reaches Calendar availability and review with only its description changed',async t=>{
+ const f=fixture(t);await f.connect();
+ const previous=environment.MODEL_FIRST_ROUTER;delete environment.MODEL_FIRST_ROUTER;t.after(()=>{environment.MODEL_FIRST_ROUTER=previous;});
+ const {emptyEventState}=await import('../lib/oron/calendar-event-state.ts');
+ f.insert('quoted-review','conversation',{title:'Calendar correction',preview:'',messageCount:0});
+ f.insert('quoted-review-request','message',{conversationId:'quoted-review',role:'user',content:'Schedule the original meeting'},NOW-8_000);
+ f.insert('quoted-review-pending','message',{conversationId:'quoted-review',role:'assistant',content:{summary:'Any final corrections?'},completion:{status:'needs_input'},actionIntent:{status:'needs_input',request:'Schedule the original meeting',pendingEvent:{...emptyEventState('Europe/London'),title:'Original meeting',date:'2026-10-22',startTime:'18:00',endTime:'19:00',sourceMessageIds:['quoted-review-request']}}},NOW-7_000);
+ f.enqueueModelDecision('prepare_calendar_booking',{contextMode:'continue_event',title:null,date:null,startTime:null,endTime:null,durationMinutes:null,location:null,description:null,venueSearchQuery:null});
+ const result=await ask('owner','Notes: ‘don’t forget Friday’',false,undefined,'quoted-review');
+ assert.equal(result.completion.status,'approval_required');assert.equal(result.actionIds.length,1);
+ const action=await ownerActions().get('owner',result.actionIds[0]);
+ assert.equal(action.payload.kind,'calendar');
+ if(action.payload.kind!=='calendar')throw new Error('Expected Calendar draft');
+ assert.equal(action.payload.title,'Original meeting');
+ assert.equal(action.payload.description,'don’t forget Friday');
+ assert.equal(action.payload.location,'');
+ assert.equal(Date.parse(action.payload.start),Date.parse('2026-10-22T18:00:00+01:00'));
+ assert.equal(Date.parse(action.payload.end),Date.parse('2026-10-22T19:00:00+01:00'));
+ assert.ok(f.requests.some(request=>request.url.hostname==='www.googleapis.com'&&request.method==='GET'),'availability was checked');
+ assert.equal(f.inserted.length,0,'review is not a Calendar write');
+});
+
 test('signed Telegram isolates a public detour and preserves a question-shaped literal title through approval',async t=>{
  const f=fixture(t);
  await f.connect({telegram:true});

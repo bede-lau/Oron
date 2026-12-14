@@ -166,13 +166,27 @@ export type EventAmbiguity={field:EventField|'colour';ask:string};
 export type TextExtraction={update:PendingEventUpdate;ambiguous:EventAmbiguity[]};
 const COLOUR_STOPWORDS=/^(?:the|a|an|any|event|calendar|default|same|different|other|new|this|that|it|its|my|your|of|is|to|as|colou?rs?)$/i;
 const DATE_HINT=/\b(?:today|tonight|tomorrow|tmr|(?:mon|tues|wednes|thurs|fri|satur|sun)day|next\s+week|this\s+weekend|\d{1,2}(?:st|nd|rd|th)|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2})\b/i;
+// Scan whole quoted spans so a Notes label inside a quoted title stays literal.
+// A closing single quote cannot be an apostrophe within a word.
+function calendarCorrection(input:string){
+ const quoted=/“[^”\n]*”|"[^"\n]*"|‘(?:[^’\n]|’(?=[\p{L}\d]))*’(?![\p{L}\d])|(?<![\p{L}\d])'(?:[^'\n]|'(?=[\p{L}\d]))*'(?![\p{L}\d])/gu;
+ // Only the gap after the previous quoted span can contain the next label.
+ let cursor=0;
+ for(const span of input.matchAll(quoted)){
+  const label=/\b(?:description|notes?)\s*(?:is|:|=|says?|should\s+say)\s*$/i.exec(input.slice(cursor,span.index));
+  if(label)return {text:input.slice(0,cursor+label.index)+' '+input.slice(span.index+span[0].length),note:str(span[0].slice(1,-1),8000)};
+  cursor=span.index+span[0].length;
+ }
+ return {text:input,note:null};
+}
 /**
  * Explicit fields from one human turn plus required fields it mentions but
  * that cannot be read safely (a clock without am/pm, an unreadable day, two
  * competing times). Unclear fields are never merged; Oron asks about each alone.
  */
-export function extractEventText(text:string,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number):TextExtraction{
- const update=eventFieldsFromText(text,state,now),ambiguous:EventAmbiguity[]=[];
+export function extractEventText(input:string,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number):TextExtraction{
+ const correction=calendarCorrection(input),{text}=correction;
+ const update=readEventFields(correction,state,now),ambiguous:EventAmbiguity[]=[];
  const outside=text.replace(/[’‘]/g,"'").replace(/[“"][^”"\n]*[”"]|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu,' ');
  // A bare hour ("at 7", "7 o'clock", or just "7") has no am/pm; a model guess
  // is never accepted for it. Addresses ("at 7 Oxford Street") are not hours:
@@ -180,11 +194,15 @@ export function extractEventText(text:string,state:Pick<PendingEventState,'start
  const bareHour='(1[0-2]|0?[1-9])(?![:.\\d])(?!\\s*[ap]\\.?m)(?:\\s*o\'?clock)?(?!\\s*[ap]\\.?m)';
  const startHour=new RegExp(`\\b(?:start(?:s|ing)?|begin(?:s|ning)?|from|kick(?:s)?\\s+off)\\s*(?:at|around)?\\s*${bareHour}`,'i').exec(outside);
  const endHour=new RegExp(`\\b(?:end(?:s|ing)?|finish(?:es|ing)?|until|till|til)\\s*(?:at|by|around)?\\s*${bareHour}`,'i').exec(outside);
- const atHour=new RegExp(`\\b(?:at|around)\\s+${bareHour}(?=\\s*(?:$|[,.;!?]|-|(?:and|to|until|till|on|tonight|tomorrow|today|then|please|pls|ish|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b))`,'i').exec(outside)
-  ??new RegExp(`^\\s*${bareHour}\\s*(?:please|pls|ish)?\\s*[.!]?\\s*$`,'i').exec(outside);
+ const atPattern=`\\b(?:at|around)\\s+${bareHour}(?=\\s*(?:$|[,.;!?]|-|(?:and|to|until|till|on|tonight|tomorrow|today|then|please|pls|ish|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b))`;
+ // Only suppress the generic hour inside a qualified start or end clause.
+ const unqualifiedHour=Array.from(outside.matchAll(new RegExp(atPattern,'gi'))).find(({index})=>
+  ![startHour,endHour].some(named=>named&&index>=named.index&&index<named.index+named[0].length))
+  ??new RegExp('^\\s*'+bareHour+'\\s*(?:please|pls|ish)?\\s*[.!]?\\s*$','i').exec(outside);
  const atField:EventField=state.startTime&&!state.endTime&&!state.durationMinutes?'end':'startTime';
- if(!update.startTime&&(startHour||atHour&&atField==='startTime')){const h=Number((startHour??atHour)![1]);ambiguous.push({field:'startTime',ask:`Does it start at ${h}am or ${h}pm?`});}
- if(!update.endTime&&!update.durationMinutes&&(endHour||atHour&&atField==='end')){const h=Number((endHour??atHour)![1]);ambiguous.push({field:'end',ask:`Should it end at ${h}am or ${h}pm?`});}
+ const start=startHour??(atField==='startTime'?unqualifiedHour:null),end=endHour??(atField==='end'?unqualifiedHour:null);
+ if(!update.startTime&&start){const h=Number(start[1]);ambiguous.push({field:'startTime',ask:`Does it start at ${h}am or ${h}pm?`});}
+ if(!update.endTime&&!update.durationMinutes&&end){const h=Number(end[1]);ambiguous.push({field:'end',ask:`Should it end at ${h}am or ${h}pm?`});}
  if(!update.date&&DATE_HINT.test(outside))ambiguous.push({field:'date',ask:'I couldn’t pin down the day. Which date should it be?'});
  const times=[...new Set([...outside.matchAll(new RegExp(CLOCK_TOKEN,'gi'))].map(match=>clockValue(match[0])).filter((v):v is string=>!!v))];
  if(times.length>1&&!update.startTime!==!update.endTime&&/\bor\b/i.test(outside)){
@@ -204,12 +222,14 @@ export function extractEventText(text:string,state:Pick<PendingEventState,'start
 }
 
 export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number):PendingEventUpdate{
- const update:PendingEventUpdate={};
+ return readEventFields(calendarCorrection(text),state,now);
+}
+
+function readEventFields({text,note}:ReturnType<typeof calendarCorrection>,state:Pick<PendingEventState,'startTime'|'endTime'|'durationMinutes'>,now:number):PendingEventUpdate{
+ const update:PendingEventUpdate=note?{description:note}:{};
  // "Sunday, 25 October" (as Oron itself phrases dates) is one date, not two.
  const value=text.replace(/[’‘]/g,"'").replace(/\b((?:mon|tues|wednes|thurs|fri|satur|sun)day),\s+(?=\d)/gi,'$1 ').trim();
  if(!value)return update;
- const title=extractExplicitCalendarTitle(text);
- if(title)update.title=title;
  if(requestsPrivateCalendarEvent(text))update.visibility='private';
  const outside=value.replace(/[“"][^”"\n]*[”"]|(?<![\p{L}\d])'[^'\n]*'(?![\p{L}\d])/gu,' ');
  const date=parseExplicitCalendarDate(outside,new Date(now).toISOString());
@@ -237,9 +257,11 @@ export function eventFieldsFromText(text:string,state:Pick<PendingEventState,'st
  const coordinated=coordinatedCalendarOmissions(text);
  if(!named.literal&&(coordinated.location||NO_LOCATION_PHRASE.test(outside)||named.none))update.noLocation=true;
  else if(named.location&&!/^(?:a|an)$/i.test(named.location)){update.location=named.location;if(named.literal)update.literalLocation=true;}
- const description=/\b(?:description|notes?)\s*(?:is|:|=|says?|should\s+say)\s+([^;\n]{1,500})/i.exec(outside);
+ const descriptionText=note??str(/\b(?:description|notes?)\s*(?:is|:|=|says?|should\s+say)\s+([^;\n]{1,500})/i.exec(outside)?.[1],8000);
+ const title=extractExplicitCalendarTitle(text);
+ if(title)update.title=title;
  if(coordinated.description)update.noDescription=true;
- else if(description)update.description=str(description[1],8000)!;
+ else if(descriptionText)update.description=descriptionText;
  const meet=meetRequestIn(outside);
  if(meet!==null)update.meet=meet;
  if(!update.title&&NO_TITLE.test(outside))update.noTitle=true;

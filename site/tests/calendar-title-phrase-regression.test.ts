@@ -53,6 +53,33 @@ test('pending event text extraction uses the same title boundary',()=>{
  assert.equal(ambiguous.title,undefined);
 });
 
+test('pending-event corrections keep a quoted note out of the title and ask only for an explicit bare end hour',()=>{
+ const state={...emptyEventState(ZONE),title:'Original meeting',date:'2026-11-24',startTime:'18:00'};
+ const note=extractEventText('Notes: "meeting room"',state,NOW);
+ assert.deepEqual(note.update,{description:'meeting room'});
+ assert.deepEqual(note.ambiguous,[]);
+
+ for(const text of ['Notes: "as agreed"','Notes: "ask for a room called Cedar"']){
+  assert.deepEqual(extractEventText(text,state,NOW).update,{description:text.slice(8,-1)},text);
+ }
+
+ const named=extractEventText('Notes: "meeting room", call it "Renamed meeting"',state,NOW);
+ assert.deepEqual(named.update,{description:'meeting room',title:'Renamed meeting'});
+
+ assert.deepEqual(extractEventText('Call it "Renamed meeting". Notes: bring a marker',state,NOW).update,{description:'bring a marker',title:'Renamed meeting'});
+
+ const end=extractEventText('end at 7',emptyEventState(ZONE),NOW);
+ assert.deepEqual(end.update,{});
+ assert.deepEqual(end.ambiguous,[{field:'end',ask:'Should it end at 7am or 7pm?'}]);
+
+ const both=extractEventText('at 3 and end at 7',emptyEventState(ZONE),NOW);
+ assert.deepEqual(both.update,{});
+ assert.deepEqual(both.ambiguous,[
+  {field:'startTime',ask:'Does it start at 3am or 3pm?'},
+  {field:'end',ask:'Should it end at 7am or 7pm?'},
+ ]);
+});
+
 test('agent prepares the short title from the full smoke request even when router title includes schedule details',async context=>{
  context.mock.timers.enable({apis:['Date'],now:NOW});
  const fixture=venueFixture(context);await fixture.connect();
@@ -70,4 +97,45 @@ test('agent prepares the short title from the full smoke request even when route
  if(action.payload.kind!=='calendar')throw new Error('Expected a calendar draft');
  assert.equal(action.payload.title,'Oron location smoke test');
  assert.equal(fixture.requests.filter(request=>request.url.includes('googleapis.com')&&request.method!=='GET').length,0,'the regression only prepares a draft');
+});
+
+test('quoted calendar notes are literal data regardless of the surrounding title clause',async()=>{
+ const {mergeEventState}=await import('../lib/oron/calendar-event-state.ts');
+ const state={...emptyEventState(ZONE),title:'Existing title',description:'Earlier text'};
+ for(const label of ['Notes','Note','Description'])for(const sep of [': ',' is ',' = ',' should say ']){
+  for(const [left,right]of [['"','"'],['“','”'],["'","'"],['‘','’']]){
+   for(const description of ['as agreed','ask for a room called Cedar','no title','Google Meet','end at 7','every Thursday','location: Bath','bring paper; packs','verify on Friday','the meeting is private',"don't forget Friday",'don’t forget Friday',"meet at 7 o'clock",'don’t add Google Meet']){
+    const note=label+sep+left+description+right;
+    for(const [text,title]of [[note,state.title],[note+'; call it "Planning"','Planning'],['call it "Planning"; '+note,'Planning']]){
+     const {update,ambiguous}=extractEventText(text,state,NOW);
+     assert.deepEqual(ambiguous,[],text);
+     assert.deepEqual(mergeEventState(state,update),{...state,title,description},text);
+    }
+   }
+  }
+ }
+});
+
+test('a qualified end hour asks only about that end and preserves an independent ambiguous start',()=>{
+ const state=emptyEventState(ZONE);
+ for(let hour=1;hour<=12;hour++)for(const verb of ['end at','finish at','until','end around']){
+  const end=verb+' '+hour;
+  for(const [text,fields]of [[end,['end']],['at '+(hour%12+1)+' and '+end,['startTime','end']]] as const){
+   const {ambiguous,update}=extractEventText(text,state,NOW);
+   assert.deepEqual(ambiguous.map(p=>p.field),fields,text);
+   assert.equal(update.startTime,undefined,text);
+   assert.equal(update.endTime,undefined,text);
+  }
+ }
+});
+
+test('nested quotes belong to the enclosing field and notes retain the stored length limit',()=>{
+ const state=emptyEventState(ZONE);
+ for(const description of ["location: 'Bath'","call it 'Planning'",'A'.repeat(8000)]){
+  for(const [left,right]of [['"','"'],['‘','’'],['“','”']]){
+   assert.deepEqual(extractEventText('Notes:'+left+description+right,state,NOW),{update:{description},ambiguous:[]});
+  }
+ }
+ const title="Notes: 'Bring ID'";
+ assert.deepEqual(extractEventText('call it "'+title+'"',state,NOW),{update:{title},ambiguous:[]});
 });

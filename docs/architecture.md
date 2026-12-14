@@ -1154,3 +1154,7 @@ Completed document children and their parent carry the source revisions observed
 ## Draft editor operations
 
 The editor owns a single pending request. Its helper acquires the guard before the first request, clears stale feedback, applies a successful result synchronously, then releases the guard even on failure. Each handler still owns its eligibility checks, confirmations, endpoint and response semantics. A new action can supply a request and a result callback without changing the guard. Server-side approval, identity, submission and recovery rules remain authoritative.
+
+## Pending Calendar correction grammar
+
+The pending-event parser separates a quoted note from event instructions before reading fields or ambiguities. The note is bound to the description only. The remaining text goes through the existing title, time, venue and omission grammar. Matching delimiters preserve apostrophes within words. A qualified hour belongs to its explicit clause. An independent hour can still need clarification. Parsing grants no new authority. Availability checks, draft review, approval and provider readback retain their existing contracts.
