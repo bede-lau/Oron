@@ -1558,3 +1558,7 @@ A timer alone can fire after an adapter resolves, and a timestamp alone can rema
 ## Bind specialist evidence to the document read
 
 An access check immediately before saving still leaves time for a change. Add the existing privacy, source revision and expiry checks to the accepting SQL statement. Include the references in the child, joined result and chat message so existing revocation and append controls apply. Keep these references out of the public task view. Legacy results have no pinned revision. Require unchanged source timestamps and retain their nested selection edges during revocation. No provider or model contract changes.
+
+## Share the draft editor request lifecycle
+
+Each draft action acquired the same synchronous guard and released it separately. Keep one typed request helper in the editor. Separate callbacks retain action-specific request bodies and receipt handling. Await only the request so applying its result and releasing the guard remain in the same continuation. Moving these actions into a global queue would couple independent editors and change their concurrency.

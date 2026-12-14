@@ -59,30 +59,38 @@ export default function Drafts({
     setEdits(null);
     setReloadOffered(false);
   };
-  const saveToQueue = (draft: FormDraft) => {
+  const enqueue = (draft: FormDraft) => {
     onState((current) => ({
       ...current,
       drafts: [draft, ...current.drafts.filter((item) => item.id !== draft.id)],
     }));
-    select(draft);
   };
   const openDraft = async (draft: FormDraft | null) => {
     if (pendingOperation.current || draft?.id === selected?.id) return;
     if (dirty && !(await confirm("Discard your unsaved answers?"))) return;
     select(draft);
   };
-  const begin = () => {
-    if (pendingOperation.current) return false;
+  async function run<T>(
+    send: () => Promise<T>,
+    apply: (result: T) => void,
+    fallback: string,
+    recovery?: "offer-reload",
+  ) {
+    if (pendingOperation.current) return;
     pendingOperation.current = true;
     onError("");
     onNotice("");
     setSaving(true);
-    return true;
-  };
-  const end = () => {
-    pendingOperation.current = false;
-    setSaving(false);
-  };
+    try {
+      apply(await send());
+    } catch (error) {
+      if (recovery === "offer-reload") setReloadOffered(true);
+      onError(error instanceof Error ? error.message : fallback);
+    } finally {
+      pendingOperation.current = false;
+      setSaving(false);
+    }
+  }
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
@@ -93,123 +101,89 @@ export default function Drafts({
         return { label: label.trim(), value: value.join(":").trim() };
       })
       .filter((field) => field.label);
-    if (!title.trim() || !url.trim() || !begin()) return;
-    try {
-      const draft = await request<FormDraft>("/api/drafts", {
-        method: "POST",
-        body: JSON.stringify({ title, url, fields }),
-      });
-      onState((current) => ({ ...current, drafts: [draft, ...current.drafts.filter((item) => item.id !== draft.id)] }));
-      setCreating(false);
-      setTitle("");
-      setUrl("");
-      setFieldsText("Full name:\nEmail:");
-      if (!dirty) select(draft);
-      onNotice("Draft saved for review.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Draft could not be saved.");
-    } finally {
-      end();
-    }
+    if (!title.trim() || !url.trim()) return;
+    return run(
+      () => request<FormDraft>("/api/drafts", { method: "POST", body: JSON.stringify({ title, url, fields }) }),
+      (draft) => {
+        enqueue(draft);
+        setCreating(false);
+        setTitle("");
+        setUrl("");
+        setFieldsText("Full name:\nEmail:");
+        if (!dirty) select(draft);
+        onNotice("Draft saved for review.");
+      },
+      "Draft could not be saved.",
+    );
   };
-  const saveProgress = async () => {
-    if (!selected || !canSaveProgress || !dirty || !begin()) return;
-    try {
-      const draft = await request<FormDraft>(`${draftPath(selected.id)}/save-progress`, {
+  const saveAnswers = (operation: "save-progress" | "approve") => {
+    const progress = operation === "save-progress";
+    if (!selected || (progress ? !canSaveProgress || !dirty : ready || settled)) return;
+    return run(
+      () => request<FormDraft>(`${draftPath(selected.id)}/${operation}`, {
         method: "POST",
         body: JSON.stringify({ fields, updatedAt: selected.updatedAt }),
-      });
-      saveToQueue(draft);
-      onNotice("Progress saved. You can resume this draft later.");
-    } catch (error) {
-      setReloadOffered(true);
-      onError(error instanceof Error ? error.message : "Draft progress could not be saved.");
-    } finally {
-      end();
-    }
+      }),
+      (draft) => {
+        enqueue(draft);
+        select(draft);
+        if (progress) onNotice("Progress saved. You can resume this draft later.");
+        else onNotice(draft.capability === "internal-receipt-pilot"
+          ? "Pilot approved. You can use the one-time test submission now."
+          : "Draft approved for manual handoff. Open the destination and submit it yourself.");
+      },
+      progress ? "Draft progress could not be saved." : "Draft could not be approved.",
+      "offer-reload",
+    );
   };
   const reloadDraft = async () => {
     if (!selected || pendingOperation.current) return;
     if (dirty && !(await confirm("Load the latest saved answers and discard the unsaved changes in this editor?"))) return;
-    if (!begin()) return;
-    try {
-      const refreshed = await request<State>("/api/state");
+    return run(() => request<State>("/api/state"), (refreshed) => {
       const latest = refreshed.drafts.find((draft) => draft.id === selected.id);
       onState((current) => ({ ...current, drafts: refreshed.drafts }));
       select(latest ?? null);
       if (!latest) onNotice("This draft is no longer in the review queue.");
-    } catch (error) {
-      onError(error instanceof Error ? error.message : "The draft could not be reloaded.");
-    } finally {
-      end();
-    }
+    }, "The draft could not be reloaded.");
   };
-  const approve = async () => {
-    if (!selected || ready || settled || !begin()) return;
-    try {
-      const draft = await request<FormDraft>(`${draftPath(selected.id)}/approve`, {
-        method: "POST",
-        body: JSON.stringify({ fields, updatedAt: selected.updatedAt }),
-      });
-      saveToQueue(draft);
-      onNotice(draft.capability === "internal-receipt-pilot"
-        ? "Pilot approved. You can use the one-time test submission now."
-        : "Draft approved for manual handoff. Open the destination and submit it yourself.");
-    } catch (e) {
-      setReloadOffered(true);
-      onError(e instanceof Error ? e.message : "Draft could not be approved.");
-    } finally {
-      end();
-    }
+  const executePilot = () => {
+    if (!selected || dirty || selected.status !== "approved" || selected.capability !== "internal-receipt-pilot") return;
+    return run(
+      () => request<{ status: string; receipt?: Draft["receipt"] }>(`${draftPath(selected.id)}/execute`, {
+        method: "POST", body: JSON.stringify({ updatedAt: selected.updatedAt }),
+      }),
+      (result) => {
+        const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id, approval: selected.approval ? { ...selected.approval, state: "consumed" as const } : selected.approval };
+        replaceDraft(updated);
+        onNotice(result.status === "received" ? "The internal test form returned a receipt." : "Submission outcome needs reconciliation before any retry.");
+      },
+      "The approved test could not be submitted.",
+      "offer-reload",
+    );
   };
-  const executePilot = async () => {
-    if (!selected || dirty || selected.status !== "approved" || selected.capability !== "internal-receipt-pilot" || !begin()) return;
-    try {
-      const result = await request<{ status: string; receipt?: Draft["receipt"] }>(`${draftPath(selected.id)}/execute`, {
-        method: "POST",
-        body: JSON.stringify({ updatedAt: selected.updatedAt }),
-      });
-      const updated = { ...selected, status: result.status, receipt: result.receipt, receiptId: result.receipt?.id, approval: selected.approval ? { ...selected.approval, state: "consumed" as const } : selected.approval };
-      setSelected(updated);
-      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
-      onNotice(result.status === "received" ? "The internal test form returned a receipt." : "Submission outcome needs reconciliation before any retry.");
-    } catch (e) {
-      setReloadOffered(true);
-      onError(e instanceof Error ? e.message : "The approved test could not be submitted.");
-    } finally {
-      end();
-    }
+  const reconcilePilot = () => {
+    if (!selected || dirty) return;
+    return run(
+      () => request<{ status: string; receipt?: Draft["receipt"] | null }>(`${draftPath(selected.id)}/reconcile`, { method: "POST", body: "{}" }),
+      (result) => {
+        const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id, approval: selected.approval && (result.status === "received" || result.status === "unknown") ? { ...selected.approval, state: "consumed" as const } : selected.approval };
+        replaceDraft(updated);
+        onNotice(result.status === "received" ? "A verified receipt was found." : "No verified receipt was found. Do not submit again.");
+      },
+      "The test outcome could not be checked.",
+    );
   };
-  const reconcilePilot = async () => {
-    if (!selected || dirty || !begin()) return;
-    try {
-      const result = await request<{ status: string; receipt?: Draft["receipt"] | null }>(`${draftPath(selected.id)}/reconcile`, { method: "POST", body: "{}" });
-      const updated = { ...selected, status: result.status, receipt: result.receipt || undefined, receiptId: result.receipt?.id, approval: selected.approval && (result.status === "received" || result.status === "unknown") ? { ...selected.approval, state: "consumed" as const } : selected.approval };
-      setSelected(updated);
-      onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
-      onNotice(result.status === "received" ? "A verified receipt was found." : "No verified receipt was found. Do not submit again.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "The test outcome could not be checked.");
-    } finally {
-      end();
-    }
-  };
+  function replaceDraft(updated: FormDraft) {
+    setSelected(updated);
+    onState((current) => ({ ...current, drafts: current.drafts.map((item) => item.id === updated.id ? updated : item) }));
+  }
   const remove = async (id: string) => {
     if (!(await confirm("Remove this draft?"))) return;
-    if (!begin()) return;
-    try {
-      await request(draftPath(id), { method: "DELETE" });
-      onState((current) => ({
-        ...current,
-        drafts: current.drafts.filter((draft) => draft.id !== id),
-      }));
+    return run(() => request(draftPath(id), { method: "DELETE" }), () => {
+      onState((current) => ({ ...current, drafts: current.drafts.filter((draft) => draft.id !== id) }));
       select(null);
       onNotice("Draft removed.");
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Draft could not be removed.");
-    } finally {
-      end();
-    }
+    }, "Draft could not be removed.");
   };
   const copyAnswer = async (value: string) => {
     try {
@@ -264,8 +238,7 @@ export default function Drafts({
       <aside className="draft-intake">
       <DraftGenerator
         onCreated={(created) => {
-          const draft = created as FormDraft;
-          onState((current) => ({ ...current, drafts: [draft, ...current.drafts.filter((item) => item.id !== draft.id)] }));
+          enqueue(created as FormDraft);
           onNotice("Draft prepared. Review every answer.");
         }}
         onError={onError}
@@ -389,10 +362,10 @@ export default function Drafts({
               ))}
             </div>
             <div className="draft-review-controls">
-              {canSaveProgress && <Button variant="outline" size="default" className="secondary-button" onClick={() => void saveProgress()} disabled={saving || !dirty}>Save progress</Button>}
+              {canSaveProgress && <Button variant="outline" size="default" className="secondary-button" onClick={() => void saveAnswers("save-progress")} disabled={saving || !dirty}>Save progress</Button>}
               {!settled && !ready && <Button variant="default" size="default"
                 className={`primary-button${saving ? " is-busy" : ""}`}
-                onClick={() => void approve()}
+                onClick={() => void saveAnswers("approve")}
                 disabled={saving}
               >
                 {saving && <Spinner />} {pilot ? "Approve reviewed answers" : "Approve for handoff"}

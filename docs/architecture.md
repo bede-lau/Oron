@@ -1150,3 +1150,7 @@ Correction validation and publication eligibility own their nullable input check
 The planner checks civil dates and source eligibility before creating work. Child execution owns read deadlines and listens for cancellation even if an adapter ignores its signal. A state transition compares both the observed status and the version timestamp. The parent joins by requested child ID, rechecks privacy and document availability, and emits the stored outcome. An unavailable result occupies its original slot with no evidence. The read adapters retain their existing interfaces and have no approval authority.
 
 Completed document children and their parent carry the source revisions observed before dispatch. The chat handler passes the same references to the existing answer writer. New history reads enforce privacy and current source revisions. Older results use the recorded child selection and require each source to be readable and unchanged since the task began. Revocation follows both formats.
+
+## Draft editor operations
+
+The editor owns a single pending request. Its helper acquires the guard before the first request, clears stale feedback, applies a successful result synchronously, then releases the guard even on failure. Each handler still owns its eligibility checks, confirmations, endpoint and response semantics. A new action can supply a request and a result callback without changing the guard. Server-side approval, identity, submission and recovery rules remain authoritative.

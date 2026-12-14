@@ -1529,3 +1529,14 @@ A correction can disappear before approval or during classification. Reject it b
 The specialist tests inject calendar dates on both sides of leap years, control the clock at both budget boundaries and delete each subset of two child records. They race cancellation against the final parent and child writes with a fixed clock. An aborted adapter can remain pending while the owner receives a cancelled response. A rejected parent write must produce no completion event. A source revoked while a sibling finishes contributes no evidence to the join.
 
 At both child and parent writes, inject revocation, expiry and privacy changes immediately before SQL runs. Check the stored answer, the returned result and the completion event. Exercise a source refresh mid-read, chat message provenance, expiry on lookup and legacy child-to-parent removal through the normal revocation operation.
+
+## Draft editor verification
+
+| Operation | Observable contract |
+| --- | --- |
+| Creation, removal and reload | Keep unsaved edits when creating another draft. Respect both discard and remove confirmations. |
+| Save and approve | Send current fields and revision once. Offer reload on failure. Keep the manual handoff separate from the internal test. |
+| Submit and reconcile | Submission includes the approved revision. Receipt checks send an empty object. Preserve distinct approval consumption, reload and notice policies. |
+| Every operation | Suppress overlapping calls, preserve the failure message, re-enable actions after success or failure. |
+
+Exercise the editor with controlled responses and the form-handoff route fixtures. Keep all external providers disabled.
