@@ -1554,3 +1554,7 @@ Synthetic deletions can make a previously valid correction lookup return null. T
 ## Check specialist results at the join
 
 A timer alone can fire after an adapter resolves, and a timestamp alone can remain unchanged across a cancellation. Check the clock on return and compare the stored status on writes. Waiting for each provider to cooperate with cancellation could hold the parent open indefinitely. Release the wait on abort, keep late provider results outside the state transition and discard documents that lose access before synthesis. Grouped positional reads reduce database calls and preserve missing slots. Reuse the shared source expiry rules and retain the existing evidence-only response format.
+
+## Bind specialist evidence to the document read
+
+An access check immediately before saving still leaves time for a change. Add the existing privacy, source revision and expiry checks to the accepting SQL statement. Include the references in the child, joined result and chat message so existing revocation and append controls apply. Keep these references out of the public task view. Legacy results have no pinned revision. Require unchanged source timestamps and retain their nested selection edges during revocation. No provider or model contract changes.

@@ -282,3 +282,67 @@ test('joining a slow sibling rechecks previously completed source evidence',asyn
  assert.deepEqual(task.synthesis?.perSpecialist.map(p=>p.status),['cancelled','done']);
  assert.deepEqual(task.synthesis?.evidence.map(e=>e.kind),['calendar']);
 });
+
+for(const kind of ['specialist-child','specialist-task'])for(const change of ['revoked','expired','privacy']){
+ test(change+' at the '+kind+' evidence write prevents disclosure',async t=>{
+  let raced=false;
+  const {sqlite,insert}=fixture(t,values=>{
+   if(raced||values[3]!==kind||!['complete','done'].includes(JSON.parse(String(values[0])).status))return;
+   raced=true;
+   if(change==='privacy')insert('privacy-revision:owner','privacy-revision',{revision:1});
+   else if(change==='expired')sqlite.exec("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE id='src-a'");
+   else sqlite.exec("UPDATE records SET data=json_set(data,'$.status','revoking') WHERE id='src-a'");
+  });
+  seedSources(insert);
+  const task=await runJoinedTask('owner',{requestText:'Read',specialists:[selected]},{adapters:adapters()});
+  assert.ok(raced);
+  assert.equal(task.status,'cancelled');
+  assert.deepEqual(task.synthesis?.evidence,[]);
+  assert.deepEqual((await getTask('owner',task.id))?.synthesis?.evidence,[]);
+  if(kind==='specialist-child')assert.deepEqual((await getChild('owner',task.childIds[0]))?.evidence,[]);
+ });
+}
+
+test('reading stored tasks respects source expiry and revocation removes both result records',async t=>{
+ const {sqlite,insert}=fixture(t);seedSources(insert);
+ const task=await runJoinedTask('owner',{requestText:'Read',specialists:[selected]},{adapters:adapters()});
+ assert.equal((await listTasks('owner'))[0].synthesis?.evidence.length,1);
+ sqlite.exec("UPDATE records SET data=json_set(data,'$.expiresAt',1) WHERE id='src-a'");
+ assert.ok(!JSON.stringify(await getTask('owner',task.id)).includes('content of src-a'));
+ assert.ok(!JSON.stringify(await listTasks('owner')).includes('content of src-a'));
+ await invalidateSource('owner','src-a');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind IN ('specialist-task','specialist-child')").get()?.n,0);
+});
+
+test('the chat answer retains exactly the selected document revision',async t=>{
+ const {insert,sqlite}=fixture(t);
+ insert('src-a','source',{provider:'notebook',title:'Example',content:'Fixture review at ten.',status:'ready',revision:3});
+ const {ask}=await import('../lib/oron/agent.ts');
+ const result=await ask('owner','specialists: fixture review',false,['src-a']);
+ assert.match(JSON.stringify(result.reply),/Fixture review at ten/);
+ const row=sqlite.prepare("SELECT data FROM records WHERE kind='message' AND json_extract(data,'$.role')='assistant'").get();
+ assert.deepEqual(JSON.parse(String(row?.data)).sourceRevisions,[{id:'src-a',revision:3}]);
+});
+
+test('a refreshed source cannot lend its revision to an earlier read',async t=>{
+ const {sqlite,insert}=fixture(t);seedSources(insert);
+ const task=await runJoinedTask('owner',{requestText:'Read',specialists:[selected]},{adapters:adapters({
+  sources:async(...args)=>{
+   sqlite.exec("UPDATE records SET data=json_set(data,'$.revision',2) WHERE id='src-a'");
+   return adapters().sources(...args);
+  }
+ })});
+ assert.equal(task.status,'cancelled');
+ assert.deepEqual(task.synthesis?.evidence,[]);
+});
+
+test('legacy task history needs unchanged selected sources and is removed by revocation',async t=>{
+ const {sqlite,insert}=fixture(t);seedSources(insert);
+ const task=await runJoinedTask('owner',{requestText:'Legacy',specialists:[selected]},{adapters:adapters()});
+ sqlite.exec("UPDATE records SET data=json_remove(data,'$.sourceRevisions') WHERE kind IN ('specialist-task','specialist-child')");
+ assert.equal((await getTask('owner',task.id))?.synthesis?.evidence.length,1);
+ sqlite.prepare("UPDATE records SET updated_at=? WHERE id='src-a'").run(task.createdAt+1);
+ assert.equal(await getTask('owner',task.id),null);
+ await invalidateSource('owner','src-a');
+ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM records WHERE kind IN ('specialist-task','specialist-child')").get()?.n,0);
+});

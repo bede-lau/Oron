@@ -1403,7 +1403,7 @@ const saveDeterministicAnswer=async<C extends {status:string;checks:{id:string;s
   const sources=synthesis.evidence.filter(e=>/^https:\/\//.test(e.reference)).slice(0,replyLimits.sources).map(e=>({title:e.title,url:e.reference}));
   const checks=synthesis.perSpecialist.map(p=>({id:`specialist_${p.childId}`,status:p.status==='done'?'passed':'failed',detail:p.detail??`${p.evidence} item${p.evidence===1?'':'s'}`}));
   const completion={status:task.status==='complete'||task.status==='partial'?'evidence_ready' as const:'incomplete' as const,checks,limitations:[...synthesis.limitations.filter(l=>!/cannot approve/.test(l)),...limitationsBase]};
-  return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:synthesis.summary,sections,sources,followUp:null}),completion,details:{specialistTaskId:task.id,specialistTaskStatus:task.status,evidenceOnly:true},reason:'specialists',sourceRevisions:[]});
+  return saveDeterministicAnswer({reply:withoutRenderedTerminalPeriod({summary:synthesis.summary,sections,sources,followUp:null}),completion,details:{specialistTaskId:task.id,specialistTaskStatus:task.status,evidenceOnly:true},reason:'specialists',sourceRevisions:task.sourceRevisions??[],conflict:'The selected sources changed during the read. Ask again.'});
  }
  if(attachments.length===0&&!eventChain&&!options.generatedPrompt&&
     admitComposedIntent(message,{continuation:false,selectedSourceIds:sourceIds??null,attachments:0})){

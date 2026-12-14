@@ -335,6 +335,9 @@ async function purgeSourceDependents(owner:string,fence:RevokedSourceFence,opera
   const refs=[...(Array.isArray(data.memoryIds)?data.memoryIds:[]),...(Array.isArray(data.wikiIds)?data.wikiIds:[]),...(Array.isArray(data.outcomeIds)?data.outcomeIds:[]),data.memoryId,data.pageId,data.proposalId,data.skillId,data.taskCaptureId,data.draftId].filter(Boolean);
   // Workflow runs keep their provenance nested in lineage; their dependent step output is purged too.
   const nested=Array.isArray(data.lineage?.sourceRevisions)?data.lineage.sourceRevisions.map((ref:Data)=>ref?.id).filter((id:unknown)=>typeof id==='string'):[];
+  // Earlier specialist results stored provenance on the completed child's slice.
+  if(row.kind==='specialist-child'&&data.status==='done'&&Array.isArray(data.slice?.sourceIds))nested.push(...data.slice.sourceIds);
+  if(row.kind==='specialist-task'&&data.synthesis&&!data.sourceRevisions&&Array.isArray(data.childIds))refs.push(...data.childIds);
   if(provenanceIds(data).includes(fence.sourceId)||nested.includes(fence.sourceId)||refs.some(id=>targets.has(id))){
    targets.set(row.id,row.kind);discovered.push({id:row.id,kind:row.kind});changed=true;
   }

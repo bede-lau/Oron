@@ -1,4 +1,7 @@
-import {sourceExpiryIsCurrent} from './source-expiry';
+import {isSourceEligible} from './knowledge';
+import {sourceExpiryIsCurrentSql} from './source-expiry';
+import {sourceRevisionMatches,sourceRevisionSql} from './source-revision-proof';
+import {currentPrivacyRevisionSql} from './turn-guard';
 import {db,getRecordGroups,settings,type Data,type RecordItem} from './store';
 import {HttpError} from './auth';
 import {assertOperation} from './integration-operations';
@@ -35,33 +38,66 @@ for(const profile of Object.values(ANALYST_PROFILES))validateAnalystProfile(prof
 
 export type Evidence={id:string;specialist:string;title:string;reference:string;snippet:string;kind:'public'|'document'|'calendar';fetchedAt:number};
 export type ChildStatus='queued'|'running'|'done'|'failed'|'cancelled'|'expired';
-export type SpecialistChild={id:string;owner:string;taskId:string;profileId:string;slice:SliceSpec;status:ChildStatus;evidence:Evidence[];budget:{budgetMs:number;deadlineAt:number};privacyRevision:number;detail?:string;createdAt:number;updatedAt:number};
+type DocumentRef={id:string;revision:number|string};
+export type SpecialistChild={sourceRevisions?:DocumentRef[];id:string;owner:string;taskId:string;profileId:string;slice:SliceSpec;status:ChildStatus;evidence:Evidence[];budget:{budgetMs:number;deadlineAt:number};privacyRevision:number;detail?:string;createdAt:number;updatedAt:number};
 export type TaskStatus='queued'|'running'|'complete'|'partial'|'failed'|'cancelled';
-export type SpecialistTask={id:string;owner:string;requestText:string;parentRunId?:string;fence:number;privacyRevision:number;status:TaskStatus;childIds:string[];budget:{totalMs:number;deadlineAt:number};synthesis?:{summary:string;evidence:Evidence[];limitations:string[];perSpecialist:Array<{childId:string;profileId:string;status:ChildStatus;evidence:number;detail?:string}>};evidenceOnly:true;approval:false;createdAt:number;updatedAt:number};
+export type SpecialistTask={sourceRevisions?:DocumentRef[];id:string;owner:string;requestText:string;parentRunId?:string;fence:number;privacyRevision:number;status:TaskStatus;childIds:string[];budget:{totalMs:number;deadlineAt:number};synthesis?:{summary:string;evidence:Evidence[];limitations:string[];perSpecialist:Array<{childId:string;profileId:string;status:ChildStatus;evidence:number;detail?:string}>};evidenceOnly:true;approval:false;createdAt:number;updatedAt:number};
 
 type Row={id:string;data:string;created_at:number;updated_at:number};
 const decode=<T,>(row:Row):T=>({...JSON.parse(row.data),id:row.id,createdAt:row.created_at,updatedAt:row.updated_at}) as T;
 async function load<T>(owner:string,kind:string,id:string){const row=await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first<Row>();return row?decode<T>(row):null;}
-async function save<T extends {id:string;owner:string;createdAt:number;updatedAt:number}>(kind:string,item:T,expected:{status:string;updatedAt:number}|null):Promise<T>{
+// Check the document snapshots and privacy revision in the same statement that exposes their evidence.
+function evidenceGuard(item:SpecialistTask|SpecialistChild){
+ const check='slice' in item?item.status==='done':item.synthesis?.perSpecialist.some(p=>p.status==='done');
+ if(!check)return {sql:'',bindings:[]};
+ const sql=` AND ${currentPrivacyRevisionSql('records.owner')}=?`;
+ if(!item.sourceRevisions?.length)return {sql,bindings:[item.privacyRevision]};
+ return {sql:sql+` AND NOT EXISTS (
+  SELECT 1 FROM json_each(?) ref LEFT JOIN records s ON s.owner=records.owner AND s.kind='source' AND s.id=json_extract(ref.value,'$.id')
+  WHERE s.id IS NULL OR COALESCE(json_extract(s.data,'$.status'),'') NOT IN ('ready','stale')
+   OR json_extract(s.data,'$.accessStatus') IN ('revoked','denied','disconnected','forgotten')
+   OR NOT ${sourceExpiryIsCurrentSql("json_extract(s.data,'$.expiresAt')")}
+   OR NOT ${sourceRevisionSql('s','ref.value',"json_extract(ref.value,'$.revision')")})`,bindings:[item.privacyRevision,JSON.stringify(item.sourceRevisions)]};
+}
+async function save<T extends SpecialistTask|SpecialistChild>(kind:string,item:T,expected:{status:string;updatedAt:number}|null):Promise<T>{
  const {id,owner,createdAt,updatedAt,...body}=item as unknown as Data;void updatedAt;const now=Date.now();
+ const guard=evidenceGuard(item);
  const result=expected===null
   ?await db().prepare('INSERT OR IGNORE INTO records (id,owner,kind,data,created_at,updated_at) VALUES (?,?,?,?,?,?)').bind(id,owner,kind,JSON.stringify({...body,owner}),createdAt,now).run()
-  :await db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND updated_at=? AND json_extract(data,\'$.status\')=?').bind(JSON.stringify({...body,owner}),now,owner,kind,id,expected.updatedAt,expected.status).run();
+  :await db().prepare('UPDATE records SET data=?,updated_at=? WHERE owner=? AND kind=? AND id=? AND updated_at=? AND json_extract(data,\'$.status\')=?'+guard.sql).bind(JSON.stringify({...body,owner}),now,owner,kind,id,expected.updatedAt,expected.status,...guard.bindings).run();
  if(!result.meta.changes)throw new HttpError(409,'The specialist record changed concurrently.');
  return {...item,updatedAt:now};
 }
-export const getTask=(owner:string,id:string)=>load<SpecialistTask>(owner,SPECIALIST_TASK_KIND,id);
+async function visibleTask(owner:string,task:SpecialistTask|null){
+ if(!task?.synthesis?.evidence.length)return task;
+ if(task.privacyRevision!==await privacyRevision(owner))return null;
+ const refs=task.sourceRevisions;
+ if(!refs?.length){
+  // Earlier tasks kept the selection on each child. Never attribute old evidence to a later refresh.
+  const docs=task.synthesis.evidence.filter(e=>e.kind==='document');
+  if(!docs.length)return task;
+  const ids=task.childIds.filter(id=>docs.some(e=>e.id.startsWith(id+':')));
+  if(!docs.every(e=>ids.some(id=>e.id.startsWith(id+':'))))return null;
+  const [children]=await getRecordGroups(owner,[SPECIALIST_CHILD_KIND,ids]);
+  if(!children.every(c=>c?.taskId===task.id&&c.status==='done'&&c.slice?.kind==='selected_sources'&&Array.isArray(c.slice.sourceIds)&&c.slice.sourceIds.length))return null;
+  const sources=await selectedSources(owner,children.flatMap(c=>c?.slice.sourceIds));
+  return sources.length&&sources.every(s=>s.updatedAt<=task.createdAt)?task:null;
+ }
+ const sources=await selectedSources(owner,refs.map(ref=>ref.id));
+ return sources.length&&sources.every((source,i)=>sourceRevisionMatches(source,refs[i]))?task:null;
+}
+export const getTask=async(owner:string,id:string)=>visibleTask(owner,await load<SpecialistTask>(owner,SPECIALIST_TASK_KIND,id));
 export const getChild=(owner:string,id:string)=>load<SpecialistChild>(owner,SPECIALIST_CHILD_KIND,id);
 export async function listTasks(owner:string,limit=TASK_LIMITS.listLimit){
  const rows=(await db().prepare('SELECT * FROM records WHERE owner=? AND kind=? ORDER BY created_at DESC LIMIT ?').bind(owner,SPECIALIST_TASK_KIND,Math.min(limit,TASK_LIMITS.listLimit)).all<Row>()).results||[];
- return rows.map(row=>decode<SpecialistTask>(row));
+ return (await Promise.all(rows.map(row=>visibleTask(owner,decode<SpecialistTask>(row))))).filter((task):task is SpecialistTask=>!!task);
 }
 async function privacyRevision(owner:string){const row=await db().prepare("SELECT json_extract(data,'$.revision') AS revision FROM records WHERE owner=? AND kind='privacy-revision' LIMIT 1").bind(owner).first<{revision:number|null}>();return Number(row?.revision??0);}
 
 export type SpecialistRequest={profileId:string;query?:unknown;sourceIds?:unknown;date?:unknown;endDate?:unknown};
 const validDay=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&new Date(value).toJSON()?.slice(0,10)===value;
 function readable(source:RecordItem|null):source is RecordItem{
- return !!source&&['ready','stale'].includes(String(source.status))&&!['revoked','denied','disconnected','forgotten'].includes(String(source.accessStatus??''))&&sourceExpiryIsCurrent(source.expiresAt);
+ return !!source&&isSourceEligible(source);
 }
 async function selectedSources(owner:string,ids:string[]){
  const [sources]=await getRecordGroups(owner,['source',ids]);
@@ -139,14 +175,16 @@ const CANCEL_DETAIL='Cancelled by the owner.';
 async function childStillLive(owner:string,child:SpecialistChild,task:SpecialistTask){
  const ids=child.slice.kind==='selected_sources'?child.slice.sourceIds:[];
  const [[current],[stored],sources]=await getRecordGroups(owner,[SPECIALIST_TASK_KIND,[task.id]],[SPECIALIST_CHILD_KIND,[child.id]],['source',ids]);
- return current?.status==='running'&&stored?.status===child.status&&stored.taskId===task.id&&sources.every(readable)&&await privacyRevision(owner)===child.privacyRevision;
+ if(current?.status!=='running'||stored?.status!==child.status||stored.taskId!==task.id||!sources.every(readable)||await privacyRevision(owner)!==child.privacyRevision)return null;
+ return sources.map(source=>({id:source.id,revision:source.revision??source.syncedAt??source.updatedAt}));
 }
 
 async function runChild(owner:string,task:SpecialistTask,queued:SpecialistChild,adapters:SpecialistAdapters,signal:AbortSignal,watchMs=TASK_LIMITS.watchMs){
  const finish=async(child:SpecialistChild,patch:Partial<SpecialistChild>)=>{await save(SPECIALIST_CHILD_KIND,{...child,...patch},child);};
  const elapsed={status:'expired' as const,detail:'The specialist budget elapsed.'};
  if(Date.now()>=queued.budget.deadlineAt)return finish(queued,elapsed);
- if(!await childStillLive(owner,queued,task))return finish(queued,{status:'cancelled',detail:'The task, privacy state or a selected source changed before the read.'});
+ const refs=await childStillLive(owner,queued,task);
+ if(!refs)return finish(queued,{status:'cancelled',detail:'The task, privacy state or a selected source changed before the read.'});
  const child=await save<SpecialistChild>(SPECIALIST_CHILD_KIND,{...queued,status:'running'},queued);
  if(Date.now()>=child.budget.deadlineAt)return finish(child,elapsed);
  const controller=new AbortController();
@@ -169,7 +207,11 @@ async function runChild(owner:string,task:SpecialistTask,queued:SpecialistChild,
   const live=await childStillLive(owner,child,task);
   if(!live||controller.signal.reason==='parent')return finish(child,{status:'cancelled',detail:'The task changed during the read; its result was discarded.'});
   if(controller.signal.aborted||Date.now()>=child.budget.deadlineAt)return finish(child,elapsed);
-  return finish(child,{status:'done',evidence});
+  try{await finish(child,{status:'done',evidence,...(refs.length?{sourceRevisions:refs}:{})});}
+  catch(error){
+   if(!(error instanceof HttpError&&error.status===409))throw error;
+   return finish(child,{status:'cancelled',detail:'The task or its evidence changed before saving.'});
+  }
  }catch(error){
   if(controller.signal.reason==='parent')return finish(child,{status:'cancelled',detail:'The read was cancelled.'});
   const expired=controller.signal.aborted||Date.now()>=child.budget.deadlineAt;
@@ -178,7 +220,7 @@ async function runChild(owner:string,task:SpecialistTask,queued:SpecialistChild,
 }
 
 /** Parent synthesis: deterministic, cited, labelled; never a claim beyond what the children returned. */
-type ReadResult=Pick<SpecialistChild,'id'|'profileId'|'status'|'evidence'|'detail'>;
+type ReadResult=Pick<SpecialistChild,'sourceRevisions'|'id'|'profileId'|'status'|'evidence'|'detail'>;
 export function synthesize(task:SpecialistTask,children:ReadResult[]):NonNullable<SpecialistTask['synthesis']>{
  const evidence:Evidence[]=[];const seen=new Set<string>();
  const perSpecialist=children.map(child=>{let count=0;for(const item of child.status==='done'?child.evidence:[]){const key=`${item.kind}:${item.reference}`;if(seen.has(key)||evidence.length>=TASK_LIMITS.maxEvidence)continue;seen.add(key);evidence.push(item);count++;}return {childId:child.id,profileId:child.profileId,status:child.status,evidence:count,...(child.detail?{detail:child.detail}:{})};});
@@ -245,12 +287,16 @@ export async function finalizeTask(owner:string,id:string):Promise<SpecialistTas
  const status:TaskStatus=task.status==='cancelled'||(children.length>0&&children.every(c=>c.status==='cancelled'))?'cancelled':done===children.length&&children.length?'complete':done>0?'partial':'failed';
  // A concurrent cancel wins the row; the caller still gets a synthesis so the reply can say what was read before the stop.
  let saved:SpecialistTask;
- try{saved=await save<SpecialistTask>(SPECIALIST_TASK_KIND,{...task,status,synthesis},task);}
+ const sourceRevisions=children.flatMap(child=>child.status==='done'?child.sourceRevisions??[]:[]);
+ try{saved=await save<SpecialistTask>(SPECIALIST_TASK_KIND,{...task,status,synthesis,sourceRevisions},task);}
  catch(error){
   if(!(error instanceof HttpError&&error.status===409))throw error;
   const current=await getTask(owner,id);
-  if(!current||current.status==='running'||current.status==='queued')throw error;
-  saved=current.status==='cancelled'?{...current,synthesis:current.synthesis??synthesis}:current;
+  if(!current)throw error;
+  if(current.status==='running'||current.status==='queued'){
+   const discarded=synthesize(current,children.map(c=>({...c,status:'cancelled',evidence:[]})));
+   saved=await save<SpecialistTask>(SPECIALIST_TASK_KIND,{...current,status:'cancelled',synthesis:discarded,sourceRevisions:[]},current);
+  }else saved=current;
  }
  await emitEvent(owner,{type:'specialist.completed',key:`${id}:${saved.status}`,note:saved.status});
  return saved;
@@ -269,6 +315,6 @@ export async function cancelTask(owner:string,id:string,reason=CANCEL_DETAIL){
 }
 
 export function taskView(task:SpecialistTask){
- const {owner,...rest}=task;void owner;return {...rest,profiles:task.childIds.map(id=>id.split(':').at(-1))};
+ const {owner,sourceRevisions,...rest}=task;void owner;void sourceRevisions;return {...rest,profiles:task.childIds.map(id=>id.split(':').at(-1))};
 }
 export function analystProfilesData():Data[]{return Object.values(ANALYST_PROFILES).map(p=>({id:p.id,label:p.label,purpose:p.purpose,operation:p.operation,privacySlice:p.slice,maxChildren:p.maxChildren,budgetMs:p.budgetMs,maxCitations:p.maxCitations,writes:false}));}

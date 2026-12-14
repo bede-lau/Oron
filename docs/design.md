@@ -1527,3 +1527,5 @@ A correction can disappear before approval or during classification. Reject it b
 ## Joined read verification
 
 The specialist tests inject calendar dates on both sides of leap years, control the clock at both budget boundaries and delete each subset of two child records. They race cancellation against the final parent and child writes with a fixed clock. An aborted adapter can remain pending while the owner receives a cancelled response. A rejected parent write must produce no completion event. A source revoked while a sibling finishes contributes no evidence to the join.
+
+At both child and parent writes, inject revocation, expiry and privacy changes immediately before SQL runs. Check the stored answer, the returned result and the completion event. Exercise a source refresh mid-read, chat message provenance, expiry on lookup and legacy child-to-parent removal through the normal revocation operation.
